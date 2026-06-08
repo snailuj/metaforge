@@ -172,6 +172,53 @@ def learning_curve_points(X, y, groups, *, fractions=DEFAULT_FRACTIONS,
     return points
 
 
+_MIN_GROUPS = 4  # below this StratifiedGroupKFold can't form a both-class train+test split
+
+
+def group_curve_points(X, y, groups, *, group_counts, n_splits=5, n_repeats=20,
+                       seed=0, C=1.0) -> list[dict]:
+    """AUC vs NUMBER OF TOPICS — the breadth slope. For each target topic count
+    ``m``, repeatedly sample ``m`` whole groups, run grouped CV within them, and
+    pool held-out AUC. A still-rising curve at the full topic count means more
+    DISTINCT TOPICS (not deeper grading of existing ones) is what pays off."""
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y)
+    groups = np.asarray(groups)
+    uniq = np.array(sorted(set(groups.tolist())))
+    points = []
+    for m in group_counts:
+        if m < _MIN_GROUPS or m > len(uniq):
+            continue
+        aucs = []
+        for rep in range(n_repeats):
+            rng = np.random.RandomState(seed * 7 + rep)
+            chosen = rng.choice(uniq, size=m, replace=False)
+            mask = np.isin(groups, chosen)
+            Xs, ys, gs = X[mask], y[mask], groups[mask]
+            if len(np.unique(ys)) < 2:
+                continue
+            k = min(n_splits, m - 1)
+            try:
+                cv = StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed + rep)
+                for tr, te in cv.split(Xs, ys, gs):
+                    if len(np.unique(ys[te])) < 2 or len(np.unique(ys[tr])) < 2:
+                        continue
+                    est = _make_estimator("logistic", C)
+                    est.fit(Xs[tr], ys[tr])
+                    aucs.append(roc_auc_score(ys[te], _proba(est, Xs[te])))
+            except ValueError:
+                continue  # stratification infeasible for this sample
+        a = np.array(aucs)
+        points.append({
+            "n_groups": int(m),
+            "auc_mean": float(a.mean()) if len(a) else float("nan"),
+            "auc_lo": float(np.percentile(a, 2.5)) if len(a) else float("nan"),
+            "auc_hi": float(np.percentile(a, 97.5)) if len(a) else float("nan"),
+            "n_valid_folds": len(a),
+        })
+    return points
+
+
 def run(rows: list[dict], feature_names: list[str], *, n_splits=5, n_repeats=20,
         seed=0, C=1.0, fractions=DEFAULT_FRACTIONS) -> dict:
     """Full harness: three paired baselines + the learning curve."""
@@ -188,14 +235,21 @@ def run(rows: list[dict], feature_names: list[str], *, n_splits=5, n_repeats=20,
         "full": fit_cv(X, y, groups, C=C, **kw),
     }
     curve = learning_curve_points(X, y, groups, fractions=fractions, C=C, **kw)
+    n_groups = len(set(groups.tolist()))
+    group_counts = sorted({c for c in (max(_MIN_GROUPS, n_groups // 3),
+                                       n_groups // 2, (2 * n_groups) // 3,
+                                       (5 * n_groups) // 6, n_groups)
+                           if _MIN_GROUPS <= c <= n_groups})
+    group_curve = group_curve_points(X, y, groups, group_counts=group_counts, C=C, **kw)
     return {
         "schema_version": 1,
         "n": len(rows),
-        "n_groups": int(len(set(groups.tolist()))),
+        "n_groups": int(n_groups),
         "class_balance": {"live": int((y == 1).sum()), "dead": int((y == 0).sum())},
         "features_used": feats,
         "baselines": baselines,
         "curve": curve,
+        "group_curve": group_curve,
         "config": {"n_splits": n_splits, "n_repeats": n_repeats, "seed": seed, "C": C,
                    "fractions": list(fractions)},
         "git_commit": get_git_commit(),
@@ -232,6 +286,13 @@ def render_markdown_report(result: dict) -> str:
         lines.append(
             f"| {pt['frac']:.2f} | {pt['n_train']} | {pt['auc_mean']:.3f} | "
             f"[{pt['auc_lo']:.3f}, {pt['auc_hi']:.3f}] |"
+        )
+    lines += ["", "## Topic-breadth curve (AUC vs number of topics)", "",
+              "| topics | AUC mean | 95% band | valid folds |", "|---|---|---|---|"]
+    for pt in result.get("group_curve", []):
+        lines.append(
+            f"| {pt['n_groups']} | {pt['auc_mean']:.3f} | "
+            f"[{pt['auc_lo']:.3f}, {pt['auc_hi']:.3f}] | {pt['n_valid_folds']} |"
         )
     return "\n".join(lines) + "\n"
 

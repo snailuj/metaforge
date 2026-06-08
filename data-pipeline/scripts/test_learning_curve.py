@@ -113,6 +113,24 @@ def test_to_matrix_none_becomes_nan():
     assert names == ["a", "b"]
 
 
+def test_group_curve_varies_topic_count():
+    X, y, g = _generalisable(n_groups=12, per=6)
+    pts = lc.group_curve_points(X, y, g, group_counts=(6, 9, 12),
+                                n_splits=3, n_repeats=4, seed=0)
+    counts = [p["n_groups"] for p in pts]
+    assert counts == [6, 9, 12]
+    for p in pts:
+        assert {"n_groups", "auc_mean", "auc_lo", "auc_hi", "n_valid_folds"} <= p.keys()
+
+
+def test_group_curve_skips_infeasible_counts():
+    X, y, g = _generalisable(n_groups=8, per=6)
+    pts = lc.group_curve_points(X, y, g, group_counts=(3, 6, 20),
+                                n_splits=3, n_repeats=2, seed=0)
+    # 3 is below the 4-group floor; 20 exceeds available groups → both skipped
+    assert [p["n_groups"] for p in pts] == [6]
+
+
 def test_run_returns_baselines_and_curve():
     X, y, g = _generalisable(n_groups=12, per=6)
     rows = [{"f0": float(X[i, 0]), "cascade_score_prod": float(X[i, 0]),
