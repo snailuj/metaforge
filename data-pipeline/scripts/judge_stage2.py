@@ -57,7 +57,20 @@ PERSONA = (
     "Do not reward a cliche for being clear or relatable: familiar = dead. "
     "Do not punish a pairing for being pulpy, vivid or genre — punch is the "
     "target, not restraint. Most pairings are average; you have a slush pile "
-    "and a deadline."
+    "and a deadline.\n"
+    "\n"
+    # Derived from the operator's adjudications (2026-07-05): the judge was
+    # missing 54% of his live-calls by grading denotation and ignoring the
+    # vehicle's connotation. Teach the pattern, not the specific pairings.
+    "One caution the other way — do not mistake a rich pairing for a "
+    "near-synonym. A pairing can look near-synonymous on the surface yet still "
+    "be LIVE when the vehicle imports a connotation the topic lacks: a darker, "
+    "more concrete, or more consequential shadow that recolours the topic and "
+    "makes the reader re-see it (a bright feeling given a vehicle that carries "
+    "menace, self-consumption or inevitable return; a still state given one "
+    "that hides violence beneath). Weigh the connotation the vehicle casts back "
+    "on the topic, not only its denotation. This does not loosen the cliche "
+    "rule — a familiar image is still dead."
 )
 
 _FORMAT_RULE = ('Respond with ONLY strict JSON, exactly one of: '

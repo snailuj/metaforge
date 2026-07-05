@@ -124,6 +124,21 @@ def test_persona_carries_operator_revision_2026_07():
     assert "never highbrow" not in prompt
 
 
+def test_persona_teaches_affective_shadow_live_recall():
+    """Re-baseline (2026-07-05) showed the judge is conservative — it MISSES 54%
+    of live, under-calling the pairings where a near-synonymous surface hides a
+    vehicle that imports a darker/consequential connotation (the 'affective
+    shadow' pattern operator flagged on vertigo/combustion/pendulum). The rubric
+    teaches the PRINCIPLE (no gold rows cited — that would leak into LOTO folds)
+    so live-recall generalises without loosening the cliche rule."""
+    prompt = js2.build_prompt([], _row("it0", "T0", 1))
+    lowered = prompt.lower()
+    assert "connotation" in lowered
+    assert "recolour" in lowered or "re-see" in lowered
+    # the lift must NOT dissolve the familiar=dead conservatism
+    assert "still dead" in lowered or "familiar" in lowered
+
+
 def test_pairing_renders_topic_then_vehicle_with_glosses():
     item = _row("it0", "T0", 1, topic="grief", vehicle="anchor",
                 topic_gloss=_gloss("intense sorrow"),
