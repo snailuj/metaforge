@@ -102,3 +102,28 @@ for genre writers). **The topic pool needs a filter, separate from the judge.**
 ## Artifacts
 - Blind pairings + Fable verdicts + adjudications preserved in this session;
   quarantine records in `data-pipeline/grading/gold_sense_suspect.jsonl`.
+
+## Re-baseline on the cleaned gold (2026-07-05)
+
+After folding the adjudications into the gold (vintage floor + 10→2 quarantines +
+6 taste-flips→dead + 8 sense-corrections), the Stage-2 Sonnet judge was
+re-baselined via the canonical `run_axis` (OpenRouter Sonnet transport, k=6,
+5 repeats, seed 0) over the cleaned **48-row** gold (17 live / 31 dead, 11 topics):
+
+| | stale (noisy 127-row gold) | cleaned (48-row gold) |
+|---|---|---|
+| κ | 0.332 [0.278, 0.370] | **0.383 [0.307, 0.431]** |
+| accuracy | 0.667 | **0.716** |
+| majority | 0.566 | 0.579 |
+| n_scored | 565 | 190 |
+
+**Both κ and accuracy rose (+0.05 each) even as the corpus shrank 127→48** —
+directional evidence that the sense-noise was a real ceiling, as the blind
+experiment predicted. Not conclusive: the bands overlap (n=48 is underpowered).
+
+**Error profile: the judge is conservative.** Confusion (rows=gold, cols=judge)
+`[[99 dead-ok, 11 false-live], [43 live-called-dead, 37 live-ok]]` — 90%
+precision on dead, but it **misses 54% of live** (43/80). The headroom is
+live-recall, almost certainly the same subtle "affective-shadow" live pattern
+Fable itself under-called (vertigo/combustion/pendulum). That — plus more gold
+to tighten the band — is the next Track-A lever, not more sense-work.
