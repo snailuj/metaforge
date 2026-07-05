@@ -127,3 +127,30 @@ precision on dead, but it **misses 54% of live** (43/80). The headroom is
 live-recall, almost certainly the same subtle "affective-shadow" live pattern
 Fable itself under-called (vertigo/combustion/pendulum). That — plus more gold
 to tighten the band — is the next Track-A lever, not more sense-work.
+
+## Affective-shadow live-recall tune (2026-07-05)
+
+The re-baseline's error profile (misses 54% of live) pointed at one fix: teach
+the judge the "affective shadow" pattern it was under-calling. Added a rubric
+clause to the Stage-2 persona (commit f67e3b99) — a near-synonymous surface is
+still LIVE when the vehicle imports a darker/self-consuming/inevitable-return
+connotation the topic lacks — teaching the PRINCIPLE, citing no gold rows (that
+would leak into LOTO folds). A/B, identical config:
+
+| | baseline | + affective-shadow clause |
+|---|---|---|
+| κ | 0.383 [0.307, 0.431] | **0.469 [0.332, 0.635]** |
+| accuracy | 0.716 | **0.747** |
+| live-recall | 37/80 (46%) | **49/80 (61%)** |
+| dead precision | 90% | 85% |
+
+Mechanistically exactly on target: live false-negatives 43→31, a small
+dead-precision trade for a large recall gain. κ 0.469 ≈ the ~0.47 human
+intra-rater ceiling.
+
+**Provisional, not validated.** Wide band + high per-repeat variance (0.33–0.67,
+n=48), bands overlap the prior, and — the real caveat — the clause was *derived
+from this corpus's own live examples*. Landing on the human ceiling on the
+tuning corpus is a mild-overfit signature. The honest next test is **fresh gold**
+(new topics/chains that had no hand in shaping the clause): does the recall gain
+hold out-of-sample? That is the grading-scale lever, now with a sharp purpose.
