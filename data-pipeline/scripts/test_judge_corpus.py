@@ -320,19 +320,18 @@ def test_drop_sense_suspect_missing_file_escalates(tmp_path):
         jc.drop_sense_suspect([], tmp_path / "absent.jsonl")
 
 
-def test_committed_suspects_carry_the_operator_flagged_rows():
+def test_committed_suspects_hold_only_the_unresolved_soft_rows():
+    """After the 2026-07-05 fold-in, the 8 clearly-adjudicated sense-mismatches
+    were corrected in the gold (6 dead + 2 live at the recorded sense) and
+    un-quarantined. Only the two rows for which the operator never gave a firm
+    recorded-sense verdict stay quarantined — writing a hedged verdict into a
+    calibration instrument would inject the noise we're removing."""
     recs = [json.loads(l) for l in SUSPECTS_FILE.read_text().splitlines() if l.strip()]
     sigs = {r["chain_signature"] for r in recs}
-    assert "e19b265b5b22bb6a92f6e2951c5ae1cc0651113bc6fa4a2da96568c0e83f5000" in sigs  # ambush->fault (sports sense)
-    assert "0ee96dd420bcebd7ae6a5379fce3d841eaf2b9719e4e2dcfcd654a9aca04ff05" in sigs  # longing->heliotrope (mineral sense)
-    assert "829f7b4ee9978b9cf79258971d8f19ded06aad97dca602699e2a19455096b0c8" in sigs  # euphoria->flight (escape sense)
-    assert "5a1c9b8a5f0e5421f4301757543c6389d32e561a443d62fcb72ac484a5350964" in sigs  # optics->eye (central-area sense)
-    assert "2a85df821f3724423ea983d2b3268157e25d1c60ede62f6016ae875adebf0e9c" in sigs  # outset->overture (diplomatic sense)
-    assert "8137fc8402637d65a2445df0234d58648f84bf7330450e409e360a36e78d4fe1" in sigs  # outset->threshold (abstract-start sense)
-    assert "f24d0306bf29a3325a4f716cb3345b870a3e94cff77fd91fd3521f9ae76ba2dc" in sigs  # foreboding->smoke (figurative-indication sense)
-    assert "313d46d63fafb90c2d111066a2f3086b36978314e8cff78123ff5dd56183ff5a" in sigs  # nostalgia->ruin (noun not verb)
-    assert "68da2dd6971871e335194b91e096aedbea22025fa4821ec7ff3c9f67b644d847" in sigs  # publicity->aperture (generic opening not camera)
-    assert "2daf43351cbe24f24002e2a20bdf73c03a075181f793c3cca15191f8e76da05f" in sigs  # anchor->tendon (verb-fix sense misread)
+    assert sigs == {
+        "e19b265b5b22bb6a92f6e2951c5ae1cc0651113bc6fa4a2da96568c0e83f5000",  # ambush->fault (sports sense — operator leans weak-live, undecided)
+        "5a1c9b8a5f0e5421f4301757543c6389d32e561a443d62fcb72ac484a5350964",  # optics->eye (storm-centre sense — operator leans irrelevant)
+    }
     assert all(r.get("reason") for r in recs)  # every quarantine states its why
 
 
