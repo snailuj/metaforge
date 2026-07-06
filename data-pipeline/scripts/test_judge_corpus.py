@@ -320,6 +320,28 @@ def test_drop_sense_suspect_missing_file_escalates(tmp_path):
         jc.drop_sense_suspect([], tmp_path / "absent.jsonl")
 
 
+# ---- bad_sense tag auto-quarantine: the operator's in-band wrong-sense flag
+# feeds the SAME quarantine as the curated file, with no external list needed ----
+
+def test_drop_bad_sense_tagged_drops_self_tagged_rows(caplog):
+    rows = [{"chain_signature": "keep-me", "topic": "a", "vehicle": "b", "tags": []},
+            {"chain_signature": "drop-me", "topic": "c", "vehicle": "d",
+             "tags": ["bad_sense"]}]
+    with caplog.at_level(logging.WARNING):
+        kept = jc.drop_bad_sense_tagged(rows)
+    assert [r["chain_signature"] for r in kept] == ["keep-me"]
+    assert "drop-me" in caplog.text  # a quarantined gold row is never silent
+
+
+def test_drop_bad_sense_tagged_keeps_rows_with_other_tags():
+    # bad_head/leap/etc. are NOT sense-suspect — only bad_sense quarantines here.
+    rows = [{"chain_signature": "s1", "tags": ["bad_head", "leap"]},
+            {"chain_signature": "s2", "tags": []},
+            {"chain_signature": "s3"}]  # missing tags key is safe
+    kept = jc.drop_bad_sense_tagged(rows)
+    assert [r["chain_signature"] for r in kept] == ["s1", "s2", "s3"]
+
+
 def test_committed_suspects_hold_only_the_unresolved_soft_rows():
     """After the 2026-07-05 fold-in, the 8 clearly-adjudicated sense-mismatches
     were corrected in the gold (6 dead + 2 live at the recorded sense) and

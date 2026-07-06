@@ -319,6 +319,20 @@ def test_load_rows_applies_sense_suspect_quarantine(tmp_path):
     assert [r["chain_signature"] for r in rows] == ["a" * 64]
 
 
+def test_load_rows_auto_quarantines_bad_sense_tag_without_suspects_file(tmp_path):
+    # The bad_sense tag is the operator's in-band wrong-sense flag; it must
+    # quarantine even when no external --sense-suspects file is supplied.
+    import json as _json
+    gold = tmp_path / "judgements.jsonl"
+    gold.write_text(
+        _json.dumps(_v2_gold("2026-06-15T10:00:00+00:00", "a" * 64, "live",
+                             "anxiety", "72810")) + "\n" +
+        _json.dumps({**_v2_gold("2026-06-15T11:00:00+00:00", "b" * 64, "dead",
+                                "facade", "72598"), "tags": ["bad_sense"]}) + "\n")
+    rows = jh._load_rows("liveness", str(gold), None)  # no sense_suspects arg
+    assert [r["chain_signature"] for r in rows] == ["a" * 64]
+
+
 # --- checkpointing + observability (batch practice, 2026-06-12 operator finding:
 # an all-or-nothing -o write threw away a 99%-complete run when the session
 # limit hit; only the call-level cache saved the spend) ------------------------

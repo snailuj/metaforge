@@ -146,6 +146,34 @@ def drop_sense_suspect(rows: list[dict], suspects) -> list[dict]:
     return kept
 
 
+def drop_bad_sense_tagged(rows: list[dict]) -> list[dict]:
+    """Auto-quarantine gold rows the operator tagged `bad_sense` in-band during
+    grading — the tag IS the wrong-sense flag (head lemma right, snapped synset
+    wrong), so the verdict is about a different pairing and scoring a judge
+    against it measures snap noise, not taste. Same effect as the curated
+    gold_sense_suspect.jsonl file, but sourced from the grade record itself, so
+    no external list is needed and it applies unconditionally (a re-grade that
+    clears the tag lets the row back in — self-healing like the vintage floor).
+
+    Only `bad_sense` quarantines here: bad_head/leap/merge are structural
+    (linkage) flags handled by effective_linkage, not sense mismatches. Every
+    drop is logged — a silently-dropped gold row would skew kappa.
+    """
+    kept, dropped = [], []
+    for row in rows:
+        if "bad_sense" in (row.get("tags") or []):
+            dropped.append(row)
+            log.warning("drop_bad_sense_tagged: quarantined %s (%s -> %s): "
+                        "operator tagged bad_sense", row.get("chain_signature"),
+                        row.get("topic"), row.get("vehicle"))
+        else:
+            kept.append(row)
+    if dropped:
+        log.info("drop_bad_sense_tagged: %d/%d row(s) kept (%d bad_sense-tagged)",
+                 len(kept), len(rows), len(dropped))
+    return kept
+
+
 def construction_rows(records: list[dict]) -> list[dict]:
     """Stage-1 (linkage) corpus: y_link=1 = bad linkage.
 

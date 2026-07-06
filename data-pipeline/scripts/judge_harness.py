@@ -364,6 +364,11 @@ def _load_rows(axis: str, gold: str, grading_dir: str | None,
         # Vintage floor before everything else: pre-final-form verdicts are
         # not gold for ANY purpose (scoring or few-shot) until re-graded.
         records = judge_corpus.drop_before(records, gold_since)
+    # bad_sense is the operator's in-band wrong-sense flag — always-on, no
+    # external list needed. Applied before the axis split for the same reason as
+    # the file quarantine below: a wrong-sense grade corrupts BOTH axes and the
+    # few-shot pools draw from these rows.
+    records = judge_corpus.drop_bad_sense_tagged(records)
     if sense_suspects:
         # Before the axis split: a sense-mismatched grade corrupts BOTH the
         # liveness label and the structural read, and the few-shot pools draw
