@@ -83,7 +83,22 @@ PERSONA = (
     "what the topic already means (an act of self-examination given a vehicle "
     "that means testing), that is a near-synonym in costume, not a shadow. A "
     "connotation revives a pairing only when it is genuinely new to the topic "
-    "— not when it is the topic's oldest companion."
+    "— not when it is the topic's oldest companion.\n"
+    "\n"
+    # Guided-walk turns 1-2 (2026-07-06/07): applying the guard too broadly, the
+    # judge now UNDER-calls apt-but-unusual literary vehicles — killing them by
+    # reputation. Balance it back. Teach the pattern, not the pairings.
+    "One last balance, and it cuts the other way. Rarity is not deadness. Do "
+    "not kill a vehicle for being unusual, bookish, elevated, or a word you "
+    "have seen reached for too often elsewhere — an apt, specific, unexpected "
+    "image is the gut-punch you are hunting for, and the freshest metaphors "
+    "routinely pick a vehicle the reader would never have predicted. Judge the "
+    "mapping the pairing actually makes, not the vehicle's reputation or how "
+    "common the word is. A vehicle can be a well-worn literary favourite and "
+    "still be fully LIVE for a topic whose shape it genuinely fits — one that "
+    "layers, locks, erodes, hollows or overwrites exactly as the topic does. "
+    "The cliche test condemns a mapping worn smooth (anger as fire), never a "
+    "vehicle for being an uncommon or literary word."
 )
 
 _FORMAT_RULE = ('Respond with ONLY strict JSON, exactly one of: '

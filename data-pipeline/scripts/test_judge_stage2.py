@@ -156,6 +156,21 @@ def test_persona_applies_cliche_rule_at_mapping_level():
     assert "new to the topic" in lowered
 
 
+def test_persona_does_not_kill_unusual_vehicles_for_rarity():
+    """Guided-walk turns 1-2 (2026-07-06/07): the judge UNDER-calls apt-but-unusual
+    literary vehicles — it reads a rare/bookish or model-favoured word as dead by
+    reputation (4 crutch pairings the operator graded LIVE, all killed). Balance the
+    turn-2 conservatism: rarity is not deadness; the cliche test targets the MAPPING,
+    not the vehicle's reputation or frequency-of-use elsewhere. Principle only — no
+    gold pairings named (that would leak into LOTO folds), and the balance must NOT
+    dissolve the familiar=dead rule the turn-2 over-call fix depends on."""
+    prompt = js2.build_prompt([], _row("it0", "T0", 1))
+    lowered = prompt.lower()
+    assert "rarity is not deadness" in lowered
+    assert "reputation" in lowered            # judge the mapping, not the vehicle's reputation
+    assert "worn smooth" in lowered           # cliche conservatism preserved
+
+
 def test_pairing_renders_topic_then_vehicle_with_glosses():
     item = _row("it0", "T0", 1, topic="grief", vehicle="anchor",
                 topic_gloss=_gloss("intense sorrow"),
