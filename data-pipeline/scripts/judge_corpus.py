@@ -174,6 +174,33 @@ def drop_bad_sense_tagged(rows: list[dict]) -> list[dict]:
     return kept
 
 
+def frozen_eval_signatures(source) -> set[str]:
+    """Signatures of the FROZEN human-only eval set: guided-walk rows with
+    cohort='eval'. These rows are scored like any gold but must never seed
+    few-shot pools — prompt edits tuned against them would make the ratchet's
+    eval κ circular.
+
+    source: a list of guided-walk records or the guided_walk_provisional.jsonl
+    path. An explicit path that is absent escalates (a silently-empty frozen
+    set would leak eval rows into few-shot); the CALLER decides existence for
+    default-derived paths, mirroring the sense-suspect contract.
+    """
+    if isinstance(source, (str, Path)):
+        path = Path(source)
+        if not path.exists():
+            raise FileNotFoundError(f"frozen-eval (guided walk) file not found: {path}")
+        records, skipped = read_jsonl_skip_malformed(path)
+        if skipped:
+            log.warning("frozen_eval_signatures: skipped %d malformed line(s) in %s",
+                        skipped, path)
+    else:
+        records = list(source)
+    sigs = {r["chain_signature"] for r in records
+            if r.get("cohort") == "eval" and r.get("chain_signature")}
+    log.info("frozen_eval_signatures: %d eval-cohort signature(s)", len(sigs))
+    return sigs
+
+
 def construction_rows(records: list[dict]) -> list[dict]:
     """Stage-1 (linkage) corpus: y_link=1 = bad linkage.
 

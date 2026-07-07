@@ -342,6 +342,32 @@ def test_drop_bad_sense_tagged_keeps_rows_with_other_tags():
     assert [r["chain_signature"] for r in kept] == ["s1", "s2", "s3"]
 
 
+# ---- frozen-eval signatures: the guided-walk eval cohort is the human-only
+# eval set — those rows are SCORED but must never seed few-shot pools ----
+
+def test_frozen_eval_signatures_picks_only_eval_cohort():
+    records = [{"chain_signature": "e1", "cohort": "eval"},
+               {"chain_signature": "t1", "cohort": "train"},
+               {"chain_signature": "e2", "cohort": "eval"},
+               {"chain_signature": "x1"}]  # no cohort — not frozen
+    assert jc.frozen_eval_signatures(records) == {"e1", "e2"}
+
+
+def test_frozen_eval_signatures_accepts_a_jsonl_path(tmp_path):
+    p = tmp_path / "guided_walk.jsonl"
+    p.write_text(json.dumps({"chain_signature": "e1", "cohort": "eval"}) + "\n" +
+                 json.dumps({"chain_signature": "t1", "cohort": "train"}) + "\n")
+    assert jc.frozen_eval_signatures(p) == {"e1"}
+
+
+def test_frozen_eval_signatures_missing_file_escalates(tmp_path):
+    # The caller decides whether a default-derived path exists; an EXPLICIT
+    # path that is absent must escalate — a silently-empty frozen set would
+    # let eval rows leak into few-shot pools.
+    with pytest.raises(FileNotFoundError):
+        jc.frozen_eval_signatures(tmp_path / "absent.jsonl")
+
+
 def test_committed_suspects_hold_only_the_unresolved_soft_rows():
     """After the 2026-07-05 fold-in, the 8 clearly-adjudicated sense-mismatches
     were corrected in the gold (6 dead + 2 live at the recorded sense) and

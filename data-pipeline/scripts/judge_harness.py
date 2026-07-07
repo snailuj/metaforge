@@ -82,6 +82,9 @@ def select_few_shot(train_rows: list[dict], k: int, seed: int, balance_key: str)
     """
     if k <= 0:
         return []
+    # Frozen-eval rows (guided-walk eval cohort) are scored but never seed the
+    # prompt — a shortfall is accepted instead. See frozen_eval_signatures.
+    train_rows = [r for r in train_rows if not r.get("frozen_eval")]
     pools = {label: sorted((r for r in train_rows if int(r[balance_key]) == label),
                            key=lambda r: r["chain_signature"])
              for label in _LABELS}
@@ -233,6 +236,10 @@ def run_axis(rows: list[dict], judge_fn, axis_key: str, *,
             # Explicit raise, not assert: this must survive `python -O`.
             if any(_topic_of(ex) == held_topic for ex in few_shot):
                 raise RuntimeError(f"few-shot leaked held-out topic {held_topic}")
+            # Same guard for the frozen eval set: an eval-cohort row in the
+            # prompt would tune against the ratchet's own yardstick.
+            if any(ex.get("frozen_eval") for ex in few_shot):
+                raise RuntimeError("few-shot leaked a frozen-eval row")
             for item in test:
                 n_items += 1
                 try:
@@ -357,7 +364,8 @@ def _make_judge(name: str, axis_key: str, args: argparse.Namespace):
 
 def _load_rows(axis: str, gold: str, grading_dir: str | None,
                sense_suspects: str | None = None,
-               gold_since: str | None = None) -> list[dict]:
+               gold_since: str | None = None,
+               frozen_eval: str | None = None) -> list[dict]:
     import judge_corpus  # lazy: the harness itself has no corpus dependency
     records = judge_corpus.load_resolved(gold)
     if gold_since:
@@ -374,6 +382,12 @@ def _load_rows(axis: str, gold: str, grading_dir: str | None,
         # liveness label and the structural read, and the few-shot pools draw
         # from these same rows.
         records = judge_corpus.drop_sense_suspect(records, sense_suspects)
+    if frozen_eval:
+        # Stamp BEFORE the axis split (both axes' few-shot pools must respect
+        # the freeze); scoring membership is untouched — frozen rows are gold.
+        sigs = judge_corpus.frozen_eval_signatures(frozen_eval)
+        records = [{**r, "frozen_eval": r.get("chain_signature") in sigs}
+                   for r in records]
     rows = (judge_corpus.construction_rows(records) if axis == "construction"
             else judge_corpus.liveness_rows(records))
     log.info("loaded %d %s rows from %s", len(rows), axis, gold)
@@ -385,6 +399,19 @@ def _load_rows(axis: str, gold: str, grading_dir: str | None,
             rows, judge_corpus.load_chains(grading_dir),
             judge_corpus.load_glosses(glosses_path))
     return rows
+
+
+def _default_frozen_eval(frozen_eval: str | None, grading_dir: str | None) -> str | None:
+    """Resolve the frozen-eval source: an explicit path wins; otherwise derive
+    guided_walk_provisional.jsonl from grading_dir IF it exists (a dir with no
+    guided walks yet has nothing frozen — that's normal, not an error)."""
+    if frozen_eval:
+        return frozen_eval
+    if grading_dir:
+        candidate = Path(grading_dir) / "guided_walk_provisional.jsonl"
+        if candidate.exists():
+            return str(candidate)
+    return None
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -404,6 +431,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="gold vintage floor (ISO date/ts): verdicts whose surviving "
                         "ts predates this are invalid — operator decision 2026-07-03, "
                         "final-form era only; re-grading restores a row; pass '' to disable")
+    p.add_argument("--frozen-eval", default=None,
+                   help="guided-walk JSONL whose cohort=eval rows are the frozen "
+                        "human-only eval set (scored, but excluded from few-shot "
+                        "pools); defaults to guided_walk_provisional.jsonl in "
+                        "--grading-dir when present")
     p.add_argument("--judge", required=True,
                    choices=["stub-perfect", "stub-random", "stage1", "stage2"])
     p.add_argument("--model", default=None, help="LLM model for stage judges (their default if unset)")
@@ -425,7 +457,8 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(levelname)s: %(message)s")
     axis_key = AXIS_KEYS[args.axis]
     rows = _load_rows(args.axis, args.gold, args.grading_dir, args.sense_suspects,
-                      args.gold_since)
+                      args.gold_since,
+                      _default_frozen_eval(args.frozen_eval, args.grading_dir))
     judge_fn = _make_judge(args.judge, axis_key, args)
 
     from utils import get_git_commit  # sibling import; evidence for committed reports

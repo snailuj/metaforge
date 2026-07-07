@@ -319,6 +319,60 @@ def test_load_rows_applies_sense_suspect_quarantine(tmp_path):
     assert [r["chain_signature"] for r in rows] == ["a" * 64]
 
 
+# --- frozen-eval exclusion: eval-cohort rows are SCORED but never seed
+# few-shot pools — else prompt edits derived from few-shot performance would be
+# tuned on the eval set the ratchet is measured against (circular) ---------------
+
+def test_select_few_shot_never_draws_frozen_eval_rows():
+    # Frozen rows dominate one class; the draw must accept a shortfall rather
+    # than seed the prompt with an eval-cohort row.
+    train = [dict(_row(f"f{i}", "T1", 1), frozen_eval=True) for i in range(6)]
+    train += [_row("open-live", "T2", 1), _row("open-dead-1", "T3", 0),
+              _row("open-dead-2", "T4", 0)]
+    for seed in range(10):
+        chosen = jh.select_few_shot(train, k=6, seed=seed, balance_key="y_live")
+        assert all(not ex.get("frozen_eval") for ex in chosen), seed
+        assert len(chosen) == 3  # only the 3 open rows are eligible
+
+
+def test_run_axis_raises_if_a_frozen_row_reaches_few_shot(monkeypatch):
+    # Belt-and-braces prompt-level guard, like the topic-leak raise: even if a
+    # future selector regression reintroduces frozen rows, the run must halt.
+    rows = _corpus(n_topics=3, per_topic=4)
+    frozen = dict(_row("frozen-1", "T9", 1), frozen_eval=True)
+    monkeypatch.setattr(jh, "select_few_shot", lambda *a, **kw: [frozen])
+    with pytest.raises(RuntimeError, match="frozen"):
+        jh.run_axis(rows + [frozen], _perfect("y_live"), "y_live",
+                    k_shot=2, n_repeats=1, seed=0)
+
+
+def test_load_rows_stamps_frozen_eval_from_guided_walk(tmp_path):
+    import json as _json
+    gold = tmp_path / "judgements.jsonl"
+    gold.write_text(
+        _json.dumps(_v2_gold("2026-06-15T10:00:00+00:00", "e" * 64, "live",
+                             "spasm", "111")) + "\n" +
+        _json.dumps(_v2_gold("2026-06-15T11:00:00+00:00", "f" * 64, "dead",
+                             "debt", "222")) + "\n")
+    gw = tmp_path / "guided_walk_provisional.jsonl"
+    gw.write_text(_json.dumps({"chain_signature": "e" * 64, "cohort": "eval"}) + "\n" +
+                  _json.dumps({"chain_signature": "f" * 64, "cohort": "train"}) + "\n")
+    rows = jh._load_rows("liveness", str(gold), None, frozen_eval=str(gw))
+    stamped = {r["chain_signature"]: r.get("frozen_eval", False) for r in rows}
+    assert stamped == {"e" * 64: True, "f" * 64: False}
+
+
+def test_default_frozen_eval_derives_from_grading_dir_when_present(tmp_path):
+    # No explicit --frozen-eval: derive the guided-walk file from grading_dir
+    # when it exists; absent (pre-bootstrap dirs) -> None, never an error.
+    gw = tmp_path / "guided_walk_provisional.jsonl"
+    assert jh._default_frozen_eval(None, str(tmp_path)) is None  # not yet written
+    gw.write_text("")
+    assert jh._default_frozen_eval(None, str(tmp_path)) == str(gw)
+    assert jh._default_frozen_eval("explicit.jsonl", str(tmp_path)) == "explicit.jsonl"
+    assert jh._default_frozen_eval(None, None) is None
+
+
 def test_load_rows_auto_quarantines_bad_sense_tag_without_suspects_file(tmp_path):
     # The bad_sense tag is the operator's in-band wrong-sense flag; it must
     # quarantine even when no external --sense-suspects file is supplied.
