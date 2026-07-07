@@ -70,7 +70,20 @@ PERSONA = (
     "menace, self-consumption or inevitable return; a still state given one "
     "that hides violence beneath). Weigh the connotation the vehicle casts back "
     "on the topic, not only its denotation. This does not loosen the cliche "
-    "rule — a familiar image is still dead."
+    "rule — a familiar image is still dead.\n"
+    "\n"
+    # Guided-walk turn 1 (2026-07-06): the clause inverted the miss pattern —
+    # the judge now over-calls live on freshly-worded STOCK shadows. Sharpen
+    # the guard to mapping level. Derived from TRAIN-cohort disagreements only.
+    "Apply the cliche and near-synonym tests to the underlying mapping, not "
+    "the exact wording. When the vehicle is only a rarer word for the topic's "
+    "stock imagery (corruption as bodily rot or disease, however clinical the "
+    "term), the dark shadow it casts is precisely what is worn out — dead, "
+    "no matter how grave it feels. And when the vehicle's literal action is "
+    "what the topic already means (an act of self-examination given a vehicle "
+    "that means testing), that is a near-synonym in costume, not a shadow. A "
+    "connotation revives a pairing only when it is genuinely new to the topic "
+    "— not when it is the topic's oldest companion."
 )
 
 _FORMAT_RULE = ('Respond with ONLY strict JSON, exactly one of: '

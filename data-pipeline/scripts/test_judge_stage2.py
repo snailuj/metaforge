@@ -139,6 +139,23 @@ def test_persona_teaches_affective_shadow_live_recall():
     assert "still dead" in lowered or "familiar" in lowered
 
 
+def test_persona_applies_cliche_rule_at_mapping_level():
+    """Guided-walk turn 1 (2026-07-06) inverted the miss pattern: all 4
+    disagreements were judge=live/human=dead, over-calling live where a rare
+    word dresses up the topic's STOCK mapping (corruption-as-rot) or where the
+    vehicle's literal action is what the topic already means (self-examination
+    given a vehicle meaning testing). The cliche + near-synonym tests must
+    apply to the underlying mapping, not the exact wording — the shadow clause
+    must not reward a worn shadow for being freshly worded. (Derived from
+    TRAIN-cohort disagreements only; eval-cohort rows never shape the prompt.)"""
+    prompt = js2.build_prompt([], _row("it0", "T0", 1))
+    lowered = prompt.lower()
+    assert "mapping" in lowered           # the test is at mapping level...
+    assert "wording" in lowered           # ...explicitly contrasted with wording
+    # a freshly-worded stock shadow stays dead; a shadow revives only when NEW
+    assert "new to the topic" in lowered
+
+
 def test_pairing_renders_topic_then_vehicle_with_glosses():
     item = _row("it0", "T0", 1, topic="grief", vehicle="anchor",
                 topic_gloss=_gloss("intense sorrow"),
