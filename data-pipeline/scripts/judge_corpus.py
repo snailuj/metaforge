@@ -47,6 +47,9 @@ CHAINS_GLOBS = (
     "sonnet_chains_provisional_r2.jsonl",
     "chain-topics_curated*.jsonl",         # curated cohort
     "sonnet_chains_provisional_r2_handpicked*.jsonl",
+    "stock/chain-topics_stock*.jsonl",     # stock cohort (under a stock/ subdir the
+                                           # top-level globs miss — mirrors
+                                           # paths.CHAIN_COHORTS['stock'])
 )
 _REQUIRED_CHAIN_KEYS = ("chain_signature", "topic", "vehicle")
 

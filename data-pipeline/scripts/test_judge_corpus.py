@@ -257,6 +257,18 @@ def test_load_chains_matches_post_split_chain_topics_names(tmp_path):
     assert [s["phrase"] for s in by_sig["a"]["chain"]] == ["anxiety", "steam", "swarm"]
 
 
+def test_load_chains_matches_stock_cohort_in_subdir(tmp_path):
+    """The stock cohort lives under a stock/ SUBDIR (chain-topics_stock.jsonl) that
+    the top-level chain-topics_* globs miss — mirror the sidecar's CHAIN_COHORTS so
+    stock-derived gold rows (the guided-walk batches) get their chain context and
+    endpoint glosses instead of rendering gloss-blind."""
+    (tmp_path / "stock").mkdir()
+    _write_jsonl(tmp_path / "stock" / "chain-topics_stock.jsonl", [_chain("s1")])
+    _write_jsonl(tmp_path / "chain-topics_spike_r1.jsonl", [_chain("k1", topic="grief")])
+    chains = {c["chain_signature"] for c in jc.load_chains(tmp_path)}
+    assert chains == {"s1", "k1"}  # stock subdir chain surfaces
+
+
 # --- gold vintage floor (operator decision 2026-07-03: invalidate all gradings
 # before the Jun-11 "final form" era — verdict drift while the tool + his
 # grading practice were still forming. Latest-wins resolution means a re-grade
