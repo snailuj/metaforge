@@ -179,7 +179,7 @@ def test_attach_chain_context_joins_chain_and_glosses(tmp_path):
     out = jc.attach_chain_context(rows, [_chain("a")], glosses)
     assert out[0]["chain_missing"] is False
     assert [s["phrase"] for s in out[0]["chain"]] == ["anxiety", "pressure", "swarm"]
-    assert set(out[0]["chain"][0]) == {"phrase", "head", "synset_id"}
+    assert set(out[0]["chain"][0]) == {"phrase", "head", "synset_id", "gloss", "node_ref"}
     assert out[0]["topic_gloss"]["definition"] == "a vague unpleasant emotion"
     assert out[0]["vehicle_gloss"]["pos"] == "n"
     assert out[0]["y_live"] == 1                      # corpus keys ride through
@@ -228,6 +228,82 @@ def test_attach_chain_context_accepts_directory_and_gloss_path(tmp_path):
     assert [s["phrase"] for s in out[0]["chain"]] == ["anxiety", "steam", "swarm"]
     assert out[0]["topic_gloss"] == {"pos": "n", "definition": "a vague unpleasant emotion"}
     assert out[0]["vehicle_gloss"] is None
+
+
+def _chain_v2_with_vec_vehicle(sig):
+    """chain.v2 record where the vehicle step has synset_id=None (a vec: node).
+
+    The topic and middle steps carry a gloss from emit-the-sense; the vec:
+    vehicle step carries its model-emitted gloss + node_ref instead of a
+    synset_id.  vehicle_synset_id is absent (None) — vehicle_gloss must come
+    back None from the endpoint-gloss lookup, not a 500.
+    """
+    return {
+        "schema_version": "chain.v2",
+        "topic": "anxiety", "topic_synset_id": "72810",
+        "vehicle": "pressed flower", "vehicle_synset_id": None,
+        "vehicle_node_ref": "vec:pressed_flower",
+        "proposer": "sonnet_v1", "round": 1,
+        "generated_at": "2026-07-10T00:00:00Z",
+        "chain_signature": sig,
+        "chain": [
+            {"phrase": "anxiety", "head": "anxiety", "synset_id": "72810",
+             "gloss": "a state of unease", "node_ref": "syn:72810"},
+            {"phrase": "weight", "head": "weight", "synset_id": "60988",
+             "gloss": "a heavy burden", "node_ref": "syn:60988"},
+            {"phrase": "pressed flower", "head": "flower", "synset_id": None,
+             "gloss": "a flower preserved by pressing", "node_ref": "vec:pressed_flower"},
+        ],
+    }
+
+
+# --- chain.v2 projection: gloss + node_ref pass-through ---
+
+def test_attach_chain_context_v1_step_projects_gloss_and_node_ref_as_none(tmp_path):
+    """chain.v1 steps have no gloss or node_ref fields; the projection must
+    emit them as None so downstream consumers always see a stable shape."""
+    rows = jc.liveness_rows(_resolved(
+        [_v2("2026-06-01T10:00:00+00:00", "a", "live")], tmp_path))
+    out = jc.attach_chain_context(rows, [_chain("a")], {})
+    step = out[0]["chain"][0]
+    assert step["gloss"] is None
+    assert step["node_ref"] is None
+
+
+def test_attach_chain_context_v2_vec_step_carries_gloss_and_node_ref(tmp_path):
+    """chain.v2 steps carry gloss + node_ref; the vec: vehicle step in
+    particular has synset_id=None so it relies on node_ref for graph identity
+    and on its emitted gloss for prompt context.  Both must flow through."""
+    rows = jc.liveness_rows(_resolved(
+        [_v2("2026-06-01T10:00:00+00:00", "v2sig", "live",
+             vehicle="pressed flower", vsid=None)], tmp_path))
+    chain_rec = _chain_v2_with_vec_vehicle("v2sig")
+    out = jc.attach_chain_context(rows, [chain_rec], {})
+    assert out[0]["chain_missing"] is False
+    topic_step = out[0]["chain"][0]
+    assert topic_step["gloss"] == "a state of unease"
+    assert topic_step["node_ref"] == "syn:72810"
+    vec_step = out[0]["chain"][-1]
+    assert vec_step["synset_id"] is None
+    assert vec_step["gloss"] == "a flower preserved by pressing"
+    assert vec_step["node_ref"] == "vec:pressed_flower"
+
+
+def test_attach_chain_context_v2_vec_vehicle_no_warnings_vehicle_gloss_none(
+        tmp_path, caplog):
+    """A vec: vehicle has vehicle_synset_id=None; the endpoint-gloss lookup
+    must return None without warnings — a missing key in the gloss map is
+    expected for vec: endpoints, not an anomaly."""
+    rows = jc.liveness_rows(_resolved(
+        [_v2("2026-06-01T10:00:00+00:00", "v2sig", "live",
+             vehicle="pressed flower", vsid=None)], tmp_path))
+    glosses = {"72810": {"pos": "n", "definition": "a vague unpleasant emotion"}}
+    with caplog.at_level(logging.WARNING):
+        out = jc.attach_chain_context(rows, [_chain_v2_with_vec_vehicle("v2sig")],
+                                      glosses)
+    assert out[0]["vehicle_gloss"] is None
+    assert out[0]["topic_gloss"]["definition"] == "a vague unpleasant emotion"
+    assert "pressed" not in caplog.text  # no warning for the missing vec: endpoint
 
 
 def test_load_chains_drops_schema_drift_records():

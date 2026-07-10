@@ -307,8 +307,13 @@ def attach_chain_context(rows: list[dict], chains, glosses) -> list[dict]:
             log.warning("attach_chain_context: no chain for signature %s (%s -> %s)",
                         r.get("chain_signature"), r.get("topic"), r.get("vehicle"))
         # Project steps to the contract keys so generator-side extras don't leak.
+        # chain.v2 adds gloss (emit-the-sense) and node_ref (graph identity);
+        # both are passed through as-is so the prompt renderer can use the
+        # emitted gloss instead of a synset lookup for vec: steps.  v1 records
+        # that lack these fields produce None, giving downstream a stable shape.
         steps = [{"phrase": s.get("phrase"), "head": s.get("head"),
-                  "synset_id": s.get("synset_id")}
+                  "synset_id": s.get("synset_id"), "gloss": s.get("gloss"),
+                  "node_ref": s.get("node_ref")}
                  for s in (chain_rec or {}).get("chain", [])]
         out.append({**r,
                     "chain": steps,
