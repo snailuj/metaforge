@@ -39,3 +39,17 @@
 1. **Top up OpenRouter** (blocks harvest resume + κ re-baselines).
 2. P-a-N cutover (runbook: `docs/inbox/2026-07-10-phrase-as-node-build.md`).
 3. Batch 4 + re-grade walk (27 rows) → measures the P-a-N success criteria.
+
+## Addendum (2026-07-11) — resume to n=1,947; conclusions harden
+
+Post top-up resume banked +1,071 edges (0 errors; total 1,947/4,390, 197 topics). Re-run at n=1,920 synset-resolved:
+
+| model | AUC | band |
+|---|---|---|
+| cascade_only | **0.534** | [0.476, 0.582] |
+| full | **0.682** | [0.627, 0.735] |
+
+- **Flat curve CONFIRMED at 2.2× the data** (0.675→0.682 over 614→1,536 train; tighter band around the same value). Feature expressiveness is the binding constraint — measured, twice.
+- **New finding: the shipped cascade scalar decays to near-chance off the curated cohort** (0.589 curated-only → 0.534 mixed; `gate_dropped` 206→693 on spike-era pairs). The production hard-gate is tuned to curated-style topics.
+- Tranche note: edges 1–876 were judged with the pre-cutover gloss map, 877+ with the regenerated 6,611-row map (minor context heterogeneity; cache keys prevent accidental re-scoring).
+- κ post-cutover gate PASSED: 0.501 [0.423, 0.645] vs 0.524 pre — bands coincide; residual drift is the 27 sense-corrected gold rows, self-healing via the re-grade batch.
