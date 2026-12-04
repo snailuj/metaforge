@@ -99,3 +99,45 @@ describe('Labels-Never-Overlap: no two drawn label boxes overlap, and the centra
     expect(overlappingPairs(boxes)).toBe(0)
   })
 })
+
+describe('Labels-Never-Overlap: where labels crowd, the central word wins, then the lit path, then the selected word, then nearer words', () => {
+  // Every word sits on one spot with a label of one size, so all compete for
+  // the same few places and the ones drawn must be exactly the top of the ranking.
+  const rank = (n: DrawNode) => [n.kind === 'central' ? 0 : n.lit ? 1 : n.selected ? 2 : 3, n.depth]
+  const byRank = (p: DrawNode, q: DrawNode) => {
+    const [a, b] = [rank(p), rank(q)]
+    return a[0] - b[0] || a[1] - b[1]
+  }
+
+  it('draws exactly the highest-ranked labels in a pile, whatever the frame order', () => {
+    const rand = mulberry32(0x9a11)
+    let checked = 0
+    for (let trial = 0; trial < 200; trial++) {
+      const count = 6 + Math.floor(rand() * 30)
+      const nodes: DrawNode[] = []
+      for (let i = 0; i < count; i++) {
+        nodes.push(node({
+          id: `p${i}`, x: 300, y: 300, depth: 20 + rand() * 400, label: 'pilepile',
+          kind: i === 0 && rand() < 0.5 ? 'central' : 'common',
+          lit: i > 0 && rand() < 0.05,
+          selected: i > 0 && rand() < 0.08,
+        }))
+      }
+      // Shuffle: the order the frame lists them in must not matter.
+      for (let i = nodes.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1))
+        ;[nodes[i], nodes[j]] = [nodes[j], nodes[i]]
+      }
+      const frame: Frame = { time: 0, nodes, edges: [], glow: 'off' }
+      placeLabels(frame, measure)
+
+      const drawn = nodes.filter(n => n.labelBox).map(n => n.id).sort()
+      expect(drawn.length).toBeGreaterThan(0)
+      expect(drawn.length).toBeLessThan(count)
+      const want = [...nodes].sort(byRank).slice(0, drawn.length).map(n => n.id).sort()
+      expect(drawn).toEqual(want)
+      checked++
+    }
+    expect(checked).toBe(200)
+  })
+})

@@ -54,6 +54,9 @@ export const LABEL_GAP = 2
 const BESIDE = 4
 const CELL = 64
 
+/** Rank order for placement; the first two never give way. */
+const TIER = { centre: 0, lit: 1, selected: 2, word: 3 } as const
+
 const isCentre = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-source'
 
 /** The label box's size for a word, before it is placed. */
@@ -145,27 +148,29 @@ function slide(box: LabelBox, placed: readonly LabelBox[]): LabelBox {
 export function placeLabels(frame: Frame, measure: MeasureText): void {
   const nodes = frame.nodes
   const order: number[] = []
-  const must = new Uint8Array(nodes.length)
+  const tier = new Uint8Array(nodes.length)
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
     n.labelBox = null
     if (!n.label || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
-    must[i] = isCentre(n) || n.lit ? 1 : 0
+    tier[i] = isCentre(n) ? TIER.centre : n.lit ? TIER.lit : n.selected ? TIER.selected : TIER.word
     order.push(i)
   }
-  order.sort((p, q) => must[q] - must[p] || p - q)
+  // Ties fall to the nearer word, then to frame order, so equal frames place equally.
+  order.sort((p, q) => tier[p] - tier[q] || nodes[p].depth - nodes[q].depth || p - q)
 
   const grid = createGrid()
   const placedMust: LabelBox[] = []
   for (const i of order) {
     const n = nodes[i]
+    const must = tier[i] <= TIER.lit
     const { w, h } = labelSize(n, measure)
     const tries = spots(n, w, h)
     let box = tries.find(b => grid.clear(b)) ?? null
-    if (!box && must[i]) box = slide(tries[0], placedMust)
+    if (!box && must) box = slide(tries[0], placedMust)
     if (!box) continue
     n.labelBox = box
     grid.add(box)
-    if (must[i]) placedMust.push(box)
+    if (must) placedMust.push(box)
   }
 }
