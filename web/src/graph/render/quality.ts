@@ -47,5 +47,6 @@ export function qualityStep(samples: readonly number[], current: Quality): Quali
   const { p95 } = summarise(samples, FRAME_BUDGET_MS)
   const last = QUALITY_LADDER.length - 1
   if (p95 > PASS_LIMIT_MS && current.rung < last) return atRung(current.rung + 1)
+  if (p95 <= HEADROOM_MS && current.rung > 0) return atRung(current.rung - 1)
   return current
 }

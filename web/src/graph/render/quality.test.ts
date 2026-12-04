@@ -54,3 +54,19 @@ describe('Quality steps: between the headroom line and the pass mark, or on too 
     }
   })
 })
+
+describe('Quality steps: frames with room to spare step the picture back up, one rung at a time', () => {
+  it('climbs from the bottom to full glow once a slow spell ends', () => {
+    let q: Quality = FULL_QUALITY
+    for (let i = 0; i < 6; i++) q = qualityStep(window(SLOW), q)
+    expect(q.rung).toBe(QUALITY_LADDER.length - 1)
+    const path = [q.rung]
+    for (let i = 0; i < 4 * QUALITY_LADDER.length && q.rung > 0; i++) {
+      q = qualityStep(window(HEADROOM_MS * 0.6), q)
+      path.push(q.rung)
+    }
+    expect(q).toMatchObject(FULL_QUALITY)
+    for (let i = 1; i < path.length; i++) expect(path[i - 1] - path[i]).toBeGreaterThanOrEqual(0)
+    for (let i = 1; i < path.length; i++) expect(path[i - 1] - path[i]).toBeLessThanOrEqual(1)
+  })
+})
