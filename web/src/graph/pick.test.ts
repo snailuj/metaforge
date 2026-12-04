@@ -347,3 +347,115 @@ describe('Pick-Line: a point on a drawn line within its tolerance picks that lin
     expect(JSON.stringify(f)).toBe(before)
   })
 })
+
+/** How far a point is from a word's drawn shapes: 0 inside, else the gap to the nearer of circle and label box. */
+function gap(n: DrawNode, x: number, y: number): number {
+  const circle = n.radius > 0 ? Math.max(0, Math.hypot(x - n.x, y - n.y) - n.radius) : Infinity
+  const b = n.labelBox
+  const box = b && b.w > 0 && b.h > 0 ? Math.hypot(Math.max(b.x - x, 0, x - (b.x + b.w)), Math.max(b.y - y, 0, y - (b.y + b.h))) : Infinity
+  return Math.min(circle, box)
+}
+
+describe('Pick-Within-Reach: with a slop, a point that hits no word picks the nearest word within reach, and an exact hit always wins', () => {
+  it('with no slop, or slop 0, the exact rule holds and a near miss picks nothing', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 10 })])
+    expect(pick(f, 215, 150)).toBeNull()
+    expect(pick(f, 215, 150, 0)).toBeNull()
+    expect(pick(f, 205, 150, 0)?.id).toBe('a')
+  })
+
+  it('picks a word whose circle is within the slop, and not one beyond it', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 10 })])
+    expect(pick(f, 215, 150, 6)?.id).toBe('a')
+    expect(pick(f, 216, 150, 6)?.id).toBe('a')
+    expect(pick(f, 216.01, 150, 6)).toBeNull()
+  })
+
+  it('reaches a label box from outside it, by the gap to its nearest side or corner', () => {
+    const f = frameOf([word('a', { x: 50, y: 50, radius: 3, labelBox: { x: 200, y: 100, w: 60, h: 14 } })])
+    expect(pick(f, 266, 107, 8)?.id).toBe('a')
+    expect(pick(f, 269, 107, 8)).toBeNull()
+    // Diagonal from a corner: 5 and 5 away is about 7.07.
+    expect(pick(f, 265, 119, 8)?.id).toBe('a')
+    expect(pick(f, 267, 121, 8)).toBeNull()
+  })
+
+  it('an exact hit wins over a nearer-in-depth word that is only within reach', () => {
+    const exactFar = word('exact', { x: 200, y: 150, radius: 10, depth: 300 })
+    const nearbyNear = word('nearby', { x: 225, y: 150, radius: 10, depth: 20 })
+    // The point is inside exact and 5 px from nearby.
+    expect(pick(frameOf([exactFar, nearbyNear]), 208, 150, 20)?.id).toBe('exact')
+    expect(pick(frameOf([nearbyNear, exactFar]), 208, 150, 20)?.id).toBe('exact')
+  })
+
+  it('among words only within reach, the one with the smaller gap wins, not the nearer in depth', () => {
+    const closeButDeep = word('close', { x: 200, y: 150, radius: 10, depth: 300 })
+    const farButNear = word('far', { x: 240, y: 150, radius: 10, depth: 10 })
+    expect(pick(frameOf([closeButDeep, farButNear]), 215, 150, 20)?.id).toBe('close')
+    expect(pick(frameOf([farButNear, closeButDeep]), 215, 150, 20)?.id).toBe('close')
+  })
+
+  it('at an equal gap the nearer in depth wins, then the one drawn last', () => {
+    const a = word('a', { x: 100, y: 100, radius: 10, depth: 80 })
+    const b = word('b', { x: 140, y: 100, radius: 10, depth: 30 })
+    expect(pick(frameOf([a, b]), 120, 100, 15)?.id).toBe('b')
+    const c = word('c', { x: 140, y: 100, radius: 10, depth: 80 })
+    expect(pick(frameOf([a, c]), 120, 100, 15)?.id).toBe('c')
+  })
+
+  it('does not reach a word with no drawn circle or a hidden label', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 0, labelBox: null })])
+    expect(pick(f, 202, 150, 20)).toBeNull()
+  })
+
+  it('a bad slop or point picks nothing extra', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 10 })])
+    expect(pick(f, 215, 150, NaN)).toBeNull()
+    expect(pick(f, 215, 150, -5)).toBeNull()
+    expect(pick(f, NaN, 150, 20)).toBeNull()
+  })
+
+  it.each([101, 202, 303, 404])('over seeded frames, slop 0 equals the exact rule, and any slop picks an exact hit when there is one, else the smallest gap within reach (seed %i)', seed => {
+    const frame = randomFrame(seed, 80)
+    const rand = mulberry32(seed + 3)
+    let exact = 0
+    let reached = 0
+    let none = 0
+    for (let i = 0; i < 4000; i++) {
+      const x = rand() * W
+      const y = rand() * H
+      const slop = rand() * 20
+      expect(pick(frame, x, y, 0)).toBe(pick(frame, x, y))
+      const holding = holders(frame, x, y)
+      const got = pick(frame, x, y, slop)
+      if (holding.length > 0) {
+        expect(got!.depth).toBe(holding[0].depth)
+        exact++
+        continue
+      }
+      const gaps = frame.nodes.map(n => gap(n, x, y)).filter(g => g <= slop)
+      if (gaps.length === 0) {
+        // A hair of margin: skip points whose nearest gap is within rounding of the reach.
+        if (frame.nodes.every(n => gap(n, x, y) > slop + 1e-6)) { expect(got).toBeNull(); none++ }
+      } else if (gaps.every(g => Math.abs(g - slop) > 1e-6)) {
+        expect(got).not.toBeNull()
+        expect(gap(got!, x, y)).toBeCloseTo(Math.min(...gaps), 9)
+        reached++
+      }
+    }
+    // Every branch was reached, so a pass is not a pass over one of them alone.
+    expect(exact).toBeGreaterThan(50)
+    expect(reached).toBeGreaterThan(100)
+    expect(none).toBeGreaterThan(100)
+  })
+
+  it.each(RATIOS)('the slop is in CSS pixels, so the device pixel path gives the same word at ratio %f', ratio => {
+    const frame = randomFrame(66, 60)
+    const rand = mulberry32(12)
+    for (let i = 0; i < 500; i++) {
+      const px = Math.floor(rand() * W * ratio)
+      const py = Math.floor(rand() * H * ratio)
+      expect(pickDevicePixel(frame, px, py, ratio, 16)).toBe(pick(frame, devicePixelToCss(px, ratio), devicePixelToCss(py, ratio), 16))
+    }
+  })
+})

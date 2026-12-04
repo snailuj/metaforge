@@ -7,9 +7,13 @@
 // shapes count as inside. The nearest word wins: smallest depth; at equal depth
 // the later word in the list, which was painted last and so sits on top.
 //
-// Cost per call: one pass over the drawn words, two comparisons each, no
-// allocation. O(N) in drawn words; at 1,000 words that is a few microseconds,
-// far under a frame, so no spatial index is kept.
+// `pick` takes an optional slop for fingertips (see its comment), and `pickEdge`
+// answers for drawn lines. The component asks `pick` first and `pickEdge` only
+// when no word is hit.
+//
+// Cost per call: one pass over the drawn words (or lines), a few comparisons
+// each, no allocation. O(N) in drawn words; at 1,000 words that is a few
+// microseconds, far under a frame, so no spatial index is kept.
 
 import type { DrawEdge, DrawNode, Frame } from './frame'
 
@@ -22,22 +26,54 @@ function holds(n: DrawNode, x: number, y: number): boolean {
   return b !== null && b.w > 0 && b.h > 0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
 }
 
-/** The nearest drawn word whose circle or label holds the point, or null. */
-export function pick(frame: Frame, x: number, y: number): DrawNode | null {
-  let best: DrawNode | null = null
-  for (const n of frame.nodes) {
-    if (best !== null && n.depth > best.depth) continue
-    if (holds(n, x, y)) best = n
+/** CSS pixels from the point to the nearer of the word's drawn circle and label box; Infinity if neither is drawn. */
+function gap(n: DrawNode, x: number, y: number): number {
+  let g = n.radius > 0 ? Math.max(0, Math.hypot(x - n.x, y - n.y) - n.radius) : Infinity
+  const b = n.labelBox
+  if (b !== null && b.w > 0 && b.h > 0) {
+    g = Math.min(g, Math.hypot(Math.max(b.x - x, 0, x - (b.x + b.w)), Math.max(b.y - y, 0, y - (b.y + b.h))))
   }
-  return best
+  return g
+}
+
+/**
+ * The drawn word under the point, or null.
+ *
+ * With `slop` 0 (the default) only a point inside a word's circle or label box
+ * hits, and the nearest such word wins. With `slop` above 0 (a fingertip: pass
+ * about 16 CSS pixels for touch, 0 for a mouse), a point that hits nothing
+ * exactly picks the word whose circle or label box is nearest within `slop`
+ * pixels; at an equal gap the nearer in depth, then the one drawn last. An
+ * exact hit always wins over a near one, whatever their depths.
+ *
+ * Cost: one pass over the drawn words, with the gap computed only while no
+ * exact hit has been found and slop is on; no allocation. O(N) per call.
+ */
+export function pick(frame: Frame, x: number, y: number, slop = 0): DrawNode | null {
+  let best: DrawNode | null = null
+  let near: DrawNode | null = null
+  let nearGap = Infinity
+  const reach = slop > 0 ? slop : 0
+  for (const n of frame.nodes) {
+    if (holds(n, x, y)) {
+      if (best === null || n.depth <= best.depth) best = n
+    } else if (reach > 0 && best === null) {
+      const g = gap(n, x, y)
+      if (g <= reach && (g < nearGap || (g === nearGap && n.depth <= near!.depth))) {
+        near = n
+        nearGap = g
+      }
+    }
+  }
+  return best ?? near
 }
 
 /** The CSS coordinate at the centre of a device pixel, at the given pixel ratio. */
 export const devicePixelToCss = (devicePixel: number, pixelRatio: number): number => (devicePixel + 0.5) / pixelRatio
 
 /** `pick` for a device pixel index, as a canvas at `pixelRatio` counts them. Same rule, same answer. */
-export function pickDevicePixel(frame: Frame, px: number, py: number, pixelRatio: number): DrawNode | null {
-  return pick(frame, devicePixelToCss(px, pixelRatio), devicePixelToCss(py, pixelRatio))
+export function pickDevicePixel(frame: Frame, px: number, py: number, pixelRatio: number, slop = 0): DrawNode | null {
+  return pick(frame, devicePixelToCss(px, pixelRatio), devicePixelToCss(py, pixelRatio), slop)
 }
 
 /** Squared distance from a point to the segment (x1, y1)-(x2, y2). */
