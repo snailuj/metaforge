@@ -11,24 +11,34 @@
 //   nodeThreeObject (DOM label)          -> DrawNode.label, .mark, .labelOpacity, .lit, .selected, .pending, .fading, .ghost
 //   linkColor (rgba string)              -> DrawEdge.colour (hex) and DrawEdge.opacity
 //   linkOpacity(0.6)                     -> folded into DrawEdge.opacity
-//   linkWidth                            -> DrawEdge.width (the accessor's number, CSS pixels)
-//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed
-//   linkDirectionalArrowLength           -> DrawEdge.arrow
+//   linkWidth                            -> DrawEdge.width (the accessor's number, now flat CSS pixels)
+//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed (per millisecond; the library's is per 60 Hz frame)
+//   linkDirectionalArrowLength           -> DrawEdge.arrow (likewise flat CSS pixels)
 //   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each)
 //   the flicker map behind linkColor     -> DrawEdge.flicker
 //   forestLit / emphasis()               -> DrawNode.lit, DrawEdge.lit and the dimming of both
 //
+// Link ends: a line is listed when both words pass the filters and at least one
+// end is in front of the near plane. It is cut there (DrawEdge.x1..y2), so a line
+// to a word the camera has flown past still reaches the edge of the view, as the
+// old WebGL renderer drew it. `a` or `b` is -1 for an end that is not a drawn word.
+//
+// Units: the old renderer's linkWidth and arrow length were world units, scaled
+// by perspective. DrawEdge.width and .arrow are flat CSS pixels with the same
+// numbers, unscaled; the canvas layer owns any perspective scaling.
+//
 // Cost per frame: one pass over the words (a projection each), a sort of the
 // drawn words by depth, then one pass over the links. That is O(N log N + L) time.
-// Allocation is one DrawNode per drawn word, one DrawEdge per drawn link, and
-// one Int32Array of the layout's size; nothing else. At about 1,000 words and
-// 1,500 links that is a few thousand small objects, which the engine reclaims
-// younger than a frame.
+// Allocation per frame: one DrawNode per drawn word, one DrawEdge per drawn link,
+// the array that holds and sorts the words, an Int32Array and a Uint8Array of the
+// layout's size, and a few small closures and scratch objects. Ghost levels and
+// flicker keys are remembered, not rebuilt. At about 1,000 words and 1,500 links
+// that is a few thousand small objects, which the engine reclaims young.
 
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { projector, segmentProjector, type Camera, type Projected, type Segment } from './camera'
 import { resolveEndpoint } from './transform'
-import { ghostAlphas } from './ghost-fade'
+import { ghostAlphas as computeGhostAlphas } from './ghost-fade'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS } from './colours'
 
@@ -98,12 +108,12 @@ export interface DrawEdge {
   /** A hex colour; the transparency is in `opacity`. */
   colour: string
   opacity: number
-  /** CSS pixels. */
+  /** Flat CSS pixels, not scaled by perspective. */
   width: number
   /** The shared qualities written along a forest link, one row each. */
   label?: readonly string[]
   lit: boolean
-  /** Arrowhead length toward `b`, CSS pixels; 0 for none. */
+  /** Arrowhead length toward `b`, flat CSS pixels, not scaled by perspective; 0 for none. */
   arrow: number
   /** Sparks along the line from `a` to `b`; 0 for none. */
   particles: number
@@ -197,6 +207,19 @@ function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, forestOn: 
   if (node.relationType === 'central' || info) return true
   if (filters.reach && !filters.reach.has(node.id)) return false
   return !filters.hiddenRarities.has(node.rarity ?? 'unusual')
+}
+
+// Fades move in steps of 0.05 (ghost-fade.ts), so only about 21 levels ever occur.
+// Remembering them keeps a ghost from costing an object per frame. The cap is for
+// unstepped input.
+const ghostLevels = new Map<number, ReturnType<typeof computeGhostAlphas>>()
+function ghostAlphas(fade: number): ReturnType<typeof computeGhostAlphas> {
+  let levels = ghostLevels.get(fade)
+  if (levels === undefined) {
+    levels = computeGhostAlphas(fade)
+    if (ghostLevels.size < 64) ghostLevels.set(fade, levels)
+  }
+  return levels
 }
 
 const round2 = (v: number) => Math.round(v * 100) / 100
