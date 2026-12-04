@@ -110,5 +110,6 @@ export function buildFrame(input: FrameInput): Frame {
       lit: false,
     })
   }
+  drawn.sort((p, q) => q.depth - p.depth)
   return { time, nodes: drawn, edges: [], glow: input.glow ?? 'full' }
 }

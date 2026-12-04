@@ -83,3 +83,40 @@ describe('Frame-Holds-What-Is-Drawn: the frame lists every word the filters allo
     }
   })
 })
+
+describe('Frame-Holds-What-Is-Drawn: a word behind the viewer or without a position is left out, and the rest run far to near', () => {
+  it('leaves out exactly the words behind the near plane, and lists the rest far to near', () => {
+    let behind = 0
+    let ahead = 0
+    for (let trial = 0; trial < 60; trial++) {
+      const { nodes, links } = randomGraph(80)
+      const layout = fakeLayout(nodes)
+      const camera = createCamera({ x: between(-100, 100), y: between(-100, 100), z: between(-100, 100), yaw: between(-6, 6), pitch: between(-1.2, 1.2), width: 800, height: 600 })
+      const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0 })
+      // Independent oracle: the forward axis from yaw and pitch, and a dot product.
+      const fwd = [Math.cos(camera.pitch) * Math.sin(camera.yaw), Math.sin(camera.pitch), -Math.cos(camera.pitch) * Math.cos(camera.yaw)]
+      const pos = layout.positions()
+      const want = nodes.filter(n => {
+        if (n.relationType === 'metaphor') return false
+        const i = layout.indexOf(n.id)
+        const d = (pos[3 * i] - camera.x) * fwd[0] + (pos[3 * i + 1] - camera.y) * fwd[1] + (pos[3 * i + 2] - camera.z) * fwd[2]
+        const inFront = d >= camera.near
+        if (inFront) ahead++; else behind++
+        return inFront
+      }).map(n => n.id)
+      expect(frame.nodes.map(n => n.id).sort()).toEqual(want.sort())
+      for (let k = 1; k < frame.nodes.length; k++) expect(frame.nodes[k - 1].depth).toBeGreaterThanOrEqual(frame.nodes[k].depth)
+    }
+    expect(ahead).toBeGreaterThan(500)
+    expect(behind).toBeGreaterThan(500)
+  })
+
+  it('leaves out a word the layout has no position for', () => {
+    const { nodes, links } = randomGraph(30)
+    const missing = new Set(['w3', 'w7'])
+    const frame = buildFrame({ nodes, links, layout: fakeLayout(nodes, 300, missing), filters: noFilters, camera: facingAll(), time: 0 })
+    const ids = new Set(frame.nodes.map(n => n.id))
+    expect(ids.size).toBeGreaterThan(15)
+    for (const id of missing) expect(ids.has(id)).toBe(false)
+  })
+})
