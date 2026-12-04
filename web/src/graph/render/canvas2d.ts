@@ -14,9 +14,9 @@
 // cut at the near plane would take its scale from a point at the viewer's eye.
 // Thin flat lines are also the mockup's look. Depth reads from the fade instead.
 
-import type { DrawEdge, DrawNode, Layer, NodeKind } from '../frame'
+import type { DrawEdge, DrawNode, GlowMethod, Layer, NodeKind } from '../frame'
 import { LABEL_STYLES, SELECT_RING, type MeasureText } from '../labels'
-import { FOREST_COLOURS } from '../colours'
+import { FOREST_COLOURS, NODE_COLOURS, withAlpha } from '../colours'
 
 /** An offscreen surface for a pre-drawn glow. */
 export interface SpriteTarget {
@@ -56,6 +56,25 @@ const SPARK_RADIUS = 1.5
 /** Sparks are brighter than the line they run along. */
 const SPARK_BOOST = 1.6
 const HALO_WIDTH = 4
+
+// Glow, as the speed test drew it (perf/draw.ts): 'full' is the canvas's live
+// blur, 'sprite' a halo painted once per pill size and stamped, 'off' none.
+// Lines glow only under live blur; a stamped halo fits a pill, not a line.
+interface Glow {
+  /** CSS pixels. */
+  blur: number
+  /** A hex colour; the halo's own stops set its transparency. */
+  colour: string
+  /** The colour live blur casts. */
+  shadow: string
+}
+const GLOW = {
+  centre: { blur: 18, colour: NODE_COLOURS.central, shadow: withAlpha(NODE_COLOURS.central, 0.5) },
+  lit: { blur: 12, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
+  line: { blur: 10, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
+} as const satisfies Record<string, Glow>
+/** Sprites kept at once; distinct pill sizes are few, so this is only a backstop. */
+const MAX_SPRITES = 64
 
 const TAU = Math.PI * 2
 const isCentre = (kind: NodeKind) => kind === 'central' || kind === 'forest-source'
@@ -137,8 +156,19 @@ function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number
 
 const defaultContext = (canvas: HTMLCanvasElement) => canvas.getContext('2d')
 
+function defaultMakeCanvas(widthPx: number, heightPx: number): SpriteTarget {
+  const canvas = document.createElement('canvas')
+  canvas.width = widthPx
+  canvas.height = heightPx
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas layer: no 2D context for a glow sprite')
+  return { canvas, ctx }
+}
+
 export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer {
   const getContext = options.context ?? defaultContext
+  const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
+  const sprites = new Map<string, SpriteTarget>()
   let canvas: HTMLCanvasElement | null = null
   let ctx: CanvasRenderingContext2D | null = null
   let width = 0
@@ -159,14 +189,59 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     return w
   }
 
-  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, time: number): void {
+  /** A pill's halo, painted once at this pixel ratio: a radial gradient stretched to the pill's shape. */
+  function sprite(w: number, h: number, glow: Glow): { image: CanvasImageSource; w: number; h: number } {
+    const margin = glow.blur * 2
+    const cssW = Math.ceil(w) + 2 * margin
+    const cssH = h + 2 * margin
+    const key = `${cssW}|${cssH}|${glow.colour}`
+    let target = sprites.get(key)
+    if (!target) {
+      if (sprites.size >= MAX_SPRITES) sprites.clear()
+      target = makeCanvas(Math.ceil(cssW * pixelRatio), Math.ceil(cssH * pixelRatio))
+      const g = target.ctx
+      g.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+      g.translate(cssW / 2, cssH / 2)
+      g.scale(cssW / 2, cssH / 2)
+      const grad = g.createRadialGradient(0, 0, 0, 0, 0, 1)
+      grad.addColorStop(0, withAlpha(glow.colour, 0.7))
+      grad.addColorStop(Math.min(0.9, (h / cssH) * 0.9), withAlpha(glow.colour, 0.5))
+      grad.addColorStop(1, withAlpha(glow.colour, 0))
+      g.fillStyle = grad
+      g.fillRect(-1, -1, 2, 2)
+      sprites.set(key, target)
+    }
+    return { image: target.canvas, w: cssW, h: cssH }
+  }
+
+  /** Fill the current path with the pill's glow behind it, by the frame's method. */
+  function fillGlowing(c: CanvasRenderingContext2D, method: GlowMethod, glow: Glow | null, x: number, y: number, w: number, h: number): void {
+    if (glow && method === 'sprite') {
+      const s = sprite(w, h, glow)
+      c.drawImage(s.image, x + w / 2 - s.w / 2, y + h / 2 - s.h / 2, s.w, s.h)
+    } else if (glow && method === 'full') {
+      // Live blur ignores the canvas transform, so it is given in device pixels.
+      c.shadowBlur = glow.blur * pixelRatio
+      c.shadowColor = glow.shadow
+    }
+    c.fill()
+    if (glow && method === 'full') c.shadowBlur = 0
+  }
+
+  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, time: number, method: GlowMethod): void {
     c.globalAlpha = alpha
     c.strokeStyle = e.colour
     c.lineWidth = e.width
     c.beginPath()
     c.moveTo(e.x1, e.y1)
     c.lineTo(e.x2, e.y2)
+    const blur = e.lit && method === 'full'
+    if (blur) {
+      c.shadowBlur = GLOW.line.blur * pixelRatio
+      c.shadowColor = GLOW.line.shadow
+    }
     c.stroke()
+    if (blur) c.shadowBlur = 0
     const dx = e.x2 - e.x1
     const dy = e.y2 - e.y1
     const length = Math.hypot(dx, dy)
@@ -200,7 +275,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     }
   }
 
-  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode): void {
+  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, method: GlowMethod): void {
     const box = n.labelBox!
     const inset = n.selected ? SELECT_RING : 0
     const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
@@ -209,12 +284,12 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
       c.fillStyle = n.colour
-      c.fill()
+      fillGlowing(c, method, GLOW.centre, x, y, w, h)
       drawText(c, n, x, y, w, h, INK.onGold, false)
     } else if (n.kind === 'forest-endpoint') {
       roundedBox(c, x, y, w, h)
       c.fillStyle = INK.plate
-      c.fill()
+      fillGlowing(c, method, n.lit ? GLOW.lit : null, x, y, w, h)
       c.lineWidth = n.lit ? 1.8 : 1.1
       c.strokeStyle = n.lit ? FOREST_COLOURS.spark : INK.branchDim
       c.stroke()
@@ -276,7 +351,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
         for (const e of frame.edges) {
           if (e.lit !== lit) continue
           const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(e.a), endFade(e.b)))
-          if (alpha > 0) drawEdge(c, e, alpha, frame.time)
+          if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
         }
       }
       for (const n of nodes) {
@@ -292,7 +367,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
           c.stroke()
         }
       }
-      for (const n of nodes) if (n.labelBox) drawLabel(c, n)
+      for (const n of nodes) if (n.labelBox) drawLabel(c, n, frame.glow)
       c.restore()
     },
 
@@ -301,6 +376,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       canvas = null
       ctx = null
       widths.clear()
+      sprites.clear()
     },
   }
 }

@@ -183,3 +183,51 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     expect(unchanged).toEqual([])
   })
 })
+
+describe('Canvas-Draws-The-Frame: each glow method does the work it names, and no other glow work', () => {
+  const blurs = (log: unknown[][]) => log.filter(e => e[0] === '=' && e[1] === 'shadowBlur').map(e => e[2] as number)
+  const stamps = (log: unknown[][]) => log.filter(e => e[0] === 'drawImage').length
+  const glowing = (frame: Frame) => ({
+    pills: frame.nodes.filter(n => n.labelBox && (n.kind === 'central' || (n.kind === 'forest-endpoint' && n.lit))).length,
+    lines: frame.edges.filter(e => e.lit).length,
+  })
+
+  it("'off' never blurs and stamps nothing", () => {
+    const { layer, main, sprites } = mounted()
+    const log = drawLog(layer, main, richFrame(layer.measure, 'off'))
+    expect(blurs(log).every(v => v <= 0)).toBe(true)
+    expect(stamps(log)).toBe(0)
+    expect(sprites.length).toBe(0)
+  })
+
+  it("'full' blurs each glowing pill and lit line by the pixel ratio, clears the blur after each, and stamps nothing", () => {
+    const { layer, main, sprites } = mounted(800, 600, 3)
+    const frame = richFrame(layer.measure, 'full')
+    const { pills, lines } = glowing(frame)
+    expect(pills).toBe(2)
+    expect(lines).toBe(2)
+    const set = blurs(drawLog(layer, main, frame))
+    const positive = set.filter(v => v > 0)
+    expect(positive.length).toBe(pills + lines)
+    // Live blur ignores the canvas transform, so it is given in device pixels.
+    expect(positive.every(v => v % 3 === 0)).toBe(true)
+    for (let i = 0; i < set.length; i++) if (set[i] > 0) expect(set[i + 1]).toBe(0)
+    expect(stamps(main.log)).toBe(0)
+    expect(sprites.length).toBe(0)
+  })
+
+  it("'sprite' stamps one image per glowing pill, builds each image once across frames, and never blurs", () => {
+    const { layer, main, sprites } = mounted()
+    const frame = richFrame(layer.measure, 'sprite')
+    const { pills } = glowing(frame)
+    const first = drawLog(layer, main, frame)
+    expect(stamps(first)).toBe(pills)
+    expect(sprites.length).toBe(pills)
+    const second = drawLog(layer, main, frame)
+    expect(stamps(second)).toBe(pills)
+    expect(sprites.length).toBe(pills)
+    expect(blurs([...first, ...second]).every(v => v <= 0)).toBe(true)
+    // Each sprite is a glow painted once: a gradient filling its surface.
+    for (const s of sprites) expect(s.log.some(e => e[0] === 'fillRect')).toBe(true)
+  })
+})
