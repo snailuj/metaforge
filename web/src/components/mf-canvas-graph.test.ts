@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GraphData } from '@/graph/types'
 import { FOREST_RING } from '@/graph/forest'
-import { mountCanvasGraph, pointer, screenOf, VIEW, type Mounted } from './testing/canvas-graph-harness'
+import { mountCanvasGraph, pointer, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
 
 // The real pick, counted, so the hover tests can see how often it runs.
@@ -134,5 +134,60 @@ describe('Hover-Once-A-Frame', () => {
     expect(m.frames.runUntilIdle()).toBeGreaterThan(5)
     expect(pick).toHaveBeenCalledTimes(1)
     expect(m.stage.style.cursor).toBe('')
+  })
+})
+
+/** blaze looked up: blaze is the central word now, and fire one of its words. */
+const blazeGraph: GraphData = {
+  nodes: [
+    { id: 'blaze', word: 'blaze', relationType: 'central', val: 8, order: 0 },
+    { id: 'fire', word: 'fire', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+    { id: 'glare', word: 'glare', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+  ],
+  links: [
+    { source: 'blaze', target: 'fire', relationType: 'synonym', order: 1 },
+    { source: 'blaze', target: 'glare', relationType: 'synonym', order: 1 },
+  ],
+}
+
+function events(el: EventTarget, ...names: string[]) {
+  const seen: Array<[string, unknown]> = []
+  for (const name of names) el.addEventListener(name, e => seen.push([name, (e as CustomEvent).detail]))
+  return seen
+}
+
+const atCentre = (el: Mounted['el'], id: string) => {
+  const p = screenOf(el, id)
+  return Math.hypot(p.x - VIEW.width / 2, p.y - VIEW.height / 2) < 0.5
+}
+
+// Rule: a double click on a word sends today's navigate, and once the app has
+// rebuilt the graph round that word the camera flies to it.
+describe('Navigate-Then-Fly', () => {
+  it('sends mf-node-navigate for a double click, then flies to the word once it is the central word', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const seen = events(m.el, 'mf-node-navigate', 'mf-node-select')
+    const at = screenOf(m.el, 'blaze')
+    tapAt(m.stage, at.x, at.y)
+    tapAt(m.stage, at.x, at.y)
+    vi.advanceTimersByTime(400)
+    expect(seen).toEqual([['mf-node-navigate', fire.nodes[1]]])
+
+    m.el.graphData = blazeGraph
+    await m.el.updateComplete
+    m.frames.run(3)
+    expect(atCentre(m.el, 'blaze')).toBe(false) // still flying
+    expect(m.frames.runUntilIdle()).toBeGreaterThan(20)
+    expect(atCentre(m.el, 'blaze')).toBe(true)
+  })
+
+  it('cuts straight to the word under reduced motion', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = blazeGraph
+    await m.el.updateComplete
+    m.frames.run(1)
+    expect(atCentre(m.el, 'blaze')).toBe(true)
+    vi.unstubAllGlobals()
   })
 })
