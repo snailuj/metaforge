@@ -320,6 +320,13 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
 
     resize(w, h, ratio) {
       if (!canvas) return
+      const valid = (v: number) => v > 0 && Number.isFinite(v)
+      if (!(valid(w) && valid(h) && valid(ratio))) {
+        console.warn('canvas layer: ignored a resize to', w, h, 'at pixel ratio', ratio)
+        return
+      }
+      // Sprites are painted at one sharpness; a new ratio needs them painted again.
+      if (ratio !== pixelRatio) sprites.clear()
       width = w
       height = h
       pixelRatio = ratio

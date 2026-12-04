@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { DrawEdge, DrawNode, Frame, GlowMethod } from '../frame'
 import { placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
@@ -41,18 +41,20 @@ function recorder(): Recorder {
 function mounted(width = 800, height = 600, pixelRatio = 2) {
   const main = recorder()
   const sprites: Recorder[] = []
+  const spriteSizes: number[][] = []
   const layer = createCanvasLayer({
     context: () => main.ctx,
-    makeCanvas: () => {
+    makeCanvas: (w, h) => {
       const s = recorder()
       sprites.push(s)
+      spriteSizes.push([w, h])
       return { canvas: { __tag: `sprite${sprites.length}` } as unknown as CanvasImageSource, ctx: s.ctx }
     },
   })
   const host = document.createElement('div')
   layer.mount(host)
   layer.resize(width, height, pixelRatio)
-  return { layer, main, sprites, host }
+  return { layer, main, sprites, spriteSizes, host }
 }
 
 function drawLog(layer: CanvasLayer, main: Recorder, frame: Frame): unknown[][] {
@@ -252,5 +254,46 @@ describe('Canvas-Draws-The-Frame: time moves only sparks that have a speed, so a
     for (const time of [16, 1000, 98765.4]) expect(drawLog(layer, main, stillFrame(layer.measure, time))).toEqual(still)
     const moving = (time: number) => JSON.stringify(drawLog(layer, main, richFrame(layer.measure, 'full', time)))
     expect(moving(1000)).not.toBe(moving(1016))
+  })
+})
+
+describe('Canvas-Draws-The-Frame: the canvas has a device pixel per screen pixel, and draws in CSS pixels', () => {
+  it('sizes the canvas by the pixel ratio and scales drawing to match', () => {
+    const { layer, main, host } = mounted(390, 844, 3.5)
+    const canvas = host.querySelector('canvas')!
+    expect(canvas).not.toBeNull()
+    expect([canvas.width, canvas.height]).toEqual([1365, 2954])
+    expect([canvas.style.width, canvas.style.height]).toEqual(['390px', '844px'])
+    const log = drawLog(layer, main, richFrame(layer.measure))
+    expect(log.slice(0, 3)).toEqual([['save'], ['setTransform', 3.5, 0, 0, 3.5, 0, 0], ['clearRect', 0, 0, 390, 844]])
+    expect(log[log.length - 1]).toEqual(['restore'])
+  })
+
+  it('paints glow sprites again at a new pixel ratio, at the new sharpness', () => {
+    const { layer, main, sprites, spriteSizes } = mounted(800, 600, 2)
+    const frame = richFrame(layer.measure, 'sprite')
+    drawLog(layer, main, frame)
+    const built = sprites.length
+    expect(built).toBeGreaterThan(0)
+    const before = spriteSizes.slice(0, built)
+
+    layer.resize(800, 600, 3)
+    drawLog(layer, main, frame)
+    expect(sprites.length).toBe(2 * built)
+    const after = spriteSizes.slice(built)
+    for (let i = 0; i < built; i++) expect(after[i][0]).toBeGreaterThan(before[i][0] * 1.4)
+  })
+
+  it('keeps its size when asked for one that is not a size', () => {
+    const { layer, host } = mounted(800, 600, 2)
+    const canvas = host.querySelector('canvas')!
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const [w, h, r] of [[0, 600, 2], [800, Number.NaN, 2], [800, 600, 0], [800, 600, Infinity]]) {
+      layer.resize(w, h, r)
+      expect([canvas.width, canvas.height, canvas.style.width]).toEqual([1600, 1200, '800px'])
+    }
+    // Recoverable, so logged rather than thrown.
+    expect(warn).toHaveBeenCalledTimes(4)
+    warn.mockRestore()
   })
 })
