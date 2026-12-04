@@ -221,7 +221,8 @@ const smooth = (t: number) => t * t * (3 - 2 * t)
  * Start a guided move to a pose `distance` in front of `target`, approaching
  * along the line from where the camera is and ending facing the word. Advance
  * it with `step`. With `reducedMotion` (or a zero duration) the camera is
- * already at the end pose. Starts from the camera's current pose, so a flight
+ * already at the end pose. A `distance` of 0 or less (or not a number) turns on
+ * the spot at once, to face the word, and ignores the duration. Starts from the camera's current pose, so a flight
  * begun mid-flight does not jump.
  */
 export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number, distance = FLY_DISTANCE): Camera {
