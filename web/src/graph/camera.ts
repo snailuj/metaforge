@@ -165,6 +165,8 @@ const smooth = (t: number) => t * t * (3 - 2 * t)
  * begun mid-flight does not jump.
  */
 export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number, distance = FLY_DISTANCE): Camera {
+  // No distance to keep: there is nowhere to fly to, only the word to face.
+  if (!(distance > 0)) return lookAt(cam, target)
   const dx = target.x - cam.x, dy = target.y - cam.y, dz = target.z - cam.z
   const length = Math.hypot(dx, dy, dz)
   // On top of the word there is no line to approach along: back off the way we face.

@@ -266,3 +266,18 @@ describe('Camera-Projects-Once: a guided move ends facing the word from a fixed 
     expect(step(second, 500).camera).toMatchObject({ x: first.x, y: first.y, z: first.z })
   })
 })
+
+describe('Camera-Projects-Once: a guided move to a word at no distance turns on the spot', () => {
+  it('faces the word without moving, for a zero, negative or missing distance', () => {
+    for (const distance of [0, -5, NaN]) {
+      const start = createCamera({ x: 3, y: 4, z: 100, yaw: 1, pitch: 0.3 })
+      const target = { x: -20, y: 10, z: -50 }
+      const turned = flyTo(start, target, 0, 800, distance)
+      expect([turned.x, turned.y, turned.z]).toEqual([3, 4, 100])
+      expect(turned.flight).toBeNull()
+      const p = project(turned, target.x, target.y, target.z, 1)!
+      expect(p.x).toBeCloseTo(turned.width / 2, 4)
+      expect(p.y).toBeCloseTo(turned.height / 2, 4)
+    }
+  })
+})
