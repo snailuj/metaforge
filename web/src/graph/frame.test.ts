@@ -353,6 +353,10 @@ describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and 
     expect(edgeTo(build({}), 'a').flicker).toBe(1) // no brightness yet: full
   })
 
+  it('measures a spark\'s speed per millisecond: the library moves it once per 60 Hz render frame', () => {
+    expect(edgeTo(build({}), 'b').particleSpeed).toBeCloseTo(0.0045 * 60 / 1000, 9)
+  })
+
   it('holds an unjudged link still and dotted when motion is reduced', () => {
     const f = build({ reducedMotion: true })
     const e = edgeTo(f, 'a')

@@ -175,7 +175,8 @@ const LINK_OPACITY = 0.6
 const FOREST_NODE_VAL = { endpoint: 18, hop: 1.5 } as const
 const LABEL_RECEDE = { recede: 0.45, dim: 0.18 } as const
 const LIVE_MARK = '✦'
-const PARTICLE_SPEED = 0.0045
+// The library adds 0.0045 of the line per render frame (three-forcegraph updatePhotons), taken at 60 frames a second.
+const PARTICLE_SPEED = 0.0045 * 60 / 1000
 const STILL_DOTS = 6
 const ARROW_LENGTH = 3.5
 
