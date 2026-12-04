@@ -231,3 +231,26 @@ describe('Canvas-Draws-The-Frame: each glow method does the work it names, and n
     for (const s of sprites) expect(s.log.some(e => e[0] === 'fillRect')).toBe(true)
   })
 })
+
+describe('Canvas-Draws-The-Frame: time moves only sparks that have a speed, so a frame built for reduced motion holds still', () => {
+  // Under reduced motion buildFrame gives every spark a speed of 0 and no link a
+  // flicker (frame.test.ts, "holds an unjudged link still and dotted"); the layer
+  // must add no motion of its own.
+  const stillFrame = (measure: MeasureText, time: number) => {
+    const frame = richFrame(measure, 'full', time)
+    for (const e of frame.edges) {
+      e.particleSpeed = 0
+      delete e.flicker
+    }
+    return frame
+  }
+
+  it('draws a still frame the same at any time, and a moving one differently', () => {
+    const { layer, main } = mounted()
+    const still = drawLog(layer, main, stillFrame(layer.measure, 0))
+    expect(still.some(e => e[0] === 'arc')).toBe(true)
+    for (const time of [16, 1000, 98765.4]) expect(drawLog(layer, main, stillFrame(layer.measure, time))).toEqual(still)
+    const moving = (time: number) => JSON.stringify(drawLog(layer, main, richFrame(layer.measure, 'full', time)))
+    expect(moving(1000)).not.toBe(moving(1016))
+  })
+})
