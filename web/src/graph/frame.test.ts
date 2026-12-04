@@ -74,6 +74,31 @@ describe('Frame-Holds-What-Is-Drawn: the frame lists every word the filters allo
     expect(filteredOut).toBeGreaterThan(1000)
   })
 
+  it('holds a forest word whatever the rarity and reach filters say, and a forest-only word only while the forest is on', () => {
+    let bypassed = 0 // forest words the filters alone would have hidden
+    let forestOnly = 0
+    for (let trial = 0; trial < 100; trial++) {
+      const { nodes, links } = randomGraph(60)
+      const filters: FrameFilters = {
+        hiddenRarities: new Set(RARITIES.filter(() => rand() < 0.5)),
+        hiddenRelations: new Set(),
+        reach: rand() < 0.5 ? new Set(nodes.filter(() => rand() < 0.5).map(n => n.id)) : null,
+      }
+      // The forest covers a random third of the words, thesaurus words among them.
+      const forest = new Map<string, ForestNodeInfo>(nodes.filter(() => rand() < 0.33)
+        .map(n => [n.id, { role: 'hop', forestId: `f-${n.id}`, depth: 1, pathKeys: [], live: false }]))
+      const frame = buildFrame({ nodes, links, layout: fakeLayout(nodes), filters, camera: facingAll(), time: 0, forest })
+      // The rule restated: forest-only words show with the forest; central and forest words skip the filters.
+      const want = nodes.filter(n => n.relationType === 'metaphor' || n.relationType === 'central' || forest.has(n.id) || allowed(n, filters))
+        .map(n => n.id).sort()
+      expect(frame.nodes.map(n => n.id).sort()).toEqual(want)
+      bypassed += nodes.filter(n => forest.has(n.id) && n.relationType !== 'metaphor' && n.relationType !== 'central' && !allowed(n, filters)).length
+      forestOnly += nodes.filter(n => n.relationType === 'metaphor').length
+    }
+    expect(bypassed).toBeGreaterThan(100)
+    expect(forestOnly).toBeGreaterThan(100)
+  })
+
   it('gives each word the screen position the camera gives it', () => {
     const { nodes, links } = randomGraph(80)
     const layout = fakeLayout(nodes)
