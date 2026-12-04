@@ -122,12 +122,15 @@ let depthOf = new Float64Array(64)
 // A NaN depth ranks last (see the loop); comparing, not subtracting, keeps equal infinities equal.
 const byRank = (p: number, q: number) =>
   tierOf[p] - tierOf[q] || (depthOf[p] < depthOf[q] ? -1 : depthOf[p] > depthOf[q] ? 1 : 0)
+// Cell lists stay in the map between calls and are emptied, not deleted: clearing
+// a Map gives it a new table, which then regrows cell by cell.
 const cells = new Map<number, LabelBox[]>()
-const spareLists: LabelBox[][] = []
+const usedLists: LabelBox[][] = []
+/** Past this many cells (only without a viewport, where words can be anywhere) the map starts afresh. */
+const MAX_CELLS = 4096
 let bandStart = new Float64Array(64)
 let bandEnd = new Float64Array(64)
 const bandOrder: number[] = []
-const byBandStart = (a: number, b: number) => bandStart[a] - bandStart[b]
 const NO_STATS = { comparisons: 0 }
 let stats = NO_STATS
 
@@ -136,11 +139,9 @@ const cellKey = (cx: number, cy: number) => cx * 2097152 + cy
 const cellOf = (v: number) => Math.floor(v / CELL)
 
 function resetGrid(): void {
-  for (const list of cells.values()) {
-    list.length = 0
-    spareLists.push(list)
-  }
-  cells.clear()
+  for (let k = 0; k < usedLists.length; k++) usedLists[k].length = 0
+  usedLists.length = 0
+  if (cells.size > MAX_CELLS) cells.clear()
 }
 
 /** No placed label is closer than LABEL_GAP to this box. */
@@ -164,9 +165,10 @@ function addToGrid(box: LabelBox): void {
       const key = cellKey(cx, cy)
       let list = cells.get(key)
       if (!list) {
-        list = spareLists.pop() ?? []
+        list = []
         cells.set(key, list)
       }
+      if (list.length === 0) usedLists.push(list)
       list.push(box)
     }
   }
@@ -201,28 +203,35 @@ function slide(x: number, w: number, h: number, target: number, lo: number, hi: 
   if (hi < lo) return Number.NaN
   // Each placed label in the column forbids the open band of tops (start, end).
   let bands = 0
-  const x1 = cellOf(x + w + LABEL_GAP), y1 = cellOf(hi + h + LABEL_GAP)
-  for (let cx = cellOf(x - LABEL_GAP); cx <= x1; cx++) {
-    for (let cy = cellOf(lo - LABEL_GAP); cy <= y1; cy++) {
+  const x0 = cellOf(x - LABEL_GAP), x1 = cellOf(x + w + LABEL_GAP)
+  const y0 = cellOf(lo - LABEL_GAP), y1 = cellOf(hi + h + LABEL_GAP)
+  for (let cx = x0; cx <= x1; cx++) {
+    for (let cy = y0; cy <= y1; cy++) {
       const list = cells.get(cellKey(cx, cy))
       if (!list) continue
       stats.comparisons += list.length
       for (let k = 0; k < list.length; k++) {
         const p = list[k]
         if (!(x < p.x + p.w + LABEL_GAP && p.x < x + w + LABEL_GAP)) continue
+        // A box sits in every cell it touches; take it only in the first of those this scan visits.
+        if (cx !== Math.max(cellOf(p.x - LABEL_GAP), x0) || cy !== Math.max(cellOf(p.y - LABEL_GAP), y0)) continue
         if (bands === bandStart.length) {
           bandStart = grow(bandStart)
           bandEnd = grow(bandEnd)
         }
         bandStart[bands] = p.y - h - LABEL_GAP
         bandEnd[bands] = p.y + p.h + LABEL_GAP
-        bandOrder[bands] = bands
+        // Insertion by start: a column holds a few dozen labels at most, and Array.sort would allocate.
+        let at = bands
+        while (at > 0 && bandStart[bandOrder[at - 1]] > bandStart[bands]) {
+          bandOrder[at] = bandOrder[at - 1]
+          at--
+        }
+        bandOrder[at] = bands
         bands++
       }
     }
   }
-  bandOrder.length = bands
-  bandOrder.sort(byBandStart)
   // Walk the clear stretches between merged bands, top down.
   bestY = Number.NaN
   bestGap = Infinity
