@@ -4,6 +4,12 @@
 //
 // Order: lines (lit ones last), then word marks far to near, then labels at the
 // boxes label placement chose (labels.ts), so text is never under a line or a mark.
+// Every drawn word paints its mark, a pill word too (the pill covers it).
+//
+// Extent: a mark paints inside its word's radius, strokes and rings included, so
+// the circle pick hits (pick.ts) holds everything the mark paints. The selection
+// and pressed rings sit at the edge and the mark shrinks inside them. The frame
+// sets the least radius (MIN_MARK_RADIUS), so pick sees it too.
 //
 // Depth: far marks and lines fade toward DEPTH_FADE of their opacity, measured
 // across the frame's own nearest and farthest words. Labels do not fade with
@@ -41,6 +47,7 @@ export interface CanvasLayer extends Layer {
 // Mirrors of tokens in styles/tokens.css; a canvas cannot read CSS custom properties.
 const INK = {
   onGold: '#1a1a2e', // --colour-bg-primary
+  text: '#e8e0d4', // --colour-text-primary
   plate: 'rgba(8, 18, 30, 0.94)', // --colour-forest-label-bg-strong
   halo: 'rgba(10, 22, 36, 0.86)', // --colour-forest-label-bg
   branchDim: 'rgba(92, 200, 224, 0.4)', // --colour-forest-branch-dim
@@ -48,8 +55,13 @@ const INK = {
 
 /** Opacity left on the farthest mark and line, as a share of their own. */
 const DEPTH_FADE = 0.45
-/** Smallest mark drawn, CSS pixels, so a far word never vanishes to nothing. */
-const MIN_MARK = 1.5
+/** Width of the selection and pressed rings round a mark, CSS pixels; thinner on a small mark. */
+const RING = 2
+/** Clear space between a ring and what it encloses. */
+const RING_GAP = 1
+/** How far a pressed pill's outline sits inside the pill, and its width. */
+const PRESS_INSET = 2.5
+const PRESS_WIDTH = 1.5
 /** Shortest arrowhead drawn, CSS pixels: the frame's 3.5 is too small to read flat. */
 const MIN_ARROW = 6
 /** Where along a line its arrowhead sits, as the old renderer placed it. */
@@ -92,44 +104,73 @@ function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number
   c.closePath()
 }
 
-function drawMark(c: CanvasRenderingContext2D, n: DrawNode): void {
-  const r = Math.max(n.radius, MIN_MARK)
+/** A ring whose outer edge is at radius r, so its stroke stays inside r. Returns the radius left inside it. */
+function ring(c: CanvasRenderingContext2D, x: number, y: number, r: number, colour: string): number {
+  const lw = Math.min(RING, r / 2)
+  c.lineWidth = lw
+  c.strokeStyle = colour
+  c.beginPath()
+  c.arc(x, y, r - lw / 2, 0, TAU)
+  c.stroke()
+  return r - lw - RING_GAP
+}
+
+/** The word's shape, with its outer edge at radius r. */
+function drawShape(c: CanvasRenderingContext2D, n: DrawNode, r: number): void {
   c.fillStyle = n.colour
   c.strokeStyle = n.colour
   c.beginPath()
   switch (n.kind) {
-    case 'unusual': {
-      const k = r * 1.3
-      c.moveTo(n.x, n.y - k)
-      c.lineTo(n.x + k, n.y)
-      c.lineTo(n.x, n.y + k)
-      c.lineTo(n.x - k, n.y)
+    case 'unusual':
+      c.moveTo(n.x, n.y - r)
+      c.lineTo(n.x + r, n.y)
+      c.lineTo(n.x, n.y + r)
+      c.lineTo(n.x - r, n.y)
       c.closePath()
       c.fill()
       return
-    }
-    case 'rare':
-      c.lineWidth = Math.max(1, r * 0.4)
-      c.arc(n.x, n.y, r * 1.15, 0, TAU)
+    case 'rare': {
+      const lw = Math.min(r / 2, Math.max(1, r * 0.4))
+      c.lineWidth = lw
+      c.arc(n.x, n.y, r - lw / 2, 0, TAU)
       c.stroke()
       c.beginPath()
-      c.arc(n.x, n.y, Math.max(0.8, r * 0.35), 0, TAU)
+      c.arc(n.x, n.y, Math.min(r - lw, Math.max(0.8, r * 0.35)), 0, TAU)
       c.fill()
       return
-    case 'forest-hop':
-      c.rect(n.x - r, n.y - r, 2 * r, 2 * r)
+    }
+    case 'forest-hop': {
+      // Corners on the circle.
+      const h = r / Math.SQRT2
+      c.rect(n.x - h, n.y - h, 2 * h, 2 * h)
       c.fill()
       return
-    case 'forest-endpoint':
-      // Only when its pill gave way: a ring where the pill would be.
-      c.lineWidth = 1.4
-      c.arc(n.x, n.y, Math.max(r, 4.5), 0, TAU)
+    }
+    case 'forest-endpoint': {
+      // Seen when its pill gave way: a ring where the pill would be.
+      const lw = Math.min(1.4, r / 2)
+      c.lineWidth = lw
+      c.arc(n.x, n.y, r - lw / 2, 0, TAU)
       c.stroke()
       return
+    }
     default:
       c.arc(n.x, n.y, r, 0, TAU)
       c.fill()
   }
+}
+
+/** The mark, with its selection ring outermost, then the pressed ring, then the shape inside both. */
+function drawMark(c: CanvasRenderingContext2D, n: DrawNode, alpha: number): void {
+  let r = n.radius
+  if (n.selected || n.pressed) {
+    c.globalAlpha = 1
+    if (n.selected) r = ring(c, n.x, n.y, r, FOREST_COLOURS.live)
+    if (n.pressed && r > 0) r = ring(c, n.x, n.y, r, INK.text)
+  }
+  if (!(r > 0)) return
+  c.globalAlpha = alpha
+  drawShape(c, n, r)
 }
 
 function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number, w: number, h: number, colour: string, halo: boolean): void {
@@ -303,6 +344,13 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       const colour = n.kind === 'forest-hop' ? (n.lit ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hopLabel) : n.colour
       drawText(c, n, x, y, w, h, colour, true)
     }
+    if (n.pressed && LABEL_STYLES[n.kind].pill) {
+      // Dark on the gold pill, light on the dark plate: either way unlike the gold selection ring.
+      c.lineWidth = PRESS_WIDTH
+      c.strokeStyle = isCentre(n.kind) ? INK.onGold : INK.text
+      roundedBox(c, x + PRESS_INSET, y + PRESS_INSET, w - 2 * PRESS_INSET, h - 2 * PRESS_INSET)
+      c.stroke()
+    }
     if (n.selected) {
       c.globalAlpha = 1
       c.lineWidth = 2
@@ -367,19 +415,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
           if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
         }
       }
-      for (const n of nodes) {
-        if (n.labelBox && LABEL_STYLES[n.kind].pill) continue // the pill stands in for the mark
-        c.globalAlpha = n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth))
-        drawMark(c, n)
-        if (n.selected && !n.labelBox) {
-          c.globalAlpha = 1
-          c.lineWidth = 2
-          c.strokeStyle = FOREST_COLOURS.live
-          c.beginPath()
-          c.arc(n.x, n.y, Math.max(n.radius, MIN_MARK) + 4, 0, TAU)
-          c.stroke()
-        }
-      }
+      for (const n of nodes) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
       for (const n of nodes) if (n.labelBox) drawLabel(c, n, frame.glow)
       c.restore()
     },

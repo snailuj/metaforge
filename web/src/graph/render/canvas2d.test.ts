@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import type { DrawEdge, DrawNode, Frame, GlowMethod } from '../frame'
+import type { DrawEdge, DrawNode, Frame, GlowMethod, NodeKind } from '../frame'
 import { LABEL_STYLES, placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
 import { createCanvasLayer, type CanvasLayer } from './canvas2d'
@@ -70,7 +70,7 @@ function drawLog(layer: CanvasLayer, main: Recorder, frame: Frame): unknown[][] 
 function node(over: Partial<DrawNode> & { id: string }): DrawNode {
   return {
     index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: RARITY_COLOURS.common,
-    opacity: 0.9, lit: false, ghost: false, selected: false, pending: false, fading: false,
+    opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
     labelOpacity: 1, labelBox: null, ...over,
   }
 }
@@ -325,5 +325,138 @@ describe('Canvas-Draws-The-Frame: label widths come from the label font, and are
     expect(host.querySelector('canvas')).toBeNull()
     expect(() => layer.measure('word', 'common')).toThrow(/before mount/)
     fonts.dispatchEvent(new Event('loadingdone'))
+  })
+})
+
+/**
+ * How far from (cx, cy) a run of calls paints: a fill reaches its path's farthest
+ * point and a stroke that plus half the line width. A call this does not model
+ * throws, so a new kind of paint cannot slip past the bound unmeasured. A real
+ * canvas throws on a negative arc radius, so that throws here too.
+ */
+function paintReach(log: unknown[][], cx: number, cy: number): number {
+  let lineWidth = 1
+  let path = 0
+  let far = 0
+  const point = (x: number, y: number) => { path = Math.max(path, Math.hypot(x - cx, y - cy)) }
+  for (const [op, ...args] of log) {
+    const v = args as number[]
+    if (op === '=') { if (args[0] === 'lineWidth') lineWidth = args[1] as number }
+    else if (op === 'beginPath') path = 0
+    else if (op === 'moveTo' || op === 'lineTo') point(v[0], v[1])
+    else if (op === 'arc') {
+      if (!(v[2] >= 0)) throw new Error(`arc with radius ${v[2]}`)
+      path = Math.max(path, Math.hypot(v[0] - cx, v[1] - cy) + v[2])
+    } else if (op === 'rect') {
+      point(v[0], v[1]); point(v[0] + v[2], v[1]); point(v[0], v[1] + v[3]); point(v[0] + v[2], v[1] + v[3])
+    } else if (op === 'fill') far = Math.max(far, path)
+    else if (op === 'stroke') far = Math.max(far, path + lineWidth / 2)
+    else if (!['save', 'restore', 'setTransform', 'clearRect', 'closePath'].includes(op as string)) throw new Error(`paintReach: no rule for ${String(op)}`)
+  }
+  return far
+}
+
+/** WCAG contrast ratio of two hex colours. */
+function contrast(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const n = parseInt(hex.slice(1), 16)
+    const [r, g, bl] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => {
+      const c = v / 255
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+  }
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+// What the rings sit on: the page behind the canvas (--colour-bg-primary), the
+// gold pill and the forest plate (--colour-forest-label-bg-strong, near opaque).
+const PAGE = '#1a1a2e'
+const PLATE = '#08121e'
+
+const ALL_KINDS: NodeKind[] = ['central', 'forest-source', 'forest-endpoint', 'forest-hop', 'common', 'unusual', 'rare']
+
+describe('Marks-Stay-In-Their-Radius: every mark, stroke and rings included, paints inside the word\'s radius, which is what pick hits', () => {
+  it('keeps the paint of each kind, plain, selected, pressed or both, within the radius, and paints something', () => {
+    const { layer, main } = mounted()
+    let checked = 0
+    for (const kind of ALL_KINDS) {
+      for (const [selected, pressed] of [[false, false], [true, false], [false, true], [true, true]]) {
+        for (const radius of [0.5, 1, 2, 3.3, 6, 15, 40]) {
+          const n = node({ id: 'w', x: 100, y: 120, radius, kind, selected, pressed, lit: kind === 'forest-hop' })
+          const log = drawLog(layer, main, { time: 0, nodes: [n], edges: [], glow: 'full' })
+          const reach = paintReach(log, n.x, n.y)
+          expect(reach, `${kind} selected=${selected} pressed=${pressed} r=${radius}`).toBeGreaterThan(0)
+          expect(reach, `${kind} selected=${selected} pressed=${pressed} r=${radius}`).toBeLessThanOrEqual(radius + 1e-9)
+          checked++
+        }
+      }
+    }
+    expect(checked).toBe(ALL_KINDS.length * 4 * 7)
+  })
+})
+
+describe('Pressed-Ring-Shows-The-Wait: a word waiting out a double click shows a ring of its own, inside the word and unlike the selection ring', () => {
+  const strokes = (log: unknown[][]) => {
+    const out: string[] = []
+    let colour = ''
+    for (const e of log) {
+      if (e[0] === '=' && e[1] === 'strokeStyle') colour = e[2] as string
+      if (e[0] === 'stroke') out.push(colour)
+    }
+    return out
+  }
+
+  it('adds a ring to a pressed mark, in a colour that is not the selection gold, and holds it still over time', () => {
+    const { layer, main } = mounted()
+    for (const kind of ALL_KINDS) {
+      const frameAt = (pressed: boolean, selected: boolean, time: number): Frame =>
+        ({ time, nodes: [node({ id: 'w', x: 100, y: 120, radius: 9, kind, pressed, selected })], edges: [], glow: 'full' })
+      const plain = strokes(drawLog(layer, main, frameAt(false, false, 0)))
+      const pressed = drawLog(layer, main, frameAt(true, false, 0))
+      const added = strokes(pressed).filter(c => !plain.includes(c))
+      expect(added.length, kind).toBe(1)
+      expect(added[0]).not.toBe(FOREST_COLOURS.live)
+      expect(contrast(added[0], PAGE)).toBeGreaterThanOrEqual(3)
+      // Both rings show on a word that is selected and pressed.
+      const both = strokes(drawLog(layer, main, frameAt(true, true, 0)))
+      expect(both).toContain(FOREST_COLOURS.live)
+      expect(both).toContain(added[0])
+      // No animation: the ring is the same at any time.
+      for (const time of [16, 400, 98765]) expect(drawLog(layer, main, frameAt(true, false, time))).toEqual(pressed)
+    }
+  })
+
+  it('outlines a pressed pill inside its box, in a colour that stands out from the pill', () => {
+    const { layer, main } = mounted()
+    for (const kind of ['central', 'forest-endpoint'] as NodeKind[]) {
+      for (const lit of [false, true]) {
+        const frameOf = (pressed: boolean): Frame => {
+          const n = node({ id: 'w', label: 'pressing', x: 200, y: 200, radius: 5, kind, lit, pressed })
+          const frame: Frame = { time: 0, nodes: [n], edges: [], glow: 'off' }
+          placeLabels(frame, layer.measure, null, { viewport: { width: 800, height: 600 } })
+          return frame
+        }
+        const plainFrame = frameOf(false)
+        const box = plainFrame.nodes[0].labelBox!
+        expect(box).not.toBeNull()
+        // The label's calls only: the mark under the pill has its own pressed ring, tested above.
+        const labelPart = (log: unknown[][]) => log.slice(log.findIndex(e => e[0] === 'arcTo') - 2)
+        const plain = labelPart(drawLog(layer, main, plainFrame))
+        const pressed = labelPart(drawLog(layer, main, frameOf(true)))
+        const extra = strokes(pressed).filter(c => !strokes(plain).includes(c))
+        expect(extra.length, `${kind} lit=${lit}`).toBe(1)
+        expect(extra[0]).not.toBe(FOREST_COLOURS.live)
+        expect(contrast(extra[0], kind === 'central' ? NODE_COLOURS.central : PLATE)).toBeGreaterThanOrEqual(3)
+        // Every point of the pressed log's paths stays inside the label box.
+        const points = pressed.filter(e => e[0] === 'moveTo' || e[0] === 'arcTo').flatMap(e => [[e[1], e[2]], ...(e[0] === 'arcTo' ? [[e[3], e[4]]] : [])]) as number[][]
+        for (const [x, y] of points) {
+          expect(x).toBeGreaterThanOrEqual(box.x)
+          expect(x).toBeLessThanOrEqual(box.x + box.w)
+          expect(y).toBeGreaterThanOrEqual(box.y)
+          expect(y).toBeLessThanOrEqual(box.y + box.h)
+        }
+      }
+    }
   })
 })
