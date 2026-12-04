@@ -44,8 +44,10 @@
 //                                    pen second pointer, or a different pointer
 //                                    type, is ignored and not tracked.
 //       PINCHING or SPENT         -> unchanged. A third finger is ignored.
-//     pointerdown with an id already tracked (an up was lost)
+//     pointerdown with an id already tracked, or any primary pointer while one of
+//     its type is tracked (an up was lost; Chromium gives each touch a new id)
 //                                 -> everything dropped as if IDLE, then as IDLE.
+//                                    A finger that is not primary joins the one before it.
 //     pointerdown, mouse button 1 or 2 -> ignored. Right click arrives as contextmenu.
 //     pointermove, tracked pointer
 //       PRESSED, inside slop      -> PRESSED, nothing.
@@ -56,12 +58,15 @@
 //       LOOKING                   -> LOOKING, look(delta since last move).
 //       PINCHING                  -> PINCHING, move(spread, midpoint deltas).
 //       SPENT                     -> SPENT, nothing.
+//     pointermove, tracked mouse or pen with no button down (its up was lost)
+//                                 -> as pointercancel (no tap), then as an untracked move.
 //     pointermove, untracked pointer
 //       mouse or pen, no button   -> hover(x, y). Touch never hovers, so a tap
 //                                    cannot leave a path lit after the finger lifts.
 //                                    Hover is not emitted while a press is tracked.
 //     pointerup, tracked pointer
-//       PRESSED                   -> IDLE. A tap: see machine 2.
+//       PRESSED                   -> IDLE. A tap: see machine 2, unless the point is
+//                                    outside the element, which is no click on it.
 //       LOOKING                   -> IDLE. No intent: a drag never selects.
 //       PINCHING                  -> SPENT (the other finger is still down).
 //       SPENT                     -> SPENT while a pointer remains, else IDLE.
@@ -70,7 +75,8 @@
 //                                    the capture.
 //     pointercancel, lostpointercapture (tracked pointer, still down)
 //       PRESSED, LOOKING          -> IDLE. Nothing is emitted: no tap, no copy.
-//       PINCHING                  -> SPENT.   SPENT -> as pointerup.
+//       PINCHING                  -> SPENT (the other finger is still down).
+//       SPENT                     -> SPENT while a pointer remains, else IDLE; no tap.
 //     pointerup or pointercancel on the window, tracked pointer
 //                                 -> as the same event on the element. This ends a
 //                                    drag released outside when capture was refused.
@@ -100,7 +106,7 @@
 //     TAP_WAIT, second tap within `doubleTapSlop` of the first
 //                  -> TAP_IDLE, timer stopped, activate(x, y) of the second tap.
 //                     No select is ever emitted for a double. A third tap starts again.
-//     TAP_WAIT, second tap farther away
+//     TAP_WAIT, second tap farther away, or on empty space (isTarget false)
 //                  -> select(first) now, then the second tap is handled as from TAP_IDLE.
 //     TAP_WAIT, timer fires -> TAP_IDLE, select(x, y) of the first tap.
 //     detach       -> TAP_IDLE, nothing emitted.
@@ -114,10 +120,16 @@
 //                  -> KEYS_HELD. preventDefault (no page scroll). A repeat changes
 //                     nothing. Ignored, and not prevented, when the target is in an
 //                     input, textarea, select or editable text, when ctrl, meta or
-//                     alt is down, and for any other key. keysHeld(true) on the
-//                     first key, so the component keeps its frame loop awake.
-//   keyup          -> that key leaves the set; KEYS_UP with keysHeld(false) when it
-//                     is empty.
+//                     alt is down, during IME composition (isComposing), and for any
+//                     other key. keysHeld(true) on the first key, so the component
+//                     keeps its frame loop awake. A tap left over from an earlier
+//                     burst, never ticked, is dropped when a new burst starts.
+//   keyup          -> that key leaves the set; KEYS_UP when it is empty, with
+//                     keysHeld(false) at once, or, if a pressed key has not yet been
+//                     used by a tick, from the tick that uses it.
+//   keydown or keyup of MetaLeft or MetaRight
+//                  -> KEYS_UP with keysHeld(false). macOS sends no keyup for a key
+//                     pressed while Cmd is down.
 //   focusout of the element (focus moving to something outside it), window blur
 //                  -> KEYS_UP with keysHeld(false). A key released while the focus
 //                     was elsewhere would otherwise stay down for ever.
@@ -127,7 +139,8 @@
 //                     100 ms). Opposite keys cancel; two keys for one direction
 //                     count once; a diagonal is as fast as a straight line. A key
 //                     pressed and released between two ticks still moves for the
-//                     next one. Returns true while a key is down: the next frame is needed.
+//                     next one. A negative or NaN dt moves nothing. Returns true while a
+//                     key is down: the next frame is needed.
 //   Keys use `event.code`, so they sit on the same physical keys on every layout.
 //   "Up" and "down" in space are not bound: no approved key exists for them.
 //
@@ -152,8 +165,11 @@
 // the inverse of any camera move and selecting elsewhere is the inverse of select.
 // `copy` replaces the clipboard and has no inverse; it is harmless.
 //
-// Cost: one pointer or wheel event is O(1) and allocates only the intent's
-// arguments. Nothing runs between events except the two timers.
+// Cost: a pointer, wheel or key event is O(1). A pointer event or a tap reads the
+// element's bounding rect (a layout read, cheap once layout is clean); a move or
+// contextmenu event allocates a small array or object; `tick` allocates a Set and
+// an array each frame while a key is held. A pinch move allocates one object. At
+// most two timers run (long press, tap wait). Nothing runs between events.
 
 export interface InputHandlers {
   /** Turn the camera: `camera.look(cam, dYaw, dPitch)`. */
@@ -174,7 +190,7 @@ export interface InputHandlers {
   context?(x: number, y: number): boolean
   /** Whether a word is under the point. Absent means yes. A tap on nothing is not held back for a possible double. */
   isTarget?(x: number, y: number): boolean
-  /** The first direction key went down (true) or the last came up (false): keep calling `tick` while true. */
+  /** A direction key went down (true), or none is held and no tap is waiting for a tick (false): keep calling `tick` while true. */
   keysHeld?(held: boolean): void
 }
 
