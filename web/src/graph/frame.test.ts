@@ -383,6 +383,16 @@ describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and 
     expect(build({ time: 400 - FOREST_FADE_MS }).nodes.find(x => x.id === 'c')!.opacity).toBeCloseTo(0.9, 6)
   })
 
+  it('sits an unjudged label at 0.75 and fades a dropped one with its mark, over any dimming', () => {
+    const lit = new Set(['x']) // none of the three is on a lit path, so each would otherwise dim to 0.18
+    const label = (time: number, id: string) => build({ lit, time }).nodes.find(n => n.id === id)!.labelOpacity
+    expect(label(0, 'b')).toBe(0.18) // kept: dims
+    expect(label(0, 'a')).toBe(0.75) // unjudged: overrides dim, as the stylesheet does
+    expect(build({}).nodes.find(n => n.id === 'a')!.labelOpacity).toBe(0.75)
+    const seen = [400 - FOREST_FADE_MS, 400 - FOREST_FADE_MS / 2, 400 - FOREST_FADE_MS / 4, 400].map(t => label(t, 'c'))
+    expect(seen).toEqual([1, 0.5, 0.25, 0])
+  })
+
   it('carries the live star, the selection and the grounds written along a line', () => {
     const f = build({ selectedForestId: 'f' })
     const a = f.nodes.find(n => n.id === 'a')!
