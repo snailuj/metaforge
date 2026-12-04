@@ -143,7 +143,9 @@ describe('Camera-Projects-Once: resizing keeps what the viewer sees', () => {
     for (let i = 0; i < 200; i++) {
       const cam = createCamera({ ...randomPoint(100), yaw: between(-3, 3), pitch: between(-1, 1), width: 800, height: 600 })
       const ahead = move(cam, between(10, 100), 0, 0)
-      const other = resize(cam, between(200, 2000), between(200, 2000))
+      const [w, h] = [between(200, 2000), between(200, 2000)]
+      const other = resize(cam, w, h)
+      expect([other.width, other.height]).toEqual([w, h])
       const a = project(cam, ahead.x, ahead.y, ahead.z, 2)!
       const b = project(other, ahead.x, ahead.y, ahead.z, 2)!
       expect(b.x).toBeCloseTo(other.width / 2, 4)
