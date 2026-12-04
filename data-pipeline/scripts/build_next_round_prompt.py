@@ -1,8 +1,14 @@
 """Build the next-round Sonnet prompt with bad_path anti-examples + topic selection.
 
+A bad path is a resolved verdict whose effective linkage is bad: v2 `linkage: bad`,
+a linkage-forcing tag (merge / leap), or a legacy v1 `label: bad_path`. A row
+that is bad only through `bad_head` is skipped, since a mis-extracted head is a
+data-prep error rather than a generator fault.
+
 Per spec section "Bootstrap loop → Anti-example selection algorithm":
 - ≤target bad_paths → use all (after substantive-notes filter)
-- >target → cluster by leading tag chip (merge/padding/leap/other), proportional, max cluster_max_per_tag/cluster
+- >target → cluster by tag (merge/padding/leap/other; the structured `tags` field
+  first, else the leading notes chip), proportional, max cluster_max_per_tag/cluster
 - Exclude empty/short notes (< min_chars by default)
 
 Topic selection: deterministic shuffle of remaining-topic IDs via fixed seed (SHA256 of seed string).
@@ -20,6 +26,12 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
+# Allow running directly or importing from tests without installing the package.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "grading_sidecar"))
+
+from models import effective_linkage, normalise_judgement  # noqa: E402
+
+CLUSTER_TAGS = ("merge", "padding", "leap", "other")
 TAG_RE = re.compile(r"^(merge|padding|leap|other)[:\s]", re.IGNORECASE)
 
 
@@ -27,9 +39,36 @@ def filter_substantive_notes(items: list[dict], min_chars: int = 20) -> list[dic
     return [x for x in items if len(x.get("notes", "")) >= min_chars]
 
 
-def _tag_of(notes: str) -> str:
-    m = TAG_RE.match(notes)
+def _tag_of(item: dict) -> str:
+    for tag in item.get("tags") or []:
+        if tag in CLUSTER_TAGS:
+            return tag
+    m = TAG_RE.match(item.get("notes", ""))
     return m.group(1).lower() if m else "other"
+
+
+def resolve_verdicts(judgements: list[dict]) -> list[dict]:
+    """Drop any verdict named by a supersedes_ts, then latest ts wins per
+    chain_signature. Mirrors grading_sidecar/signal_report.resolve_verdicts."""
+    superseded = {j["supersedes_ts"] for j in judgements if j.get("supersedes_ts")}
+    by_sig: dict[str, dict] = {}
+    for j in sorted(judgements, key=lambda r: r.get("ts", "")):
+        if j.get("ts") not in superseded:
+            by_sig[j["chain_signature"]] = j
+    return list(by_sig.values())
+
+
+def _is_generator_bad_path(norm: dict) -> bool:
+    # bad_head forces bad linkage on read, but it marks a head-extraction error,
+    # so it only counts here when something else also says the path is bad.
+    without_bad_head = [t for t in norm["tags"] if t != "bad_head"]
+    return effective_linkage({**norm, "tags": without_bad_head}) == "bad"
+
+
+def select_bad_paths(judgements: list[dict]) -> list[dict]:
+    """Resolved verdicts (v1 or v2) whose path the generator got wrong."""
+    resolved = [normalise_judgement(j) for j in resolve_verdicts(judgements)]
+    return [n for n in resolved if _is_generator_bad_path(n)]
 
 
 def select_anti_examples(items: list[dict], target: int = 10,
@@ -40,7 +79,7 @@ def select_anti_examples(items: list[dict], target: int = 10,
         return items
     by_tag: dict[str, list[dict]] = {}
     for it in items:
-        by_tag.setdefault(_tag_of(it.get("notes", "")), []).append(it)
+        by_tag.setdefault(_tag_of(it), []).append(it)
     out: list[dict] = []
     for _tag, group in by_tag.items():
         out.extend(group[:cluster_max_per_tag])
@@ -69,18 +108,16 @@ def main() -> int:
     p.add_argument("--target-anti-examples", type=int, default=10)
     args = p.parse_args()
 
-    # Collect bad_paths from judgements (latest-per-signature)
+    # Collect bad paths from the resolved verdicts (v1 and v2 records alike)
     judgements_path = Path(args.judgements)
     judgements = []
     if judgements_path.exists():
         judgements = [json.loads(l) for l in judgements_path.read_text().splitlines() if l.strip()]
-    latest_by_sig: dict[str, dict] = {}
-    for j in judgements:
-        sig = j["chain_signature"]
-        if sig not in latest_by_sig or j["ts"] > latest_by_sig[sig]["ts"]:
-            latest_by_sig[sig] = j
-    bad_paths = [j for j in latest_by_sig.values() if j["label"] == "bad_path"]
-    print(f"Found {len(bad_paths)} bad_path verdicts (latest-per-signature)", file=sys.stderr)
+    else:
+        print(f"WARNING: no judgements file at {judgements_path}; no anti-examples",
+              file=sys.stderr)
+    bad_paths = select_bad_paths(judgements)
+    print(f"Found {len(bad_paths)} bad-path verdicts (resolved, v1 + v2)", file=sys.stderr)
     anti_examples = select_anti_examples(bad_paths, target=args.target_anti_examples)
     print(f"Selected {len(anti_examples)} anti-examples", file=sys.stderr)
 
