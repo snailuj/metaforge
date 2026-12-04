@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, flickerKey, type FrameFilters, type LayoutView } from './frame'
+import { buildFrame, flickerKey, MIN_MARK_RADIUS, type FrameFilters, type LayoutView } from './frame'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 import { ghostAlphas } from './ghost-fade'
@@ -109,7 +109,7 @@ describe('Frame-Holds-What-Is-Drawn: the frame lists every word the filters allo
     for (const d of frame.nodes) {
       const i = layout.indexOf(d.id)
       const p = project(camera, pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], 0.5 * Math.cbrt(nodes.find(n => n.id === d.id)!.val))!
-      expect([d.x, d.y, d.depth, d.radius]).toEqual([p.x, p.y, p.depth, p.radius])
+      expect([d.x, d.y, d.depth, d.radius]).toEqual([p.x, p.y, p.depth, Math.max(p.radius, MIN_MARK_RADIUS)])
     }
   })
 })
@@ -588,5 +588,46 @@ describe('Frame-Holds-What-Is-Drawn: a word with no real position brings no line
     expect(frame.nodes.map(n => n.id).sort()).toEqual(['hub', 'ok'])
     for (const n of frame.nodes) expect([n.x, n.y, n.depth, n.radius].every(Number.isFinite)).toBe(true)
     for (const e of frame.edges) expect([e.x1, e.y1, e.x2, e.y2].every(Number.isFinite)).toBe(true)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: a word is never smaller than the smallest mark a layer draws, so the hit test covers the whole mark', () => {
+  it('raises a far word to the least radius and leaves a near one as projected', () => {
+    const { nodes, links } = randomGraph(80)
+    const layout = fakeLayout(nodes)
+    const pos = layout.positions()
+    let raised = 0
+    let kept = 0
+    for (const z of [2000, 400]) {
+      const camera = createCamera({ x: 0, y: 0, z, width: 1000, height: 800 })
+      const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0 })
+      for (const d of frame.nodes) {
+        const i = layout.indexOf(d.id)
+        const p = project(camera, pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], 0.5 * Math.cbrt(nodes.find(n => n.id === d.id)!.val))!
+        expect(d.radius).toBeGreaterThanOrEqual(MIN_MARK_RADIUS)
+        if (p.radius < MIN_MARK_RADIUS) raised++
+        else {
+          expect(d.radius).toBe(p.radius)
+          kept++
+        }
+      }
+    }
+    expect(raised).toBeGreaterThan(20)
+    expect(kept).toBeGreaterThan(20)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: the pressed word, waiting out a double click, is marked as pressed', () => {
+  it('marks exactly the word named by pressedId, and none without one', () => {
+    const { nodes, links } = randomGraph(40)
+    const layout = fakeLayout(nodes)
+    const base = { nodes, links, layout, filters: noFilters, camera: facingAll(), time: 0 }
+    const none = buildFrame(base)
+    expect(none.nodes.length).toBeGreaterThan(10)
+    expect(none.nodes.every(n => n.pressed === false)).toBe(true)
+    const target = none.nodes[5].id
+    const pressed = buildFrame({ ...base, pressedId: target })
+    expect(pressed.nodes.filter(n => n.pressed).map(n => n.id)).toEqual([target])
+    expect(buildFrame({ ...base, pressedId: 'no such word' }).nodes.every(n => !n.pressed)).toBe(true)
   })
 })

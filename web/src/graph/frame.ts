@@ -7,7 +7,7 @@
 //   nodeVisibility / linkVisibility      -> which nodes and edges are in the frame at all
 //   nodeColor (rgba string)              -> DrawNode.colour (hex) and DrawNode.opacity
 //   nodeOpacity(0.9)                     -> folded into DrawNode.opacity
-//   nodeVal, nodeRelSize(0.5)            -> DrawNode.radius, after perspective
+//   nodeVal, nodeRelSize(0.5)            -> DrawNode.radius, after perspective, never below MIN_MARK_RADIUS
 //   nodeThreeObject (DOM label)          -> DrawNode.label, .mark, .labelOpacity, .lit, .selected, .pending, .fading, .ghost
 //   linkColor (rgba string)              -> DrawEdge.colour (hex) and DrawEdge.opacity
 //   linkOpacity(0.6)                     -> folded into DrawEdge.opacity
@@ -69,6 +69,8 @@ export interface DrawNode {
   ghost: boolean
   /** The forest word the panel has selected: draw the selection ring. */
   selected: boolean
+  /** A tap or click is waiting out the double-click window on this word: draw the pressed ring. */
+  pressed: boolean
   /** Streamed and not yet judged. */
   pending: boolean
   /** Streamed and no path uses it any more; `opacity` already carries the fade. */
@@ -173,7 +175,13 @@ export interface FrameInput {
   /** Current brightness of each link still being judged, by `flickerKey`. */
   flicker?: ReadonlyMap<string, number>
   reducedMotion?: boolean
+  /** The word a tap or click is waiting on (the double-click window); null or absent for none. */
+  pressedId?: string | null
 }
+
+/** The smallest radius a word is drawn at, in CSS pixels. Applied here, not in a
+ *  layer, so the hit test sees the same extent the layer paints. */
+export const MIN_MARK_RADIUS = 2
 
 const flickerKeys = new WeakMap<GraphLink, string>()
 
@@ -284,7 +292,7 @@ export function buildFrame(input: FrameInput): Frame {
       x: scratch.x,
       y: scratch.y,
       depth: scratch.depth,
-      radius: scratch.radius,
+      radius: Math.max(scratch.radius, MIN_MARK_RADIUS),
       kind,
       label: node.word,
       colour,
@@ -292,6 +300,7 @@ export function buildFrame(input: FrameInput): Frame {
       lit: fade === 'lit',
       ghost: !!node.ghost,
       selected: !!info && !!input.selectedForestId && info.forestId === input.selectedForestId,
+      pressed: input.pressedId != null && node.id === input.pressedId,
       pending: info?.stream === 'pending',
       fading: info?.stream === 'fading',
       mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
