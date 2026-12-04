@@ -44,8 +44,10 @@
 //                                    pen second pointer, or a different pointer
 //                                    type, is ignored and not tracked.
 //       PINCHING or SPENT         -> unchanged. A third finger is ignored.
-//     pointerdown with an id already tracked (an up was lost)
+//     pointerdown with an id already tracked, or any primary pointer while one of
+//     its type is tracked (an up was lost; Chromium gives each touch a new id)
 //                                 -> everything dropped as if IDLE, then as IDLE.
+//                                    A finger that is not primary joins the one before it.
 //     pointerdown, mouse button 1 or 2 -> ignored. Right click arrives as contextmenu.
 //     pointermove, tracked pointer
 //       PRESSED, inside slop      -> PRESSED, nothing.
@@ -56,12 +58,15 @@
 //       LOOKING                   -> LOOKING, look(delta since last move).
 //       PINCHING                  -> PINCHING, move(spread, midpoint deltas).
 //       SPENT                     -> SPENT, nothing.
+//     pointermove, tracked mouse or pen with no button down (its up was lost)
+//                                 -> as pointercancel (no tap), then as an untracked move.
 //     pointermove, untracked pointer
 //       mouse or pen, no button   -> hover(x, y). Touch never hovers, so a tap
 //                                    cannot leave a path lit after the finger lifts.
 //                                    Hover is not emitted while a press is tracked.
 //     pointerup, tracked pointer
-//       PRESSED                   -> IDLE. A tap: see machine 2.
+//       PRESSED                   -> IDLE. A tap: see machine 2, unless the point is
+//                                    outside the element, which is no click on it.
 //       LOOKING                   -> IDLE. No intent: a drag never selects.
 //       PINCHING                  -> SPENT (the other finger is still down).
 //       SPENT                     -> SPENT while a pointer remains, else IDLE.
@@ -70,7 +75,8 @@
 //                                    the capture.
 //     pointercancel, lostpointercapture (tracked pointer, still down)
 //       PRESSED, LOOKING          -> IDLE. Nothing is emitted: no tap, no copy.
-//       PINCHING                  -> SPENT.   SPENT -> as pointerup.
+//       PINCHING                  -> SPENT (the other finger is still down).
+//       SPENT                     -> SPENT while a pointer remains, else IDLE; no tap.
 //     pointerup or pointercancel on the window, tracked pointer
 //                                 -> as the same event on the element. This ends a
 //                                    drag released outside when capture was refused.
@@ -100,7 +106,7 @@
 //     TAP_WAIT, second tap within `doubleTapSlop` of the first
 //                  -> TAP_IDLE, timer stopped, activate(x, y) of the second tap.
 //                     No select is ever emitted for a double. A third tap starts again.
-//     TAP_WAIT, second tap farther away
+//     TAP_WAIT, second tap farther away, or on empty space (isTarget false)
 //                  -> select(first) now, then the second tap is handled as from TAP_IDLE.
 //     TAP_WAIT, timer fires -> TAP_IDLE, select(x, y) of the first tap.
 //     detach       -> TAP_IDLE, nothing emitted.
@@ -114,10 +120,16 @@
 //                  -> KEYS_HELD. preventDefault (no page scroll). A repeat changes
 //                     nothing. Ignored, and not prevented, when the target is in an
 //                     input, textarea, select or editable text, when ctrl, meta or
-//                     alt is down, and for any other key. keysHeld(true) on the
-//                     first key, so the component keeps its frame loop awake.
-//   keyup          -> that key leaves the set; KEYS_UP with keysHeld(false) when it
-//                     is empty.
+//                     alt is down, during IME composition (isComposing), and for any
+//                     other key. keysHeld(true) on the first key, so the component
+//                     keeps its frame loop awake. A tap left over from an earlier
+//                     burst, never ticked, is dropped when a new burst starts.
+//   keyup          -> that key leaves the set; KEYS_UP when it is empty, with
+//                     keysHeld(false) at once, or, if a pressed key has not yet been
+//                     used by a tick, from the tick that uses it.
+//   keydown or keyup of MetaLeft or MetaRight
+//                  -> KEYS_UP with keysHeld(false). macOS sends no keyup for a key
+//                     pressed while Cmd is down.
 //   focusout of the element (focus moving to something outside it), window blur
 //                  -> KEYS_UP with keysHeld(false). A key released while the focus
 //                     was elsewhere would otherwise stay down for ever.
@@ -127,7 +139,8 @@
 //                     100 ms). Opposite keys cancel; two keys for one direction
 //                     count once; a diagonal is as fast as a straight line. A key
 //                     pressed and released between two ticks still moves for the
-//                     next one. Returns true while a key is down: the next frame is needed.
+//                     next one. A negative or NaN dt moves nothing. Returns true while a
+//                     key is down: the next frame is needed.
 //   Keys use `event.code`, so they sit on the same physical keys on every layout.
 //   "Up" and "down" in space are not bound: no approved key exists for them.
 //
@@ -152,8 +165,11 @@
 // the inverse of any camera move and selecting elsewhere is the inverse of select.
 // `copy` replaces the clipboard and has no inverse; it is harmless.
 //
-// Cost: one pointer or wheel event is O(1) and allocates only the intent's
-// arguments. Nothing runs between events except the two timers.
+// Cost: a pointer, wheel or key event is O(1). A pointer event or a tap reads the
+// element's bounding rect (a layout read, cheap once layout is clean); a move or
+// contextmenu event allocates a small array or object; `tick` allocates a Set and
+// an array each frame while a key is held. A pinch move allocates one object. At
+// most two timers run (long press, tap wait). Nothing runs between events.
 
 export interface InputHandlers {
   /** Turn the camera: `camera.look(cam, dYaw, dPitch)`. */
@@ -174,7 +190,7 @@ export interface InputHandlers {
   context?(x: number, y: number): boolean
   /** Whether a word is under the point. Absent means yes. A tap on nothing is not held back for a possible double. */
   isTarget?(x: number, y: number): boolean
-  /** The first direction key went down (true) or the last came up (false): keep calling `tick` while true. */
+  /** A direction key went down (true), or none is held and no tap is waiting for a tick (false): keep calling `tick` while true. */
   keysHeld?(held: boolean): void
 }
 
@@ -310,7 +326,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       const first = waiting
       clearTimeout(first.timer)
       waiting = null
-      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop) {
+      // A second tap on empty space is no double: it flushes the first select and selects the background.
+      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop && (!handlers.isTarget || handlers.isTarget(x, y))) {
         handlers.activate(x, y)
         return
       }
@@ -343,7 +360,9 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
 
   const onDown = (e: PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
-    if (pointers.has(e.pointerId)) dropAll()
+    // A new primary pointer means the gesture before it is over, whatever id it had: Chromium
+    // gives every touch a new id, so a lost up is never met again by id.
+    if (pointers.has(e.pointerId) || (e.isPrimary && [...pointers.values()].some(p => p.type === e.pointerType))) dropAll()
     if ((state === 'pressed' || state === 'looking') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
       track(e)
       stopLongPress()
@@ -368,7 +387,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   }
 
   const onMove = (e: PointerEvent) => {
-    const p = pointers.get(e.pointerId)
+    let p = pointers.get(e.pointerId)
+    // A mouse or pen moving with no button down has lost its up: end the press, with no tap.
+    if (p && p.type !== 'touch' && e.buttons === 0) {
+      stopLongPress()
+      finish(p)
+      p = undefined
+    }
     if (!p) {
       if (hoverCapable(e.pointerType) && e.buttons === 0 && pointers.size === 0) hoverAt(e.clientX, e.clientY, false)
       return
@@ -415,7 +440,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (p.type !== 'mouse') lastTouchAt = Date.now()
     if (wasPressed) {
       const [x, y] = local(e.clientX, e.clientY)
-      onTap(x, y)
+      // Released off the element, the press was not a click on it.
+      if (within(x, y)) onTap(x, y)
     }
     if (pointers.size === 0 && hoverCapable(p.type)) hoverAt(e.clientX, e.clientY, true)
   }
@@ -440,6 +466,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       e.preventDefault()
       return
     }
+    // A ctrl-click on macOS is a press and a menu: the menu wins, so the press must not tap.
+    if (state === 'pressed' || state === 'looking') dropAll()
     const [x, y] = local(e.clientX, e.clientY)
     if (handlers.context?.(x, y)) e.preventDefault()
   }
@@ -453,26 +481,38 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
 
   // Keys. `held` holds the keys down now; `tapped` those pressed since the
   // last tick, so a key released within one frame still moves for that frame.
+  // `announced` is the last keysHeld report: it stays true until a tick has used
+  // any pending tap, so a component that ticks only while keys are held still
+  // makes the tick that consumes it.
   const held = new Set<string>()
   const tapped = new Set<string>()
+  let announced = false
+  const announce = (now: boolean) => {
+    if (announced === now) return
+    announced = now
+    handlers.keysHeld?.(now)
+  }
   const clearKeys = () => {
     tapped.clear()
-    if (held.size === 0) return
     held.clear()
-    handlers.keysHeld?.(false)
+    announce(false)
   }
   const onKeyDown = (e: KeyboardEvent) => {
+    // macOS sends no keyup for a key pressed while Cmd is down, so Cmd frees every key.
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
     if (!(e.code in KEY_AXES) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
     if ((e.target as Element | null)?.closest?.(EDITABLE)) return
     e.preventDefault()
     if (held.has(e.code)) return
+    // Taps left from an earlier burst are not this press's.
+    if (held.size === 0) tapped.clear()
     held.add(e.code)
     tapped.add(e.code)
-    if (held.size === 1) handlers.keysHeld?.(true)
+    announce(true)
   }
   const onKeyUp = (e: KeyboardEvent) => {
-    if (!held.delete(e.code)) return
-    if (held.size === 0) handlers.keysHeld?.(false)
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
+    if (held.delete(e.code) && held.size === 0 && tapped.size === 0) announce(false)
   }
   const onFocusOut = (e: FocusEvent) => {
     if (!(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) clearKeys()
@@ -491,10 +531,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     }
     const forward = axes[0] - axes[1]
     const right = axes[2] - axes[3]
-    if (forward !== 0 || right !== 0) {
-      const step = (o.moveSpeed * Math.min(Math.max(dtMs, 0), MAX_TICK_MS)) / 1000 / Math.hypot(forward, right)
+    const dt = Math.min(dtMs, MAX_TICK_MS)
+    // `dt > 0` is false for a clock step back (negative) and for NaN: they move nothing.
+    if ((forward !== 0 || right !== 0) && dt > 0) {
+      const step = (o.moveSpeed * dt) / 1000 / Math.hypot(forward, right)
       handlers.move(forward * step, right * step, 0)
     }
+    if (held.size === 0) announce(false)
     return held.size > 0
   }
 

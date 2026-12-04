@@ -6,10 +6,13 @@ import { attachInput, type InputHandlers, type InputOptions } from './input'
 let el: HTMLElement
 let calls: Array<[string, ...number[]]>
 
+// A mouse release inside the element hovers again. Only the hover tests care to see it.
+let recordHover = false
 function recorder(extra: Partial<InputHandlers> = {}): InputHandlers {
   const log = (name: string) => (...args: number[]) => { calls.push([name, ...args]) }
+  const hoverLog = (name: string) => (...args: number[]) => { if (recordHover) calls.push([name, ...args]) }
   return {
-    look: log('look'), move: log('move'), hover: log('hover'), hoverEnd: log('hoverEnd'),
+    look: log('look'), move: log('move'), hover: hoverLog('hover'), hoverEnd: hoverLog('hoverEnd'),
     select: log('select'), activate: log('activate'), copy: log('copy'),
     ...extra,
   }
@@ -17,12 +20,12 @@ function recorder(extra: Partial<InputHandlers> = {}): InputHandlers {
 const names = () => calls.map(c => c[0])
 const only = (name: string) => calls.filter(c => c[0] === name)
 
-type PointerInit = { id?: number; type?: 'mouse' | 'touch' | 'pen'; x: number; y: number; button?: number; buttons?: number }
+type PointerInit = { id?: number; primary?: boolean; type?: 'mouse' | 'touch' | 'pen'; x: number; y: number; button?: number; buttons?: number }
 function pointer(type: string, target: EventTarget, init: PointerInit) {
   const pointerType = init.type ?? 'mouse'
   const e = new PointerEvent(type, {
     pointerId: init.id ?? 1, pointerType, clientX: init.x, clientY: init.y, bubbles: true, cancelable: true,
-    button: init.button ?? 0, buttons: init.buttons ?? 0, isPrimary: true,
+    button: init.button ?? 0, buttons: init.buttons ?? 0, isPrimary: init.primary ?? true,
   })
   target.dispatchEvent(e)
   return e
@@ -46,6 +49,8 @@ beforeEach(() => {
   el = document.createElement('div')
   el.tabIndex = 0
   document.body.appendChild(el)
+  placeAt(0, 0)
+  recordHover = false
   calls = []
 })
 afterEach(() => {
@@ -387,6 +392,8 @@ describe('Right-Click-Copies: a right click asks the component, and the browser 
 })
 
 describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the element; touch never does', () => {
+  beforeEach(() => { recordHover = true })
+
   it('reports a moving mouse in element coordinates', () => {
     placeAt(10, 20)
     attach()
@@ -444,16 +451,20 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
     expect(names()).toEqual(['select'])
   })
 
-  it('a mouse leaving while a button is held does not end the gesture', () => {
+  it('a mouse leaving while a button is held does not end the gesture, or the hover that was showing', () => {
     attach({ dragSlop: 4 })
+    moveTo({ x: 100, y: 100 })
     down({ x: 100, y: 100 })
     el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 }))
+    // A leave that ended the hover would show here, before the drag has begun.
+    expect(names()).toEqual(['hover'])
     moveTo({ x: 200, y: 100, buttons: 1 })
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['hover', 'hoverEnd', 'look'])
   })
 })
 
-const finger = (id: number, x: number, y: number, buttons = 1) => ({ id, type: 'touch' as const, x, y, buttons })
+// As a browser reports them: the first finger of a touch is primary, the rest are not.
+const finger = (id: number, x: number, y: number, buttons = 1) => ({ id, type: 'touch' as const, x, y, buttons, primary: id === 1 })
 const sum = (name: string, col: number) => only(name).reduce((t, c) => t + c[col], 0)
 
 describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides, and a gesture never mixes with a look or a tap', () => {
@@ -620,7 +631,7 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     expect(calls).toEqual([])
   })
 
-  it('a release outside is not a tap even when it never moved', () => {
+  it('a cancel heard only by the window is not a tap even when the pointer never moved', () => {
     attach({ doubleTapMs: 300 })
     down({ x: 100, y: 100 })
     cancel({ x: 100, y: 100 }, document.body)
@@ -789,9 +800,9 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
     expect(calls).toEqual([['move', 10, 0, 0]])
   })
 
-  it('announces the first key down and the last key up, once each, and not on a repeat', () => {
+  it('announces the first key down and, once a tick has used the last key, that none is held; not on a repeat', () => {
     const keysHeld = vi.fn()
-    attach({}, { keysHeld })
+    const detach = attach({}, { keysHeld })
     press('KeyW')
     press('KeyW', { repeat: true })
     press('KeyD')
@@ -799,6 +810,9 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
     lift('KeyW')
     expect(keysHeld.mock.calls).toEqual([[true]])
     lift('KeyD')
+    // Both were pressed since the last tick, so the tick that uses them is the one that reports.
+    expect(keysHeld.mock.calls).toEqual([[true]])
+    detach.tick(16)
     expect(keysHeld.mock.calls).toEqual([[true], [false]])
   })
 
@@ -913,5 +927,262 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
     press('KeyW')
     expect(detach.tick(100)).toBe(false)
     expect(calls).toEqual([])
+  })
+})
+
+describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is dropped by the next press, move or menu, and cannot hold the element hostage', () => {
+  const touch = (id: number, x: number, y: number, primary = true) => ({ id, type: 'touch' as const, x, y, buttons: 1, primary })
+
+  it('a new primary finger with a new id drops a finger whose up was lost, so a one-finger drag looks instead of pinching', () => {
+    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300, longPressMs: 500 })
+    down(touch(2, 100, 100))
+    // Chromium gives the next touch a new id, so the id was never reused and its up never came.
+    down(touch(3, 200, 200))
+    moveTo(touch(3, 260, 200))
+    expect(names()).toEqual(['look'])
+    up({ id: 3, type: 'touch', x: 260, y: 200 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look'])
+    tap(300, 300, 'touch', 4)
+    vi.advanceTimersByTime(300)
+    expect(calls[calls.length - 1]).toEqual(['select', 300, 300])
+  })
+
+  it('drops the lost finger long press too, so it cannot copy later', () => {
+    attach({ longPressMs: 500 })
+    down(touch(2, 100, 100))
+    down(touch(3, 300, 300))
+    up({ id: 3, type: 'touch', x: 300, y: 300 })
+    vi.advanceTimersByTime(2000)
+    expect(names()).not.toContain('copy')
+  })
+
+  it('a finger that is not primary still joins the one before it', () => {
+    attach({ pinchSpeed: 1 })
+    down(touch(5, 100, 100))
+    down(touch(6, 200, 100, false))
+    moveTo(touch(6, 250, 100, false))
+    expect(names()).toEqual(['move'])
+  })
+
+  it('a mouse that lost its up and then moves with no button down ends the press with no tap, and hovers again', () => {
+    recordHover = true
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 100, y: 100, buttons: 1 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    moveTo({ x: 200, y: 100, buttons: 0 })
+    moveTo({ x: 250, y: 100, buttons: 0 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look', 'hover', 'hover'])
+    expect(names()).not.toContain('select')
+  })
+
+  it('a still press whose up was lost is not a tap either, for a pen as for a mouse', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ type: 'pen', x: 100, y: 100, buttons: 1 })
+    moveTo({ type: 'pen', x: 101, y: 100, buttons: 0 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+    // The element is free again.
+    down({ type: 'pen', x: 100, y: 100, buttons: 1 })
+    moveTo({ type: 'pen', x: 150, y: 100, buttons: 1 })
+    expect(names()).toEqual(['look'])
+  })
+
+  it('a finger moving with a zero buttons field does not end its gesture', () => {
+    attach({ touchSlop: 10 })
+    down(touch(1, 100, 100))
+    moveTo({ id: 1, type: 'touch', x: 150, y: 100, buttons: 0 })
+    moveTo({ id: 1, type: 'touch', x: 170, y: 100, buttons: 0 })
+    expect(names()).toEqual(['look', 'look'])
+  })
+
+  it('a macOS ctrl-click gives the context intent only, and never a select after it', () => {
+    const context = vi.fn(() => true)
+    attach({ doubleTapMs: 300 }, { context })
+    down({ x: 100, y: 100, buttons: 1 })
+    el.dispatchEvent(new MouseEvent('contextmenu', { clientX: 100, clientY: 100, bubbles: true, cancelable: true }))
+    up({ x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(context).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('Release-Outside-Is-Not-A-Tap, and a second tap on nothing is not a double', () => {
+  it('a press at the edge released just outside the element, inside the slop, selects nothing', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 798, y: 100 })
+    up({ x: 801, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual([])
+  })
+
+  it('the same release heard only by the window selects nothing either', () => {
+    attach({ touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 597))
+    up({ id: 1, type: 'touch', x: 100, y: 603 }, document.body)
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual([])
+  })
+
+  it('a release on the very edge still taps', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 798, y: 100 })
+    up({ x: 800, y: 100 })
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('a second tap within the slop but on empty space flushes the first select, then selects the background at once', () => {
+    attach({ doubleTapMs: 300, doubleTapSlop: 24 }, { isTarget: (x) => x < 103 })
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(100)
+    tap(110, 108, 'touch')
+    expect(calls).toEqual([['select', 100, 100], ['select', 110, 108]])
+    vi.advanceTimersByTime(2000)
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('Tick-Contract: a component that ticks while keys are held never sees movement from a key it was not told about', () => {
+  const key = (type: 'keydown' | 'keyup', code: string) => el.dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true }))
+
+  it('W down, W up, D down, then a tick moves right only', () => {
+    const detach = attach({ moveSpeed: 100 })
+    key('keydown', 'KeyW')
+    key('keyup', 'KeyW')
+    key('keydown', 'KeyD')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 0, 10, 0]])
+  })
+
+  it('keeps reporting held until a tick has used a key that was pressed and released between ticks', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({ moveSpeed: 100 }, { keysHeld })
+    key('keydown', 'KeyW')
+    key('keyup', 'KeyW')
+    expect(keysHeld.mock.calls).toEqual([[true]])
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('reports not held at once when the key was already used by a tick before it came up', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({}, { keysHeld })
+    key('keydown', 'KeyW')
+    detach.tick(16)
+    key('keyup', 'KeyW')
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('does not report held a second time when a key goes down while the first report is still standing', () => {
+    const keysHeld = vi.fn()
+    attach({}, { keysHeld })
+    key('keydown', 'KeyW')
+    key('keyup', 'KeyW')
+    key('keydown', 'KeyD')
+    expect(keysHeld.mock.calls).toEqual([[true]])
+  })
+})
+
+describe('Meta-Frees-The-Keys: macOS sends no keyup for a key while Cmd is held, so a Cmd press clears them', () => {
+  const key = (type: 'keydown' | 'keyup', code: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+
+  it.each(['MetaLeft', 'MetaRight'])('%s going down lets go of every held key', code => {
+    const keysHeld = vi.fn()
+    const detach = attach({ moveSpeed: 100 }, { keysHeld })
+    key('keydown', 'KeyW')
+    key('keydown', 'KeyD')
+    key('keydown', code, { metaKey: true })
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('Meta coming up clears them too, and neither Meta event is kept from the browser', () => {
+    const keysHeld = vi.fn()
+    attach({}, { keysHeld })
+    key('keydown', 'KeyW')
+    expect(key('keyup', 'MetaLeft').defaultPrevented).toBe(false)
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+    expect(key('keydown', 'MetaRight', { metaKey: true }).defaultPrevented).toBe(false)
+  })
+})
+
+describe('Guards: each behaviour a mutation of the code once left unwatched', () => {
+  const touch = (x: number, y: number) => ({ id: 1, type: 'touch' as const, x, y, buttons: 1 })
+
+  it('a pointercancel stops the long press, so it cannot copy early in the next press', () => {
+    attach({ longPressMs: 500 })
+    down(touch(100, 100))
+    vi.advanceTimersByTime(100)
+    cancel({ id: 1, type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(100)
+    down(touch(300, 300))
+    // The first press would copy now, at its own point, half a second after it began.
+    vi.advanceTimersByTime(300)
+    expect(calls).toEqual([])
+    vi.advanceTimersByTime(200)
+    expect(calls).toEqual([['copy', 300, 300]])
+  })
+
+  it('a long press copies at the point the finger has reached, not where it first landed', () => {
+    attach({ longPressMs: 500, touchSlop: 10 })
+    down(touch(100, 100))
+    moveTo(touch(104, 103))
+    vi.advanceTimersByTime(500)
+    expect(calls).toEqual([['copy', 104, 103]])
+  })
+
+  it('detach removes every listener it added, on the element and on the window', () => {
+    const added: Array<[EventTarget, string, unknown]> = []
+    const removed: Array<[EventTarget, string, unknown]> = []
+    const patch = (target: EventTarget) => {
+      const add = target.addEventListener.bind(target)
+      const remove = target.removeEventListener.bind(target)
+      vi.spyOn(target, 'addEventListener').mockImplementation((t: string, l: unknown, o?: unknown) => { added.push([target, t, l]); add(t, l as EventListener, o as AddEventListenerOptions) })
+      vi.spyOn(target, 'removeEventListener').mockImplementation((t: string, l: unknown, o?: unknown) => { removed.push([target, t, l]); remove(t, l as EventListener, o as EventListenerOptions) })
+    }
+    patch(el)
+    patch(window)
+    const detach = attach()
+    expect(added.length).toBeGreaterThan(8)
+    expect(added.some(([target]) => target === window)).toBe(true)
+    detach()
+    for (const a of added) expect(removed.some(r => r[0] === a[0] && r[1] === a[1] && r[2] === a[2]), `${a[1]} left attached`).toBe(true)
+    vi.restoreAllMocks()
+  })
+
+  it('reports no hover for another pointer while a press is being tracked', () => {
+    recordHover = true
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    moveTo({ id: 9, type: 'pen', x: 300, y: 300 })
+    expect(names()).toEqual([])
+  })
+
+  it('a mouse lift does not open the window in which a menu is taken for a touch long press', () => {
+    const context = vi.fn(() => true)
+    attach({ doubleTapMs: 300 }, { context })
+    tap(100, 100)
+    vi.advanceTimersByTime(100)
+    el.dispatchEvent(new MouseEvent('contextmenu', { clientX: 100, clientY: 100, bubbles: true, cancelable: true }))
+    expect(context).toHaveBeenCalledTimes(1)
+  })
+
+  it('a negative or non-finite tick moves nothing', () => {
+    const detach = attach({ moveSpeed: 100 })
+    el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
+    detach.tick(-50)
+    detach.tick(NaN)
+    expect(calls).toEqual([])
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
   })
 })

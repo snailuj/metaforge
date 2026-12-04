@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import type { DrawNode, Frame, LabelBox } from './frame'
-import { pick, pickDevicePixel, devicePixelToCss } from './pick'
+import type { DrawEdge, DrawNode, Frame, LabelBox } from './frame'
+import { pick, pickEdge, pickDevicePixel, devicePixelToCss } from './pick'
 
 const W = 800
 const H = 600
@@ -212,5 +212,292 @@ describe('Pick-Matches-The-Picture: a click on any pixel of a drawn word or its 
     const first = pick(frame, 400, 300)
     for (let i = 0; i < 5; i++) expect(pick(frame, 400, 300)).toBe(first)
     expect(JSON.stringify(frame)).toBe(before)
+  })
+})
+
+function line(x1: number, y1: number, x2: number, y2: number, over: Partial<DrawEdge> = {}): DrawEdge {
+  return { a: 0, b: 1, x1, y1, x2, y2, colour: '#fff', opacity: 1, width: 1, lit: false, arrow: 0, particles: 0, particleSpeed: 0, ...over }
+}
+const edgesFrame = (edges: DrawEdge[]): Frame => ({ time: 0, nodes: [], edges, glow: 'off' })
+
+/** Distance from a point to a segment, by the perpendicular where it lands inside and the nearer end where it does not. */
+function distanceToSegment(e: DrawEdge, x: number, y: number): number {
+  const dx = e.x2 - e.x1
+  const dy = e.y2 - e.y1
+  const len2 = dx * dx + dy * dy
+  const along = len2 === 0 ? 0 : ((x - e.x1) * dx + (y - e.y1) * dy) / len2
+  if (along > 0 && along < 1) return Math.abs((x - e.x1) * dy - (y - e.y1) * dx) / Math.sqrt(len2)
+  const end = along <= 0 ? [e.x1, e.y1] : [e.x2, e.y2]
+  return Math.hypot(x - end[0], y - end[1])
+}
+
+function randomEdges(seed: number, count: number): DrawEdge[] {
+  const rand = mulberry32(seed)
+  const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
+  const edges: DrawEdge[] = []
+  for (let i = 0; i < count; i++) {
+    // About one in four has an end cut at the near plane: no node there, but the line still has an end point.
+    const clipped = rand() < 0.25
+    edges.push(line(between(-100, W + 100), between(-100, H + 100), between(-100, W + 100), between(-100, H + 100), {
+      a: clipped && rand() < 0.5 ? -1 : i,
+      b: clipped ? (rand() < 0.5 ? -1 : i + 1) : i + 1,
+      width: between(0.3, 6),
+    }))
+    if (edges[i].a === -1 && edges[i].b === -1) edges[i].b = i + 1
+  }
+  return edges
+}
+
+describe('Pick-Line: a point on a drawn line within its tolerance picks that line, and a word under the point always wins over a line', () => {
+  it('picks a line from a point on it and from a point within the tolerance, not beyond', () => {
+    const f = edgesFrame([line(100, 100, 300, 100)])
+    expect(pickEdge(f, 200, 100, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 105.9, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 94.1, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 106.1, 6)).toBeNull()
+  })
+
+  it('measures to the segment, not the infinite line: past an end the reach is a circle round the end', () => {
+    const f = edgesFrame([line(100, 100, 300, 100)])
+    expect(pickEdge(f, 305, 100, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 307, 100, 6)).toBeNull()
+    expect(pickEdge(f, 304, 104, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 306, 106, 6)).toBeNull()
+  })
+
+  it('reaches half the line width when that is more than the tolerance', () => {
+    const f = edgesFrame([line(100, 100, 300, 100, { width: 20 })])
+    expect(pickEdge(f, 200, 109, 2)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 111, 2)).toBeNull()
+    expect(pickEdge(f, 200, 103, 0)).toBe(f.edges[0])
+  })
+
+  it('the nearest line wins, whatever the list order, and at equal distance the later one on top', () => {
+    const near = line(100, 100, 300, 100)
+    const far = line(100, 104, 300, 104)
+    expect(pickEdge(edgesFrame([near, far]), 200, 101, 8)).toBe(near)
+    expect(pickEdge(edgesFrame([far, near]), 200, 101, 8)).toBe(near)
+    const twin = line(100, 100, 300, 100)
+    expect(pickEdge(edgesFrame([near, twin]), 200, 100, 8)).toBe(twin)
+  })
+
+  it('handles a line whose ends coincide, and a vertical and a diagonal one', () => {
+    const dot = line(50, 50, 50, 50)
+    expect(pickEdge(edgesFrame([dot]), 53, 54, 6)).toBe(dot)
+    expect(pickEdge(edgesFrame([dot]), 53, 57, 6)).toBeNull()
+    const diag = line(0, 0, 100, 100)
+    expect(pickEdge(edgesFrame([diag]), 50, 54, 4)).toBe(diag)
+    expect(pickEdge(edgesFrame([diag]), 50, 58, 4)).toBeNull()
+  })
+
+  it('returns null for no lines and for a point that is not a number', () => {
+    expect(pickEdge(edgesFrame([]), 1, 1, 6)).toBeNull()
+    expect(pickEdge(edgesFrame([line(0, 0, 10, 10)]), NaN, 1, 6)).toBeNull()
+  })
+
+  it('picks a line cut at the near plane from its cut end, whether a or b is -1', () => {
+    const cutA = line(0, 300, 400, 300, { a: -1, b: 3 })
+    const cutB = line(0, 100, 400, 100, { a: 2, b: -1 })
+    const f = edgesFrame([cutA, cutB])
+    expect(pickEdge(f, 2, 300, 6)).toBe(cutA)
+    expect(pickEdge(f, 2, 100, 6)).toBe(cutB)
+    expect(pickEdge(f, 399, 100, 6)).toBe(cutB)
+  })
+
+  it.each([11, 22, 33, 44])('over seeded frames, every point sampled within reach picks the nearest line, and one beyond every reach picks none (seed %i)', seed => {
+    const edges = randomEdges(seed, 60)
+    const f = edgesFrame(edges)
+    const rand = mulberry32(seed + 5)
+    const tolerance = 6
+    let hit = 0
+    let miss = 0
+    for (let i = 0; i < 5000; i++) {
+      const x = rand() * W
+      const y = rand() * H
+      const reaching = edges.filter(e => distanceToSegment(e, x, y) <= Math.max(tolerance, e.width / 2))
+      const got = pickEdge(f, x, y, tolerance)
+      if (reaching.length === 0) {
+        // Keep a hair of margin so the oracle and the code cannot disagree at an exact edge.
+        if (edges.every(e => distanceToSegment(e, x, y) > Math.max(tolerance, e.width / 2) + 1e-6)) { expect(got).toBeNull(); miss++ }
+      } else if (reaching.every(e => Math.abs(distanceToSegment(e, x, y) - Math.max(tolerance, e.width / 2)) > 1e-6)) {
+        expect(got).not.toBeNull()
+        const best = Math.min(...reaching.map(e => distanceToSegment(e, x, y)))
+        expect(distanceToSegment(got!, x, y)).toBeCloseTo(best, 9)
+        hit++
+      }
+    }
+    expect(edges.some(e => e.a === -1 || e.b === -1)).toBe(true)
+    expect(hit).toBeGreaterThan(100)
+    expect(miss).toBeGreaterThan(100)
+  })
+
+  it('sampling along a clipped line itself always picks a line, and the line when nothing is nearer', () => {
+    const edges = randomEdges(808, 1)
+    const f = edgesFrame(edges)
+    for (let t = 0; t <= 1; t += 0.05) {
+      const e = edges[0]
+      expect(pickEdge(f, e.x1 + (e.x2 - e.x1) * t, e.y1 + (e.y2 - e.y1) * t, 2)).toBe(e)
+    }
+  })
+
+  it('does not change the frame', () => {
+    const f = edgesFrame(randomEdges(9, 20))
+    const before = JSON.stringify(f)
+    pickEdge(f, 100, 100, 6)
+    expect(JSON.stringify(f)).toBe(before)
+  })
+})
+
+/** How far a point is from a word's drawn shapes: 0 inside, else the gap to the nearer of circle and label box. */
+function gap(n: DrawNode, x: number, y: number): number {
+  const circle = n.radius > 0 ? Math.max(0, Math.hypot(x - n.x, y - n.y) - n.radius) : Infinity
+  const b = n.labelBox
+  const box = b && b.w > 0 && b.h > 0 ? Math.hypot(Math.max(b.x - x, 0, x - (b.x + b.w)), Math.max(b.y - y, 0, y - (b.y + b.h))) : Infinity
+  return Math.min(circle, box)
+}
+
+describe('Pick-Within-Reach: with a slop, a point that hits no word picks the nearest word within reach, and an exact hit always wins', () => {
+  it('with no slop, or slop 0, the exact rule holds and a near miss picks nothing', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 10 })])
+    expect(pick(f, 215, 150)).toBeNull()
+    expect(pick(f, 215, 150, 0)).toBeNull()
+    expect(pick(f, 205, 150, 0)?.id).toBe('a')
+  })
+
+  it('picks a word whose circle is within the slop, and not one beyond it', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 10 })])
+    expect(pick(f, 215, 150, 6)?.id).toBe('a')
+    expect(pick(f, 216, 150, 6)?.id).toBe('a')
+    expect(pick(f, 216.01, 150, 6)).toBeNull()
+  })
+
+  it('reaches a label box from outside it, by the gap to its nearest side or corner', () => {
+    const f = frameOf([word('a', { x: 50, y: 50, radius: 3, labelBox: { x: 200, y: 100, w: 60, h: 14 } })])
+    expect(pick(f, 266, 107, 8)?.id).toBe('a')
+    expect(pick(f, 269, 107, 8)).toBeNull()
+    // Diagonal from a corner: 5 and 5 away is about 7.07.
+    expect(pick(f, 265, 119, 8)?.id).toBe('a')
+    expect(pick(f, 267, 121, 8)).toBeNull()
+  })
+
+  it('an exact hit wins over a nearer-in-depth word that is only within reach', () => {
+    const exactFar = word('exact', { x: 200, y: 150, radius: 10, depth: 300 })
+    const nearbyNear = word('nearby', { x: 225, y: 150, radius: 10, depth: 20 })
+    // The point is inside exact and 5 px from nearby.
+    expect(pick(frameOf([exactFar, nearbyNear]), 208, 150, 20)?.id).toBe('exact')
+    expect(pick(frameOf([nearbyNear, exactFar]), 208, 150, 20)?.id).toBe('exact')
+  })
+
+  it('among words only within reach, the one with the smaller gap wins, not the nearer in depth', () => {
+    const closeButDeep = word('close', { x: 200, y: 150, radius: 10, depth: 300 })
+    const farButNear = word('far', { x: 240, y: 150, radius: 10, depth: 10 })
+    expect(pick(frameOf([closeButDeep, farButNear]), 215, 150, 20)?.id).toBe('close')
+    expect(pick(frameOf([farButNear, closeButDeep]), 215, 150, 20)?.id).toBe('close')
+  })
+
+  it('at an equal gap the nearer in depth wins, then the one drawn last', () => {
+    const a = word('a', { x: 100, y: 100, radius: 10, depth: 80 })
+    const b = word('b', { x: 140, y: 100, radius: 10, depth: 30 })
+    expect(pick(frameOf([a, b]), 120, 100, 15)?.id).toBe('b')
+    const c = word('c', { x: 140, y: 100, radius: 10, depth: 80 })
+    expect(pick(frameOf([a, c]), 120, 100, 15)?.id).toBe('c')
+  })
+
+  it('does not reach a word with no drawn circle or a hidden label', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 0, labelBox: null })])
+    expect(pick(f, 202, 150, 20)).toBeNull()
+  })
+
+  it('a bad slop or point picks nothing extra', () => {
+    const f = frameOf([word('a', { x: 200, y: 150, radius: 10 })])
+    expect(pick(f, 215, 150, NaN)).toBeNull()
+    expect(pick(f, 215, 150, -5)).toBeNull()
+    expect(pick(f, NaN, 150, 20)).toBeNull()
+  })
+
+  it.each([101, 202, 303, 404])('over seeded frames, slop 0 equals the exact rule, and any slop picks an exact hit when there is one, else the smallest gap within reach (seed %i)', seed => {
+    const frame = randomFrame(seed, 80)
+    const rand = mulberry32(seed + 3)
+    let exact = 0
+    let reached = 0
+    let none = 0
+    for (let i = 0; i < 4000; i++) {
+      const x = rand() * W
+      const y = rand() * H
+      const slop = rand() * 20
+      expect(pick(frame, x, y, 0)).toBe(pick(frame, x, y))
+      const holding = holders(frame, x, y)
+      const got = pick(frame, x, y, slop)
+      if (holding.length > 0) {
+        expect(got!.depth).toBe(holding[0].depth)
+        exact++
+        continue
+      }
+      const gaps = frame.nodes.map(n => gap(n, x, y)).filter(g => g <= slop)
+      if (gaps.length === 0) {
+        // A hair of margin: skip points whose nearest gap is within rounding of the reach.
+        if (frame.nodes.every(n => gap(n, x, y) > slop + 1e-6)) { expect(got).toBeNull(); none++ }
+      } else if (gaps.every(g => Math.abs(g - slop) > 1e-6)) {
+        expect(got).not.toBeNull()
+        expect(gap(got!, x, y)).toBeCloseTo(Math.min(...gaps), 9)
+        reached++
+      }
+    }
+    // Every branch was reached, so a pass is not a pass over one of them alone.
+    expect(exact).toBeGreaterThan(50)
+    expect(reached).toBeGreaterThan(100)
+    expect(none).toBeGreaterThan(100)
+  })
+
+  it.each(RATIOS)('the slop is in CSS pixels, so the device pixel path gives the same word at ratio %f', ratio => {
+    const frame = randomFrame(66, 60)
+    const rand = mulberry32(12)
+    for (let i = 0; i < 500; i++) {
+      const px = Math.floor(rand() * W * ratio)
+      const py = Math.floor(rand() * H * ratio)
+      expect(pickDevicePixel(frame, px, py, ratio, 16)).toBe(pick(frame, devicePixelToCss(px, ratio), devicePixelToCss(py, ratio), 16))
+    }
+  })
+})
+
+describe('Invisible-Is-Not-Picked: a word or line drawn at zero opacity is not there to click', () => {
+  it('a word at zero opacity is not picked from its circle or its label, and does not hide the word behind it', () => {
+    const ghost = word('ghost', { x: 200, y: 150, radius: 12, depth: 10, opacity: 0, labelBox: { x: 220, y: 140, w: 40, h: 20 } })
+    const behind = word('behind', { x: 205, y: 150, radius: 12, depth: 90 })
+    expect(pick(frameOf([behind, ghost]), 200, 150)?.id).toBe('behind')
+    expect(pick(frameOf([ghost]), 200, 150)).toBeNull()
+    expect(pick(frameOf([ghost]), 240, 150)).toBeNull()
+  })
+
+  it('a word at zero opacity is not reached by the slop either, and the next one is', () => {
+    const ghost = word('ghost', { x: 200, y: 150, radius: 10, depth: 10, opacity: 0 })
+    const faint = word('faint', { x: 240, y: 150, radius: 10, depth: 50, opacity: 0.02 })
+    expect(pick(frameOf([ghost]), 215, 150, 20)).toBeNull()
+    expect(pick(frameOf([faint, ghost]), 215, 150, 20)?.id).toBe('faint')
+  })
+
+  it('a barely visible word is still picked', () => {
+    expect(pick(frameOf([word('a', { opacity: 0.01 })]), 100, 100)?.id).toBe('a')
+  })
+
+  it('a line at zero opacity is not picked, and does not hide the one under it', () => {
+    const gone = line(100, 100, 300, 100, { opacity: 0 })
+    const shown = line(100, 103, 300, 103, { opacity: 0.2 })
+    expect(pickEdge(edgesFrame([shown, gone]), 200, 100, 8)).toBe(shown)
+    expect(pickEdge(edgesFrame([gone]), 200, 100, 8)).toBeNull()
+  })
+
+  it('a line is also kept to the accept predicate, which sees the line', () => {
+    const lit = line(100, 100, 300, 100, { lit: true })
+    const plain = line(100, 101, 300, 101)
+    const seen: DrawEdge[] = []
+    const got = pickEdge(edgesFrame([lit, plain]), 200, 101, 8, e => { seen.push(e); return !e.lit })
+    expect(got).toBe(plain)
+    expect(seen).toContain(lit)
+    expect(pickEdge(edgesFrame([lit]), 200, 100, 8, e => !e.lit)).toBeNull()
+  })
+
+  it('accept cannot bring back a line at zero opacity', () => {
+    expect(pickEdge(edgesFrame([line(100, 100, 300, 100, { opacity: 0 })]), 200, 100, 8, () => true)).toBeNull()
   })
 })
