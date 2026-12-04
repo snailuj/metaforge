@@ -267,7 +267,8 @@ interface Tracked {
   startY: number
 }
 
-type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'spent'
+// `rejoined`: the one finger left after a pinch. It may look again, but is never a tap or a long press.
+type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'rejoined' | 'spent'
 
 /** The detach function, which also carries `tick`. */
 export type InputHandle = (() => void) & {
@@ -395,7 +396,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     // A new primary pointer means the gesture before it is over, whatever id it had: Chromium
     // gives every touch a new id, so a lost up is never met again by id.
     if (pointers.has(e.pointerId) || (e.isPrimary && [...pointers.values()].some(p => p.type === e.pointerType))) dropAll()
-    if ((state === 'pressed' || state === 'looking') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
+    if ((state === 'pressed' || state === 'looking' || state === 'rejoined') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
       track(e)
       stopLongPress()
       state = 'pinching'
@@ -434,7 +435,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     const dy = e.clientY - p.y
     p.x = e.clientX
     p.y = e.clientY
-    if (state === 'pressed') {
+    if (state === 'pressed' || state === 'rejoined') {
       if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) <= slopFor(p.type)) return
       state = 'looking'
       stopLongPress()
@@ -459,8 +460,15 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   const finish = (p: Tracked) => {
     pointers.delete(p.id)
     release(p)
-    if (pointers.size === 0) state = 'idle'
-    else state = 'spent'
+    if (pointers.size === 0) {
+      state = 'idle'
+    } else if (state === 'pinching') {
+      // A fresh start for the finger left: it must move a whole slop from here before it looks.
+      const [left] = pointers.values()
+      left.startX = left.x
+      left.startY = left.y
+      state = 'rejoined'
+    } else state = 'spent'
   }
 
   const onUp = (e: PointerEvent) => {

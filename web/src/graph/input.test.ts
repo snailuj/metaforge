@@ -526,28 +526,59 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
     expect(calls).toEqual([])
   })
 
-  it('after one finger lifts, the other does nothing until every finger is up, then a new press works', () => {
+  it('after one finger lifts, the one left looks again once it has moved a fresh slop from where the pinch ended, and never taps', () => {
+    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    moveTo(finger(1, 90, 100))
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    calls = []
+    // Inside a fresh slop of the pinch's end: nothing yet.
+    moveTo(finger(1, 95, 100))
+    expect(calls).toEqual([])
+    // Past it: the look covers the distance since the pinch ended (30 px), not since the first press.
+    moveTo(finger(1, 60, 100))
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0]).toBe('look')
+    expect(calls[0][1]).toBeCloseTo(0.3, 9)
+    moveTo(finger(1, 50, 100))
+    expect(calls[1][1]).toBeCloseTo(0.1, 9)
+    up({ id: 1, type: 'touch', x: 50, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look', 'look'])
+  })
+
+  it('the finger left after a pinch is never a tap or a long press, however still it is', () => {
+    attach({ longPressMs: 500, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    vi.advanceTimersByTime(1000)
+    up({ id: 1, type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+
+  it('after every finger is up a new press works as usual', () => {
     attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     up({ id: 2, type: 'touch', x: 200, y: 100 })
-    moveTo(finger(1, 160, 100))
-    up({ id: 1, type: 'touch', x: 160, y: 100 })
-    vi.advanceTimersByTime(1000)
-    expect(names()).toEqual([])
-    down(finger(1, 100, 100))
-    moveTo(finger(1, 130, 100))
-    expect(names()).toEqual(['look'])
+    up({ id: 1, type: 'touch', x: 100, y: 100 })
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select'])
   })
 
-  it('a finger that lands again while the first of a pinch is still down is ignored', () => {
+  it('a finger that lands while one is left after a pinch makes a pinch again', () => {
     attach({ pinchSpeed: 1 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     up({ id: 2, type: 'touch', x: 200, y: 100 })
     down(finger(3, 400, 100))
-    moveTo(finger(3, 500, 100))
-    expect(calls).toEqual([])
+    moveTo(finger(3, 450, 100))
+    expect(names()).toEqual(['move'])
+    expect(calls[0][1]).toBeCloseTo(50, 9)
   })
 
   it('a third finger changes nothing in a pinch', () => {
@@ -601,15 +632,27 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     expect(calls).toEqual([])
   })
 
-  it('pointercancel of one finger of a pinch leaves the other spent', () => {
-    attach({ pinchSpeed: 1 })
+  it('pointercancel of one finger of a pinch leaves the other free to look, and a cancel of that one ends it', () => {
+    attach({ pinchSpeed: 1, lookSpeed: 0.01, touchSlop: 10 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     cancel({ id: 2, type: 'touch', x: 200, y: 100 })
     moveTo(finger(1, 150, 100))
-    up({ id: 1, type: 'touch', x: 150, y: 100 })
+    expect(names()).toEqual(['look'])
+    cancel({ id: 1, type: 'touch', x: 150, y: 100 })
+    moveTo(finger(1, 250, 100))
     vi.advanceTimersByTime(1000)
-    expect(calls).toEqual([])
+    expect(names()).toEqual(['look'])
+  })
+
+  it('after a long press the finger stays spent: moving it does not look, and lifting it does nothing', () => {
+    attach({ longPressMs: 500, touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    vi.advanceTimersByTime(500)
+    moveTo(finger(1, 200, 100))
+    up({ id: 1, type: 'touch', x: 200, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['copy'])
   })
 
   it('a drag released outside the element, where only the window hears it, still ends', () => {
