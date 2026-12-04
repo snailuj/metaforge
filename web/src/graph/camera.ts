@@ -63,17 +63,19 @@ export const MAX_PITCH = Math.PI / 2 - 0.01
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
+const finite = (v: number | undefined, fallback: number) => (v !== undefined && Number.isFinite(v) ? v : fallback)
+
 const positive = (v: number | undefined, fallback: number) => (v !== undefined && v > 0 && Number.isFinite(v) ? v : fallback)
 
-/** A camera with the same guards `resize` applies: a bad near plane, field of view or size falls back to the default. */
+/** A camera with the same guards `resize` applies: a position, facing, near plane, field of view or size that is not usable falls back to the default. */
 export function createCamera(options: CameraOptions = {}): Camera {
   const fov = options.fov !== undefined && options.fov > 0 && options.fov < 180 ? options.fov : DEFAULT_FOV
   return {
-    x: options.x ?? 0,
-    y: options.y ?? 0,
-    z: options.z ?? 150,
-    yaw: options.yaw ?? 0,
-    pitch: clamp(options.pitch ?? 0, -MAX_PITCH, MAX_PITCH),
+    x: finite(options.x, 0),
+    y: finite(options.y, 0),
+    z: finite(options.z, 150),
+    yaw: finite(options.yaw, 0),
+    pitch: clamp(finite(options.pitch, 0), -MAX_PITCH, MAX_PITCH),
     fov,
     near: positive(options.near, 1),
     width: positive(options.width, 800),

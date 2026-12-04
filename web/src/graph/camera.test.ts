@@ -420,3 +420,17 @@ describe('Camera-Projects-Once: a word that is not at a finite place is never dr
     }
   })
 })
+
+describe('Camera-Projects-Once: a camera is never built at a place or facing that is not a number', () => {
+  it('falls back to the default for a position, yaw or pitch that is NaN or infinite', () => {
+    const bad = (o: object) => createCamera(o as never)
+    for (const v of [NaN, Infinity, -Infinity]) {
+      expect(bad({ x: v }).x).toBe(0)
+      expect(bad({ y: v }).y).toBe(0)
+      expect(bad({ z: v }).z).toBe(150)
+      expect(bad({ yaw: v }).yaw).toBe(0)
+      expect(bad({ pitch: v }).pitch).toBe(0)
+    }
+    expect(bad({ x: 7, y: -2, z: 9, yaw: 1.5, pitch: 0.2 })).toMatchObject({ x: 7, y: -2, z: 9, yaw: 1.5, pitch: 0.2 })
+  })
+})
