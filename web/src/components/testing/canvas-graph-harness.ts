@@ -124,8 +124,8 @@ export function manualFrames(clock?: { t: number }, stepMs = 16): Frames {
   return frames
 }
 
-/** A 2D context that answers measureText and records the text drawn. */
-export function recordingContext(): { ctx: CanvasRenderingContext2D; texts: string[]; draws: number } {
+/** A 2D context that answers measureText and records the text drawn. `onDraw` runs as each draw starts. */
+export function recordingContext(onDraw?: () => void): { ctx: CanvasRenderingContext2D; texts: string[]; draws: number } {
   const state: Record<string, unknown> = {}
   const out = { ctx: null as unknown as CanvasRenderingContext2D, texts: [] as string[], draws: 0 }
   out.ctx = new Proxy({}, {
@@ -133,7 +133,7 @@ export function recordingContext(): { ctx: CanvasRenderingContext2D; texts: stri
       if (p === 'measureText') return (s: string) => ({ width: s.length * 7 })
       if (p === 'createRadialGradient' || p === 'createLinearGradient') return () => ({ addColorStop() {} })
       if (p === 'fillText') return (s: string) => { out.texts.push(s) }
-      if (p === 'clearRect') return () => { out.draws++; out.texts.length = 0 }
+      if (p === 'clearRect') return () => { out.draws++; out.texts.length = 0; onDraw?.() }
       if (p in state) return state[p]
       return () => {}
     },
@@ -163,12 +163,22 @@ export const VIEW = { width: 800, height: 600 }
  */
 export async function mountCanvasGraph(
   props: Partial<MfCanvasGraph> = {},
-  opts: { ticks?: number; fonts?: EventTarget | null; createLayout?: CanvasGraphDeps['createLayout']; settle?: boolean; waitForLayout?: boolean } = {},
+  opts: {
+    ticks?: number
+    fonts?: EventTarget | null
+    createLayout?: CanvasGraphDeps['createLayout']
+    settle?: boolean
+    waitForLayout?: boolean
+    /** Over the harness's own fakes. */
+    deps?: Partial<CanvasGraphDeps>
+    /** Runs as each draw starts, with the clock, so a test can make drawing cost time. */
+    onDraw?: (clock: { t: number }) => void
+  } = {},
 ): Promise<Mounted> {
   const layout = fakeLayout(opts.ticks ?? 3)
   const clock = { t: 1000 }
   const frames = manualFrames(clock)
-  const drawn = recordingContext()
+  const drawn = recordingContext(() => opts.onDraw?.(clock))
   const el = document.createElement('mf-canvas-graph') as MfCanvasGraph
   el.deps = {
     createLayout: opts.createLayout ?? (async (o: LayoutOptions) => {
@@ -184,6 +194,7 @@ export async function mountCanvasGraph(
     now: () => clock.t,
     pixelRatio: () => 1,
     timing: false,
+    ...opts.deps,
   }
   Object.assign(el, props)
   document.body.appendChild(el)
