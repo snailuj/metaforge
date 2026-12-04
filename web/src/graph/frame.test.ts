@@ -157,3 +157,95 @@ describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is 
     expect(dropped).toBeGreaterThan(300)
   })
 })
+
+// A forest laid over a thesaurus graph: a source, hops and endpoints that carry paths, and plain words.
+import type { ForestNodeInfo } from './forest'
+import { FOREST_COLOURS, NODE_COLOURS } from './colours'
+
+const PATHS = ['p0', 'p1', 'p2', 'p3']
+
+function forestScene() {
+  const nodes: GraphNode[] = [{ id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 }]
+  const info = new Map<string, ForestNodeInfo>([['src', { role: 'source', forestId: 'f-src', depth: 0, pathKeys: [], live: false }]])
+  const links: GraphLink[] = []
+  const pathKeysOf = new Map<string, string[]>()
+  for (let i = 0; i < 24; i++) {
+    const id = `m${i}`
+    const role = i % 3 === 0 ? 'endpoint' : 'hop'
+    const pathKeys = PATHS.filter(() => rand() < 0.4)
+    pathKeysOf.set(id, pathKeys)
+    nodes.push({ id, word: id, relationType: 'metaphor', val: 3, order: 1 })
+    info.set(id, { role, forestId: `f-${id}`, depth: 1, pathKeys, live: role === 'endpoint' && i % 2 === 0 })
+    links.push({
+      source: i < 3 ? 'src' : `m${i - 3}`, target: id, relationType: 'metaphor', order: 1,
+      metaphor: { grounds: [`g${i}`], pathKeys, forestSource: 'a', forestTarget: id },
+    })
+  }
+  for (let i = 0; i < 10; i++) {
+    nodes.push({ id: `t${i}`, word: `t${i}`, relationType: 'synonym', val: 1, order: 1, rarity: 'common' })
+    links.push({ source: 'src', target: `t${i}`, relationType: 'synonym', order: 1 })
+  }
+  return { nodes, links, info, pathKeysOf }
+}
+
+describe('Frame-Holds-What-Is-Drawn: a lit path lights its marks and dims every mark off it', () => {
+  it('lights exactly the words and lines whose paths are lit, and dims the rest', () => {
+    const scene = forestScene()
+    const layout = fakeLayout(scene.nodes)
+    let lit = 0
+    let dimmed = 0
+    let plain = 0
+    for (let trial = 0; trial < 40; trial++) {
+      const litSet = new Set(PATHS.filter(() => rand() < 0.5))
+      const frame = buildFrame({
+        nodes: scene.nodes, links: scene.links, layout, filters: noFilters, camera: facingAll(), time: 0,
+        forest: scene.info, lit: litSet,
+      })
+      const byId = new Map(frame.nodes.map(n => [n.id, n]))
+      // Every forest word is present: reaching this check is the premise of the rest.
+      expect(frame.nodes.filter(n => n.kind.startsWith('forest-')).length).toBe(25)
+      for (const [id, keys] of scene.pathKeysOf) {
+        const n = byId.get(id)!
+        const onLit = keys.some(k => litSet.has(k))
+        const state = litSet.size === 0 ? 'normal' : onLit ? 'lit' : 'dim'
+        expect(n.lit).toBe(state === 'lit')
+        expect(n.opacity).toBeCloseTo(state === 'dim' ? 0.22 * 0.9 : 0.9, 6)
+        if (state === 'lit') lit++
+        if (state === 'dim') dimmed++
+      }
+      // Thesaurus words recede while a forest is shown, further while a path is lit.
+      for (const n of frame.nodes.filter(n => n.id.startsWith('t'))) {
+        expect(n.opacity).toBeCloseTo((litSet.size > 0 ? 0.18 : 0.55) * 0.9, 6)
+        expect(n.lit).toBe(false)
+        plain++
+      }
+      const metaphorEdges = frame.edges.filter(e => frame.nodes[e.b].id.startsWith('m'))
+      expect(metaphorEdges.length).toBe(24)
+      for (const e of metaphorEdges) {
+        const keys = scene.pathKeysOf.get(frame.nodes[e.b].id)!
+        const state = litSet.size === 0 ? 'normal' : keys.some(k => litSet.has(k)) ? 'lit' : 'dim'
+        expect(e.lit).toBe(state === 'lit')
+        expect(e.width).toBe(state === 'lit' ? 2.4 : 1.1)
+        expect(e.colour).toBe(state === 'lit' ? FOREST_COLOURS.spark : FOREST_COLOURS.branch)
+        expect(e.opacity).toBeCloseTo((state === 'lit' ? 1 : state === 'dim' ? 0.16 : 0.85) * 0.6, 6)
+      }
+    }
+    expect(lit).toBeGreaterThan(50)
+    expect(dimmed).toBeGreaterThan(50)
+    expect(plain).toBeGreaterThan(100)
+  })
+
+  it('keeps the source word gold and full at every emphasis, and shows no forest word when the forest is off', () => {
+    const scene = forestScene()
+    const layout = fakeLayout(scene.nodes)
+    const withForest = buildFrame({ nodes: scene.nodes, links: scene.links, layout, filters: noFilters, camera: facingAll(), time: 0, forest: scene.info, lit: new Set(['p0']) })
+    const src = withForest.nodes.find(n => n.id === 'src')!
+    expect([src.colour, src.opacity, src.kind]).toEqual([NODE_COLOURS.central, 0.9, 'forest-source'])
+    const without = buildFrame({ nodes: scene.nodes, links: scene.links, layout, filters: noFilters, camera: facingAll(), time: 0 })
+    expect(without.nodes.some(n => n.id.startsWith('m'))).toBe(false)
+    expect(without.nodes.length).toBe(11)
+    expect(without.edges.every(e => !without.nodes[e.b].id.startsWith('m'))).toBe(true)
+    // Off the forest, thesaurus words are not receded.
+    expect(without.nodes.find(n => n.id === 't0')!.opacity).toBeCloseTo(0.9, 6)
+  })
+})

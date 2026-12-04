@@ -1,7 +1,36 @@
+// The frame: everything a layer needs to draw one picture, and nothing else.
+// buildFrame is pure. Layers (canvas now, WebGL later) and the hit test all read
+// the same frame, so they cannot disagree about where a word is or how it looks.
+//
+// Where each library accessor in components/mf-force-graph.ts (browse mode;
+// grade mode is retired and has no frame) is replaced:
+//   nodeVisibility / linkVisibility      -> which nodes and edges are in the frame at all
+//   nodeColor (rgba string)              -> DrawNode.colour (hex) and DrawNode.opacity
+//   nodeOpacity(0.9)                     -> folded into DrawNode.opacity
+//   nodeVal, nodeRelSize(0.5)            -> DrawNode.radius, after perspective
+//   nodeThreeObject (DOM label)          -> DrawNode.label, .mark, .labelOpacity, .lit, .selected, .pending, .fading, .ghost
+//   linkColor (rgba string)              -> DrawEdge.colour (hex) and DrawEdge.opacity
+//   linkOpacity(0.6)                     -> folded into DrawEdge.opacity
+//   linkWidth                            -> DrawEdge.width (the accessor's number, CSS pixels)
+//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed
+//   linkDirectionalArrowLength           -> DrawEdge.arrow
+//   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each)
+//   the flicker map behind linkColor     -> DrawEdge.flicker
+//   forestLit / emphasis()               -> DrawNode.lit, DrawEdge.lit and the dimming of both
+//
+// Cost per frame: one pass over the words (a projection each), a sort of the
+// drawn words by depth, then one pass over the links. That is O(N log N + L) time.
+// Allocation is one DrawNode per drawn word, one DrawEdge per drawn link, and
+// one Int32Array of the layout's size; nothing else. At about 1,000 words and
+// 1,500 links that is a few thousand small objects, which the engine reclaims
+// younger than a frame.
+
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { projector, type Camera, type Projected } from './camera'
 import { resolveEndpoint } from './transform'
-import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR } from './colours'
+import { ghostAlphas } from './ghost-fade'
+import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
+import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS } from './colours'
 
 export type GlowMethod = 'full' | 'sprite' | 'off'
 
@@ -24,16 +53,42 @@ export interface DrawNode {
   /** A hex colour; the transparency is in `opacity`. */
   colour: string
   opacity: number
+  /** On a lit path: draw brighter and keep its label above the others. */
   lit: boolean
+  /** Glimpsed but not opened: faint, with its label only on hover. */
+  ghost: boolean
+  /** The forest word the panel has selected: draw the selection ring. */
+  selected: boolean
+  /** Streamed and not yet judged. */
+  pending: boolean
+  /** Streamed and no path uses it any more; `opacity` already carries the fade. */
+  fading: boolean
+  /** A mark after the label, such as the live star on an endpoint. */
+  mark?: string
+  /** Opacity of the label alone: ghosts and receded words fade it separately. */
+  labelOpacity: number
 }
 
 export interface DrawEdge {
   /** Indexes into `Frame.nodes`. */
   a: number
   b: number
+  /** A hex colour; the transparency is in `opacity`. */
   colour: string
   opacity: number
+  /** CSS pixels. */
   width: number
+  /** The shared qualities written along a forest link, one row each. */
+  label?: readonly string[]
+  lit: boolean
+  /** Arrowhead length toward `b`, CSS pixels; 0 for none. */
+  arrow: number
+  /** Sparks along the line from `a` to `b`; 0 for none. */
+  particles: number
+  /** Share of the line each spark travels per millisecond; 0 holds them still. */
+  particleSpeed: number
+  /** Current brightness, 0 to 1, of a link still being judged: multiply it into `opacity`. Absent on every other link. */
+  flicker?: number
 }
 
 export interface Frame {
@@ -72,31 +127,93 @@ export interface FrameInput {
   layout: LayoutView
   filters: FrameFilters
   camera: Camera
+  /** The clock the forest's `fadeUntil` marks are on (performance.now()). */
   time: number
   glow?: GlowMethod
+  /** The forest in force, by graph node id; null or absent while it is hidden or there is none. */
+  forest?: ReadonlyMap<string, ForestNodeInfo> | null
+  /** Path keys to light; null or empty lights nothing. */
+  lit?: ReadonlySet<string> | null
+  /** Forest id of the selected word. */
+  selectedForestId?: string | null
+  /** How far each ghost has faded in, 0 to 1, by node id. */
+  ghostFades?: ReadonlyMap<string, number>
+  /** Current brightness of each link still being judged, by `flickerKey`. */
+  flicker?: ReadonlyMap<string, number>
+  reducedMotion?: boolean
 }
 
-/** The old renderer's nodeRelSize: a word of value `val` is a sphere of radius 0.5 * cbrt(val). */
-const NODE_REL_SIZE = 0.5
+/** Names a forest link in `FrameInput.flicker`. */
+export const flickerKey = (link: GraphLink): string => JSON.stringify([link.metaphor!.forestSource, link.metaphor!.forestTarget])
 
-function isVisible(node: GraphNode, filters: FrameFilters): boolean {
-  if (node.relationType === 'metaphor') return false
-  if (node.relationType === 'central') return true
+// The old renderer's constants, so the picture does not change in the switch.
+const NODE_REL_SIZE = 0.5
+const NODE_OPACITY = 0.9
+const LINK_OPACITY = 0.6
+const FOREST_NODE_VAL = { endpoint: 18, hop: 1.5 } as const
+const LABEL_RECEDE = { recede: 0.45, dim: 0.18 } as const
+const LIVE_MARK = '✦'
+const PARTICLE_SPEED = 0.0045
+const STILL_DOTS = 6
+const ARROW_LENGTH = 3.5
+
+type Emphasis = 'lit' | 'dim' | 'normal'
+
+function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, forestOn: boolean, filters: FrameFilters): boolean {
+  if (node.relationType === 'metaphor') return forestOn
+  if (node.relationType === 'central' || info) return true
   if (filters.reach && !filters.reach.has(node.id)) return false
   return !filters.hiddenRarities.has(node.rarity ?? 'unusual')
 }
 
+const round2 = (v: number) => Math.round(v * 100) / 100
+
 export function buildFrame(input: FrameInput): Frame {
   const { nodes, links, layout, filters, camera, time } = input
+  const forest = input.forest ?? null
+  const litSet = input.lit && input.lit.size > 0 ? input.lit : null
+  const reducedMotion = input.reducedMotion ?? false
+  const fadeLeft = (until: number | undefined) => Math.min(1, Math.max(0, ((until ?? 0) - time) / FOREST_FADE_MS))
+  const emphasis = (pathKeys: readonly string[]): Emphasis => (!litSet ? 'normal' : pathKeys.some(k => litSet.has(k)) ? 'lit' : 'dim')
+
   const project = projector(camera)
   const pos = layout.positions()
   const scratch: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
   const drawn: DrawNode[] = []
   for (const node of nodes) {
-    if (!isVisible(node, filters)) continue
+    const info = forest?.get(node.id)
+    if (!isVisible(node, info, forest !== null, filters)) continue
     const i = layout.indexOf(node.id)
     if (i < 0) continue
-    if (!project(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], NODE_REL_SIZE * Math.cbrt(node.val), scratch)) continue
+    const role = info?.role
+    const val = role === 'endpoint' || role === 'hop' ? FOREST_NODE_VAL[role] : node.val
+    if (!project(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], NODE_REL_SIZE * Math.cbrt(val), scratch)) continue
+
+    const rarity = node.rarity ?? 'unusual'
+    const central = node.relationType === 'central'
+    const base = central ? NODE_COLOURS.central : RARITY_COLOURS[rarity] ?? DEFAULT_NODE_COLOUR
+    const ghostAlpha = node.ghost ? ghostAlphas(input.ghostFades?.get(node.id) ?? 0) : null
+    let colour = base
+    let alpha = ghostAlpha?.node ?? 1
+    let kind: NodeKind = central ? 'central' : rarity
+    let fade: 'recede' | 'dim' | 'lit' | null = null
+    if (forest) {
+      if (!info) {
+        alpha = round2((litSet ? 0.18 : 0.55) * alpha)
+        if (!central) fade = litSet ? 'dim' : 'recede'
+      } else if (role === 'source') {
+        colour = NODE_COLOURS.central
+        alpha = 1
+        kind = 'forest-source'
+      } else {
+        colour = role === 'endpoint' ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hop
+        kind = role === 'endpoint' ? 'forest-endpoint' : 'forest-hop'
+        const e = emphasis(info.pathKeys)
+        alpha = info.stream === 'fading' ? round2(fadeLeft(info.fadeUntil)) : info.stream === 'pending' ? 0.7 : e === 'dim' ? 0.22 : 1
+        fade = e === 'normal' ? null : e
+      }
+    }
+    const labelOpacity = round2((ghostAlpha?.label ?? 1) * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1))
     drawn.push({
       id: node.id,
       index: i,
@@ -104,25 +221,79 @@ export function buildFrame(input: FrameInput): Frame {
       y: scratch.y,
       depth: scratch.depth,
       radius: scratch.radius,
-      kind: node.relationType === 'central' ? 'central' : node.rarity ?? 'unusual',
+      kind,
       label: node.word,
-      colour: node.relationType === 'central' ? NODE_COLOURS.central : RARITY_COLOURS[node.rarity ?? 'unusual'] ?? DEFAULT_NODE_COLOUR,
-      opacity: 1,
-      lit: false,
+      colour,
+      opacity: alpha * NODE_OPACITY,
+      lit: fade === 'lit',
+      ghost: !!node.ghost,
+      selected: !!info && !!input.selectedForestId && info.forestId === input.selectedForestId,
+      pending: info?.stream === 'pending',
+      fading: info?.stream === 'fading',
+      mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
+      labelOpacity,
     })
   }
   drawn.sort((p, q) => q.depth - p.depth)
 
-  // Layout index to frame index, so a line finds its two words without a map lookup by name.
+  // Layout index to frame index, so a line finds its two words without a lookup by name.
   const slot = new Int32Array(layout.size).fill(-1)
   for (let k = 0; k < drawn.length; k++) slot[drawn[k].index] = k
   const edges: DrawEdge[] = []
   for (const link of links) {
-    if (link.metaphor || filters.hiddenRelations.has(link.relationType)) continue
-    const a = layout.indexOf(resolveEndpoint(link.source))
-    const b = layout.indexOf(resolveEndpoint(link.target))
+    const m = link.metaphor
+    if (m ? forest === null : filters.hiddenRelations.has(link.relationType)) continue
+    const sourceId = resolveEndpoint(link.source)
+    const targetId = resolveEndpoint(link.target)
+    const a = layout.indexOf(sourceId)
+    const b = layout.indexOf(targetId)
     if (a < 0 || b < 0 || slot[a] < 0 || slot[b] < 0) continue
-    edges.push({ a: slot[a], b: slot[b], colour: DEFAULT_NODE_COLOUR, opacity: 0.09, width: 1 })
+
+    let colour = DEFAULT_NODE_COLOUR
+    let alpha = 0.15
+    let width = 1
+    let particles = 0
+    let flicker: number | undefined
+    let e: Emphasis = 'normal'
+    if (m) {
+      e = emphasis(m.pathKeys)
+      width = e === 'lit' ? 2.4 : 1.1
+      colour = FOREST_COLOURS.branch
+      if (m.stream === 'pending') {
+        if (reducedMotion) {
+          alpha = 0.45
+          particles = STILL_DOTS
+        } else {
+          colour = FOREST_COLOURS.spark
+          alpha = 1
+          flicker = input.flicker?.get(flickerKey(link)) ?? 1
+        }
+      } else if (m.stream === 'fading') {
+        alpha = round2(0.85 * fadeLeft(m.fadeUntil))
+      } else {
+        alpha = e === 'lit' ? 1 : e === 'dim' ? 0.16 : 0.85
+        if (e === 'lit') colour = FOREST_COLOURS.spark
+        particles = reducedMotion ? 0 : e === 'lit' ? 4 : e === 'dim' ? 0 : 2
+      }
+    } else if (forest) {
+      alpha = link.ghost || litSet ? 0.03 : 0.05
+    } else if (link.ghost) {
+      alpha = ghostAlphas(Math.max(input.ghostFades?.get(sourceId) ?? -1, input.ghostFades?.get(targetId) ?? -1, 0)).edge
+    }
+    if (!m && link.ghost) width = 0.3
+    edges.push({
+      a: slot[a],
+      b: slot[b],
+      colour,
+      opacity: alpha * LINK_OPACITY,
+      width,
+      label: m?.grounds,
+      lit: !!m && e === 'lit',
+      arrow: reducedMotion && m ? ARROW_LENGTH : 0,
+      particles,
+      particleSpeed: reducedMotion && m?.stream === 'pending' ? 0 : PARTICLE_SPEED,
+      flicker,
+    })
   }
   return { time, nodes: drawn, edges, glow: input.glow ?? 'full' }
 }
