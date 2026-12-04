@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { DrawNode, Frame, LabelBox, NodeKind } from './frame'
-import { placeLabels, type MeasureText } from './labels'
+import { placeLabels, SELECT_RING, type MeasureText } from './labels'
 
 const KINDS: NodeKind[] = ['common', 'unusual', 'rare', 'forest-endpoint', 'forest-hop']
 const PILLS = new Set<NodeKind>(['central', 'forest-source', 'forest-endpoint'])
@@ -244,6 +244,23 @@ describe('Labels-Never-Overlap: the cost of placing a label does not grow with t
       // Pair by pair, 16 times the words would cost about 16 times as much per word.
       expect(large / small).toBeLessThan(2)
       expect(large).toBeLessThan(100)
+    }
+  })
+})
+
+describe('Labels-Never-Overlap: a selected word\'s box holds its selection ring, so the ring never crosses another label', () => {
+  it('grows the box by the ring on every side and keeps it on the same spot', () => {
+    for (const kind of ['common', 'forest-hop', 'forest-endpoint', 'central'] as NodeKind[]) {
+      const plain = node({ id: 'plain', kind, label: 'selectme', x: 300, y: 300 })
+      const chosen = node({ id: 'chosen', kind, label: 'selectme', x: 300, y: 300, selected: true })
+      placeLabels(frameOf([plain]), measure)
+      placeLabels(frameOf([chosen]), measure)
+      const [p, c] = [plain.labelBox!, chosen.labelBox!]
+      expect(SELECT_RING).toBeGreaterThan(0)
+      expect(c.w).toBeCloseTo(p.w + 2 * SELECT_RING)
+      expect(c.h).toBeCloseTo(p.h + 2 * SELECT_RING)
+      expect(c.x + c.w / 2).toBeCloseTo(p.x + p.w / 2 + (kind === 'common' || kind === 'forest-hop' ? SELECT_RING : 0))
+      expect(c.y + c.h / 2).toBeCloseTo(p.y + p.h / 2)
     }
   })
 })

@@ -48,6 +48,8 @@ export const LABEL_STYLES: Record<NodeKind, LabelStyle> = {
 
 /** Space between a mark such as the live star and the label text. */
 export const MARK_GAP = 5
+/** Room on every side of a selected word's label for its selection ring. */
+export const SELECT_RING = 4
 /** Least space kept between two drawn labels. */
 export const LABEL_GAP = 2
 /** Space between a word's mark and a label set beside it. */
@@ -65,7 +67,8 @@ const isCentre = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-sou
 function labelSize(n: DrawNode, measure: MeasureText): { w: number; h: number } {
   const style = LABEL_STYLES[n.kind]
   const mark = n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0
-  return { w: mark + measure(n.label, n.kind) + 2 * style.padX, h: style.height }
+  const ring = n.selected ? 2 * SELECT_RING : 0
+  return { w: mark + measure(n.label, n.kind) + 2 * style.padX + ring, h: style.height + ring }
 }
 
 export interface Viewport {
