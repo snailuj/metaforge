@@ -39,6 +39,20 @@ vi.mock('@/lib/timing', () => ({
   startTimer: (label: string) => (details?: unknown) => { timerStops.push({ label, details }) },
 }))
 
+// The canvas graph's module, loaded only when the renderer switch is on. A stub
+// element stands in, so these tests need no layout or canvas.
+const canvasGraphLoads = vi.hoisted(() => ({ count: 0 }))
+vi.mock('./mf-canvas-graph', () => {
+  canvasGraphLoads.count++
+  class StubCanvasGraph extends HTMLElement {
+    focused: string[] = []
+    updateComplete = Promise.resolve(true)
+    focusNode(id: string) { this.focused.push(id); return true }
+  }
+  if (!customElements.get('mf-canvas-graph')) customElements.define('mf-canvas-graph', StubCanvasGraph)
+  return { MfCanvasGraph: StubCanvasGraph }
+})
+
 // Mock the strings module
 vi.mock('@/lib/strings', () => ({
   initStrings: vi.fn().mockResolvedValue(undefined),
@@ -2951,5 +2965,69 @@ describe('mf-app lookup overlay', () => {
     el.mode = 'grade'
     await el.updateComplete
     expect($('mf-lookup-overlay')).toBeNull()
+  })
+})
+
+// Rule: the renderer switch, read once at load, picks the browse graph's
+// element; the old renderer is the default and the canvas one is loaded only
+// when the switch is on.
+describe('MfApp renderer switch', () => {
+  let el: MfApp
+
+  async function start(): Promise<void> {
+    el = new MfApp()
+    document.body.appendChild(el)
+    await el.updateComplete
+    await new Promise(r => setTimeout(r, 0))
+    await el.updateComplete
+    vi.mocked(lookupWord).mockResolvedValue(mockResult)
+    vi.mocked(streamForest).mockImplementation(() => new Promise(() => {}))
+    await search(el, 'fire')
+    await new Promise(r => setTimeout(r, 0))
+    await el.updateComplete
+  }
+
+  afterEach(() => {
+    el.remove()
+    localStorage.removeItem('mf-canvas-graph')
+    vi.restoreAllMocks()
+  })
+
+  it('draws the graph with the old renderer by default, and never loads the canvas one', async () => {
+    const loadsBefore = canvasGraphLoads.count
+    await start()
+    expect(el.shadowRoot!.querySelector('mf-force-graph')).not.toBeNull()
+    expect(el.shadowRoot!.querySelector('mf-canvas-graph')).toBeNull()
+    expect(canvasGraphLoads.count).toBe(loadsBefore)
+  })
+
+  it('draws the graph with the canvas renderer when the switch is on, and talks to it as to the old one', async () => {
+    localStorage.setItem('mf-canvas-graph', '1')
+    await start()
+    const graph = el.shadowRoot!.querySelector('mf-canvas-graph') as HTMLElement & { focused: string[]; graphData: GraphData }
+    expect(graph).not.toBeNull()
+    expect(el.shadowRoot!.querySelector('mf-force-graph')).toBeNull()
+    expect(canvasGraphLoads.count).toBeGreaterThan(0)
+    // The same bindings: the graph data, and the camera aimed at the source.
+    expect(graph.graphData.nodes.map(n => n.word)).toContain('blaze')
+    expect(graph.focused).toContain(graph.graphData.nodes.find(n => n.relationType === 'central')!.id)
+    // The same events: a select makes the word the one Re-Centre offers.
+    expect(el.shadowRoot!.querySelector('.recentre')).toBeNull()
+    const blaze = graph.graphData.nodes.find(n => n.word === 'blaze')!
+    graph.dispatchEvent(new CustomEvent('mf-node-select', { detail: blaze, bubbles: true, composed: true }))
+    await settle(el)
+    expect(el.shadowRoot!.querySelector('.recentre')?.textContent).toContain('recentre-button')
+  })
+
+  it('shows the error banner, naming the way out, when the canvas graph cannot load', async () => {
+    localStorage.setItem('mf-canvas-graph', '1')
+    await start()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    el.shadowRoot!.querySelector('mf-canvas-graph')!.dispatchEvent(new CustomEvent('mf-graph-error', {
+      detail: { error: new Error('wasm missing') }, bubbles: true, composed: true,
+    }))
+    await el.updateComplete
+    expect(el.shadowRoot!.querySelector('mf-error-banner')?.message).toBe('graph-load-failed')
+    expect(error).toHaveBeenCalled()
   })
 })

@@ -1,4 +1,5 @@
 import { LitElement, html, css, type PropertyValues } from 'lit'
+import { html as staticHtml, unsafeStatic } from 'lit/static-html.js'
 import { customElement, state } from 'lit/decorators.js'
 import { lookupWord, ApiError, fetchSavedForests, streamForest, ForestError } from '@/api/client'
 import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
@@ -8,7 +9,7 @@ import {
 } from '@/graph/forest'
 import { initialForestState, inFlight, reduceForest, litTarget, sameTarget, type ForestEvent, type ForestState, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
-import { holdGraphEnabled } from '@/lib/settings'
+import { canvasGraphEnabled, holdGraphEnabled } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
@@ -115,7 +116,8 @@ export class MfApp extends LitElement {
       z-index: 30;
     }
 
-    mf-force-graph {
+    mf-force-graph,
+    mf-canvas-graph {
       position: absolute;
       top: 0;
       left: 0;
@@ -630,6 +632,9 @@ export class MfApp extends LitElement {
   @state() private progressOpen = rememberedOpen()
   // Hidden setting (lib/settings.ts), read once: hold the graph still during arrivals.
   private readonly holdGraph = holdGraphEnabled()
+  // Hidden setting (lib/settings.ts), read once: draw the browse graph with the
+  // canvas renderer. Grade mode's graphs stay on the old one, which they need.
+  private readonly graphTag = canvasGraphEnabled() ? 'mf-canvas-graph' : 'mf-force-graph'
 
   private currentWord = ''
   private lookupId = 0
@@ -747,6 +752,10 @@ export class MfApp extends LitElement {
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback()
+    // Its module and physics load only when the switch is on.
+    if (this.graphTag === 'mf-canvas-graph') {
+      import('./mf-canvas-graph').catch(err => this.graphFailed(err))
+    }
     await initStrings()
     this.requestUpdate() // re-render now that strings are loaded
 
@@ -885,8 +894,9 @@ export class MfApp extends LitElement {
   private async focusSource(): Promise<void> {
     await this.updateComplete
     const source = this.thesaurusGraph.nodes.find(n => n.relationType === 'central')
-    const graph = this.shadowRoot?.querySelector('mf-force-graph') as MfForceGraph | null
+    const graph = this.shadowRoot?.querySelector(this.graphTag) as Pick<MfForceGraph, 'focusNode' | 'updateComplete'> | null
     if (!source || !graph) return
+    await customElements.whenDefined(this.graphTag) // the canvas graph's module loads lazily
     await graph.updateComplete // it feeds the library the new nodes in its own update
     graph.focusNode(source.id)
   }
@@ -1861,23 +1871,7 @@ export class MfApp extends LitElement {
 
       ${this.appState === 'ready' ? this.renderRecentre() : ''}
 
-      <mf-force-graph
-        .graphData=${this.graphData}
-        .hiddenRarities=${this.hiddenRarities}
-        .hiddenRelations=${this.hiddenRelations}
-        .forest=${this.forestOverlay}
-        .forestVisible=${this.forestState.onGraph}
-        .forestLit=${this.forestLit}
-        .forestSelectedId=${this.forestSelectedId}
-        .loading=${isBusy(this.progress)}
-        .holdOnArrival=${this.holdGraph}
-        ?inert=${locked}
-        @mf-node-select=${this.handleNodeSelect}
-        @mf-node-navigate=${this.handleNodeNavigate}
-        @mf-node-copy=${this.handleCopy}
-        @mf-forest-hover=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('hover', e)}
-        @mf-forest-select=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('select', e)}
-      ></mf-force-graph>
+      ${this.renderGraph(locked)}
 
       <mf-results-panel
         .result=${this.result}
@@ -1914,6 +1908,40 @@ export class MfApp extends LitElement {
         title=${getString('source-link')}
         ><svg aria-hidden="true" viewBox="0 0 16 16" width="24" height="24"><path d=${GITHUB_MARK} /></svg></a>
     `
+  }
+
+  /** The browse graph, on whichever renderer the switch picked; both take the same bindings. */
+  private renderGraph(locked: boolean) {
+    const tag = unsafeStatic(this.graphTag)
+    return staticHtml`
+      <${tag}
+        .graphData=${this.graphData}
+        .hiddenRarities=${this.hiddenRarities}
+        .hiddenRelations=${this.hiddenRelations}
+        .forest=${this.forestOverlay}
+        .forestVisible=${this.forestState.onGraph}
+        .forestLit=${this.forestLit}
+        .forestSelectedId=${this.forestSelectedId}
+        .loading=${isBusy(this.progress)}
+        .holdOnArrival=${this.holdGraph}
+        ?inert=${locked}
+        @mf-node-select=${this.handleNodeSelect}
+        @mf-node-navigate=${this.handleNodeNavigate}
+        @mf-node-copy=${this.handleCopy}
+        @mf-forest-hover=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('hover', e)}
+        @mf-forest-select=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('select', e)}
+        @mf-graph-error=${this.handleGraphError}
+      ></${tag}>
+    `
+  }
+
+  /** The canvas graph could not start (its module or physics did not load).
+   *  Nothing in the page can bring it back, so the banner says to reload. */
+  private handleGraphError = (e: CustomEvent<{ error: unknown }>): void => this.graphFailed(e.detail?.error)
+
+  private graphFailed(error: unknown): void {
+    console.error('[mf-app] the graph could not load', error)
+    this.errorMessage = getString('graph-load-failed')
   }
 
   private renderGradeModeDesktop() {
