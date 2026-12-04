@@ -390,3 +390,47 @@ describe('Camera-Projects-Once: a line with one end behind the viewer is cut at 
     expect(gone).toBeGreaterThan(300)
   })
 })
+
+describe('Camera-Projects-Once: a line with an end that is not a finite place is never drawn', () => {
+  it('returns false and leaves the output alone for a NaN or infinite end, whatever the other end is', () => {
+    const cam = createCamera({ x: 0, y: 0, z: 100, width: 800, height: 600 })
+    const ahead = { x: 5, y: 5, z: 0 }
+    const out: Segment = { x1: -7, y1: -7, x2: -7, y2: -7 }
+    const cut = segmentProjector(cam)
+    // Premise: the same line with a finite far end is drawn.
+    expect(cut(ahead.x, ahead.y, ahead.z, 0, 0, 500, { x1: 0, y1: 0, x2: 0, y2: 0 })).toBe(true)
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      for (const [bx, by, bz] of [[bad, 0, 0], [0, bad, 0], [0, 0, bad]]) {
+        expect(cut(ahead.x, ahead.y, ahead.z, bx, by, bz, out)).toBe(false)
+        expect(cut(bx, by, bz, ahead.x, ahead.y, ahead.z, out)).toBe(false)
+      }
+    }
+    expect(out).toEqual({ x1: -7, y1: -7, x2: -7, y2: -7 })
+  })
+})
+
+describe('Camera-Projects-Once: a word that is not at a finite place is never drawn', () => {
+  it('gives null for a NaN or infinite position, even one that is infinitely far ahead', () => {
+    const cam = createCamera({ z: 100 })
+    expect(project(cam, 0, 0, 0, 1)).not.toBeNull() // premise: a finite word ahead is drawn
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      expect(project(cam, bad, 0, 0, 1)).toBeNull()
+      expect(project(cam, 0, bad, 0, 1)).toBeNull()
+      expect(project(cam, 0, 0, bad, 1)).toBeNull()
+    }
+  })
+})
+
+describe('Camera-Projects-Once: a camera is never built at a place or facing that is not a number', () => {
+  it('falls back to the default for a position, yaw or pitch that is NaN or infinite', () => {
+    const bad = (o: object) => createCamera(o as never)
+    for (const v of [NaN, Infinity, -Infinity]) {
+      expect(bad({ x: v }).x).toBe(0)
+      expect(bad({ y: v }).y).toBe(0)
+      expect(bad({ z: v }).z).toBe(150)
+      expect(bad({ yaw: v }).yaw).toBe(0)
+      expect(bad({ pitch: v }).pitch).toBe(0)
+    }
+    expect(bad({ x: 7, y: -2, z: 9, yaw: 1.5, pitch: 0.2 })).toMatchObject({ x: 7, y: -2, z: 9, yaw: 1.5, pitch: 0.2 })
+  })
+})

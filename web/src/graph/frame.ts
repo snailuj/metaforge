@@ -272,6 +272,8 @@ export function buildFrame(input: FrameInput): Frame {
         fade = e === 'normal' ? null : e
       }
     }
+    // A thesaurus ghost that is also a pending forest word now gets 0.75 here; today the ghost's inline
+    // opacity wins. Rare, and accepted.
     // The stylesheet's order: an unjudged label sits at 0.75 over any dimming, and a dropped one runs its fade.
     const labelOpacity = info?.stream === 'fading' ? Math.round(fadeLeft(info.fadeUntil) * 1000) / 1000
       : info?.stream === 'pending' ? LABEL_PENDING

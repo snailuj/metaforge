@@ -63,17 +63,19 @@ export const MAX_PITCH = Math.PI / 2 - 0.01
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
+const finite = (v: number | undefined, fallback: number) => (v !== undefined && Number.isFinite(v) ? v : fallback)
+
 const positive = (v: number | undefined, fallback: number) => (v !== undefined && v > 0 && Number.isFinite(v) ? v : fallback)
 
-/** A camera with the same guards `resize` applies: a bad near plane, field of view or size falls back to the default. */
+/** A camera with the same guards `resize` applies: a position, facing, near plane, field of view or size that is not usable falls back to the default. */
 export function createCamera(options: CameraOptions = {}): Camera {
   const fov = options.fov !== undefined && options.fov > 0 && options.fov < 180 ? options.fov : DEFAULT_FOV
   return {
-    x: options.x ?? 0,
-    y: options.y ?? 0,
-    z: options.z ?? 150,
-    yaw: options.yaw ?? 0,
-    pitch: clamp(options.pitch ?? 0, -MAX_PITCH, MAX_PITCH),
+    x: finite(options.x, 0),
+    y: finite(options.y, 0),
+    z: finite(options.z, 150),
+    yaw: finite(options.yaw, 0),
+    pitch: clamp(finite(options.pitch, 0), -MAX_PITCH, MAX_PITCH),
     fov,
     near: positive(options.near, 1),
     width: positive(options.width, 800),
@@ -109,7 +111,8 @@ export function projector(cam: Camera): (x: number, y: number, z: number, worldR
   return (x, y, z, worldRadius, out) => {
     const dx = x - px, dy = y - py, dz = z - pz
     const depth = dx * fx + dy * fy + dz * fz
-    if (!(depth >= near)) return false
+    // An infinite depth is a word infinitely far ahead: k would be 0 and 0 * Infinity is NaN.
+    if (!(depth >= near && depth < Infinity)) return false
     const k = focal / depth
     out.x = width / 2 + (dx * rx + dz * rz) * k
     out.y = height / 2 - (dx * ux + dy * uy + dz * uz) * k
@@ -141,6 +144,8 @@ export function segmentProjector(cam: Camera): (ax: number, ay: number, az: numb
     let bdx = bx - px, bdy = by - py, bdz = bz - pz
     let da = adx * fx + ady * fy + adz * fz
     let db = bdx * fx + bdy * fy + bdz * fz
+    // A NaN or infinite end would take the "behind" branch and put NaN into the line.
+    if (!Number.isFinite(da) || !Number.isFinite(db)) return false
     if (!(da >= near) && !(db >= near)) return false
     if (!(da >= near)) {
       const t = (near - da) / (db - da)
@@ -216,7 +221,8 @@ const smooth = (t: number) => t * t * (3 - 2 * t)
  * Start a guided move to a pose `distance` in front of `target`, approaching
  * along the line from where the camera is and ending facing the word. Advance
  * it with `step`. With `reducedMotion` (or a zero duration) the camera is
- * already at the end pose. Starts from the camera's current pose, so a flight
+ * already at the end pose. A `distance` of 0 or less (or not a number) turns on
+ * the spot at once, to face the word, and ignores the duration. Starts from the camera's current pose, so a flight
  * begun mid-flight does not jump.
  */
 export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number, distance = FLY_DISTANCE): Camera {
