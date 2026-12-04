@@ -734,6 +734,8 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
 describe('Wheel-Moves-Forward-And-Back: scrolling up moves forward, scrolling down moves back, and the page never scrolls', () => {
   const wheel = (deltaY: number, init: WheelEventInit = {}) => {
     const e = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true, ...init })
+    // happy-dom's WheelEvent drops the modifier flags, which a browser's carries.
+    if (init.ctrlKey) Object.defineProperty(e, 'ctrlKey', { value: true })
     el.dispatchEvent(e)
     return e
   }
@@ -763,10 +765,37 @@ describe('Wheel-Moves-Forward-And-Back: scrolling up moves forward, scrolling do
     expect(calls[1][1]).toBeCloseTo(500, 9)
   })
 
-  it('ignores a sideways delta', () => {
-    attach()
-    wheel(0, { deltaX: 80 })
-    expect(calls).toEqual([])
+  it('a sideways delta slides the camera right by the same speed, and a leftward one slides left', () => {
+    attach({ wheelSpeed: 0.2 })
+    wheel(0, { deltaX: 100 })
+    wheel(0, { deltaX: -50 })
+    expect(calls[0][1]).toBeCloseTo(0, 9)
+    expect(calls[0][2]).toBeCloseTo(20, 9)
+    expect(calls[0][3]).toBeCloseTo(0, 9)
+    expect(calls[1][2]).toBeCloseTo(-10, 9)
+  })
+
+  it('a diagonal scroll is one move, forward and sideways together', () => {
+    attach({ wheelSpeed: 0.2 })
+    wheel(-100, { deltaX: 100 })
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1]).toBeCloseTo(20, 9)
+    expect(calls[0][2]).toBeCloseTo(20, 9)
+  })
+
+  it('a trackpad pinch, which arrives as a wheel with ctrl, moves five times as far, and a plain wheel does not', () => {
+    attach({ wheelSpeed: 1 })
+    wheel(-10, { ctrlKey: true })
+    wheel(-10)
+    expect(calls[0][1]).toBeCloseTo(50, 9)
+    expect(calls[1][1]).toBeCloseTo(10, 9)
+  })
+
+  it('the ctrl scale applies to the pinch only, not to a sideways delta', () => {
+    attach({ wheelSpeed: 1 })
+    wheel(-10, { ctrlKey: true, deltaX: 10 })
+    expect(calls[0][1]).toBeCloseTo(50, 9)
+    expect(calls[0][2]).toBeCloseTo(10, 9)
   })
 
   it('adds to a drag in progress without ending it', () => {
@@ -1316,5 +1345,83 @@ describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that dep
     for (const bad of [[0, 60, 150], [600, 0, 150], [600, 60, 0], [NaN, 60, 150], [600, 60, -3], [600, 180, 150]] as const) {
       expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2 })
     }
+  })
+})
+
+describe('Dead-Zone: a pinch does not drift sideways and a slide does not creep forward', () => {
+  const two = (opts: InputOptions = {}) => {
+    attach({ pinchSpeed: 1, slideSpeed: 1, ...opts })
+    down(finger(1, 100, 200))
+    down(finger(2, 200, 200))
+  }
+
+  it('a spread change under the dead zone moves nothing, and keeps adding up until it passes', () => {
+    two()
+    moveTo(finger(2, 201.5, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 203, 200))
+    // The 3 px is spread over two moves of 1.5, neither past 2; together they pass and are all paid.
+    expect(only('move').length).toBeGreaterThan(0)
+    expect(sum('move', 1)).toBeCloseTo(3, 9)
+  })
+
+  it('a symmetric pinch of 40 px with a 1 px wobble of the fingers in y moves forward, with no net sideways drift and no creep up', () => {
+    two()
+    moveTo(finger(2, 220, 200.5))
+    moveTo(finger(1, 80, 200.5))
+    expect(sum('move', 1)).toBeCloseTo(40, 1)
+    expect(sum('move', 2)).toBeCloseTo(0, 9)
+    expect(sum('move', 3)).toBeCloseTo(0, 9)
+  })
+
+  it('a slide of 40 px made a finger at a time, with a 1 px change of spread in the end, slides only', () => {
+    two()
+    // Each finger moves 10 px down in turn, so the spread wobbles by about half a pixel in between.
+    for (const y of [210, 220, 230, 240]) {
+      moveTo(finger(1, 100, y))
+      moveTo(finger(2, y === 240 ? 201 : 200, y))
+    }
+    expect(sum('move', 1)).toBeCloseTo(0, 9)
+    expect(sum('move', 3)).toBeCloseTo(40, 9)
+  })
+
+  it('a slow slide sideways, under the dead zone at every step, is held back and then paid in full', () => {
+    two()
+    moveTo(finger(1, 101, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 201, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(1, 102, 200))
+    moveTo(finger(2, 202, 200))
+    // The midpoint has moved 2 px in all: now it counts, and the camera slides left by all of it.
+    expect(sum('move', 2)).toBeCloseTo(-2, 9)
+    expect(sum('move', 1)).toBeCloseTo(0, 9)
+  })
+
+  it('an axis under the dead zone sends nothing even when another axis moves in the same event, and is not paid twice later', () => {
+    attach({ pinchSpeed: 1, slideSpeed: 1 })
+    down(finger(1, 100, 200))
+    down(finger(2, 100, 300))
+    // The second finger pulls away 40 px down and drifts 1 px right: the midpoint moves 0.5 px sideways.
+    moveTo(finger(2, 101, 340))
+    expect(only('move')[0][1]).toBeCloseTo(40, 1)
+    expect(only('move')[0][2]).toBeCloseTo(0, 9)
+    // The first finger drifts too, which takes the midpoint's sideways move to 2 px from where it was paid.
+    moveTo(finger(1, 103, 200))
+    expect(sum('move', 2)).toBeCloseTo(-2, 9)
+  })
+
+  it('a change of exactly the dead zone passes', () => {
+    two({ deadZone: 2 })
+    moveTo(finger(2, 202, 200))
+    expect(sum('move', 1)).toBeCloseTo(2, 9)
+  })
+
+  it('the dead zone is an option', () => {
+    two({ deadZone: 10 })
+    moveTo(finger(2, 208, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 215, 200))
+    expect(sum('move', 1)).toBeCloseTo(15, 9)
   })
 })

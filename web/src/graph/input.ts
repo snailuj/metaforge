@@ -203,6 +203,8 @@ export interface InputOptions {
   wheelSpeed?: number
   /** World units per CSS pixel the two fingers spread. */
   pinchSpeed?: number
+  /** CSS pixels a pinch or slide must change by, on each axis, before it moves anything. */
+  deadZone?: number
   /** World units per CSS pixel the midpoint of two fingers travels. */
   slideSpeed?: number
   /** CSS pixels a mouse or pen may move before a press becomes a drag. */
@@ -251,6 +253,7 @@ const DEFAULTS: Required<InputOptions> = {
   slideSpeed: SLIDE_FALLBACK,
   dragSlop: 4,
   touchSlop: 10,
+  deadZone: 2,
   doubleTapMs: 300,
   doubleTapSlop: 32,
   doubleClickSlop: 8,
@@ -284,6 +287,8 @@ export type InputHandle = (() => void) & {
 
 /** A stalled tab's first tick back is capped, so the camera does not leap. */
 const MAX_TICK_MS = 100
+/** How much more a ctrl wheel (a trackpad pinch) moves than a plain one. */
+const TRACKPAD_PINCH_SCALE = 5
 /** Pixels a wheel line is worth, for browsers that report lines. */
 const WHEEL_LINE_PX = 16
 
@@ -447,12 +452,19 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
     } else if (state === 'pinching') {
       const now = measure()
-      const forward = (now.d - pinch.d) * o.pinchSpeed
+      // Each axis keeps its own baseline, which moves only when the axis does: a pinch does not
+      // drift sideways and a slide does not creep forward, and slow movement still adds up.
+      const dSpread = now.d - pinch.d
+      const dX = now.cx - pinch.cx
+      const dY = now.cy - pinch.cy
+      const spread = Math.abs(dSpread) >= o.deadZone
+      const sideways = Math.abs(dX) >= o.deadZone
+      const vertical = Math.abs(dY) >= o.deadZone
+      if (spread) pinch.d = now.d
+      if (sideways) pinch.cx = now.cx
+      if (vertical) pinch.cy = now.cy
       // The world follows the fingers, so the camera slides the other way.
-      const right = -(now.cx - pinch.cx) * o.slideSpeed
-      const up = (now.cy - pinch.cy) * o.slideSpeed
-      pinch = now
-      if (forward !== 0 || right !== 0 || up !== 0) handlers.move(forward, right, up)
+      if (spread || sideways || vertical) handlers.move(spread ? dSpread * o.pinchSpeed : 0, sideways ? -dX * o.slideSpeed : 0, vertical ? dY * o.slideSpeed : 0)
     }
   }
 
@@ -515,8 +527,10 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   const onWheel = (e: WheelEvent) => {
     e.preventDefault()
     const px = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? el.clientHeight || 600 : 1
-    const dy = e.deltaY * px
-    if (dy !== 0) handlers.move(-dy * o.wheelSpeed, 0, 0)
+    // A trackpad pinch arrives as a wheel with ctrl and small deltas, so it is scaled up.
+    const dy = e.deltaY * px * (e.ctrlKey ? TRACKPAD_PINCH_SCALE : 1)
+    const dx = e.deltaX * px
+    if (dy !== 0 || dx !== 0) handlers.move(-dy * o.wheelSpeed, dx * o.wheelSpeed, 0)
   }
 
   // Keys. `held` holds the keys down now; `tapped` those pressed since the
