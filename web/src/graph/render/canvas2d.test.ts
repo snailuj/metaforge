@@ -1,0 +1,132 @@
+import { describe, it, expect } from 'vitest'
+import type { DrawEdge, DrawNode, Frame, GlowMethod } from '../frame'
+import { placeLabels, type MeasureText } from '../labels'
+import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
+import { createCanvasLayer, type CanvasLayer } from './canvas2d'
+
+// A recording 2D context: every method call and every property set, in order.
+// measureText is a question, not a drawing, so it answers without recording.
+interface Recorder {
+  ctx: CanvasRenderingContext2D
+  log: unknown[][]
+}
+
+function recorder(): Recorder {
+  const log: unknown[][] = []
+  const state: Record<string, unknown> = {}
+  let made = 0
+  const name = (v: unknown) => (v && typeof v === 'object' && '__tag' in v ? (v as { __tag: string }).__tag : v)
+  const ctx = new Proxy({}, {
+    get(_t, p: string) {
+      if (p === 'measureText') return (s: string) => ({ width: s.length * 7 })
+      if (p === 'createRadialGradient' || p === 'createLinearGradient') {
+        return (...args: unknown[]) => {
+          const tag = `gradient${made++}`
+          log.push([p, ...args])
+          return { __tag: tag, addColorStop: (...a: unknown[]) => log.push([`${tag}.addColorStop`, ...a]) }
+        }
+      }
+      if (p in state) return state[p]
+      return (...args: unknown[]) => { log.push([p, ...args.map(name)]) }
+    },
+    set(_t, p: string, v) {
+      state[p] = v
+      log.push(['=', p, name(v)])
+      return true
+    },
+  }) as unknown as CanvasRenderingContext2D
+  return { ctx, log }
+}
+
+function mounted(width = 800, height = 600, pixelRatio = 2) {
+  const main = recorder()
+  const sprites: Recorder[] = []
+  const layer = createCanvasLayer({
+    context: () => main.ctx,
+    makeCanvas: () => {
+      const s = recorder()
+      sprites.push(s)
+      return { canvas: { __tag: `sprite${sprites.length}` } as unknown as CanvasImageSource, ctx: s.ctx }
+    },
+  })
+  const host = document.createElement('div')
+  layer.mount(host)
+  layer.resize(width, height, pixelRatio)
+  return { layer, main, sprites, host }
+}
+
+function drawLog(layer: CanvasLayer, main: Recorder, frame: Frame): unknown[][] {
+  main.log.length = 0
+  layer.draw(frame)
+  return main.log.map(entry => [...entry])
+}
+
+function node(over: Partial<DrawNode> & { id: string }): DrawNode {
+  return {
+    index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: RARITY_COLOURS.common,
+    opacity: 0.9, lit: false, ghost: false, selected: false, pending: false, fading: false,
+    labelOpacity: 1, labelBox: null, ...over,
+  }
+}
+
+function edge(nodes: DrawNode[], a: number, b: number, over: Partial<DrawEdge> = {}): DrawEdge {
+  return {
+    a, b, x1: nodes[a]?.x ?? -40, y1: nodes[a]?.y ?? 700, x2: nodes[b].x, y2: nodes[b].y,
+    colour: '#e8e0d4', opacity: 0.09, width: 1, lit: false, arrow: 0, particles: 0, particleSpeed: 0, ...over,
+  }
+}
+
+/** One of everything a frame can hold, labels placed, far to near. */
+function richFrame(measure: MeasureText, glow: GlowMethod = 'full', time = 1234): Frame {
+  const nodes = [
+    node({ id: 'far', x: 700, y: 80, depth: 480, radius: 1, kind: 'rare', colour: RARITY_COLOURS.rare }),
+    node({ id: 'ghost', x: 620, y: 500, depth: 400, radius: 2, ghost: true, opacity: 0.2, labelOpacity: 0.3 }),
+    node({ id: 'hop', x: 520, y: 220, depth: 300, radius: 2, kind: 'forest-hop', colour: FOREST_COLOURS.hop }),
+    node({ id: 'lithop', x: 460, y: 330, depth: 280, radius: 2, kind: 'forest-hop', colour: FOREST_COLOURS.hop, lit: true }),
+    node({ id: 'endpoint', x: 620, y: 300, depth: 260, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, mark: '✦', lit: true }),
+    node({ id: 'quiet', x: 640, y: 420, depth: 250, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, selected: true }),
+    node({ id: 'unjudged', x: 300, y: 480, depth: 240, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, pending: true, opacity: 0.63, labelOpacity: 0.75 }),
+    node({ id: 'dropped', x: 160, y: 420, depth: 220, radius: 2, kind: 'forest-hop', colour: FOREST_COLOURS.hop, fading: true, opacity: 0.4, labelOpacity: 0.44 }),
+    node({ id: 'unusual', x: 200, y: 160, depth: 200, radius: 3, kind: 'unusual', colour: RARITY_COLOURS.unusual, labelOpacity: 0.45 }),
+    node({ id: 'common', x: 300, y: 120, depth: 150, radius: 3 }),
+    node({ id: 'centre', x: 400, y: 300, depth: 120, radius: 5, kind: 'central', colour: NODE_COLOURS.central, opacity: 0.9 }),
+    node({ id: 'near', x: 330, y: 380, depth: 40, radius: 9, kind: 'common' }),
+  ].map((n, i) => ({ ...n, index: i }))
+  const at = (id: string) => nodes.findIndex(n => n.id === id)
+  const c = at('centre')
+  const edges = [
+    edge(nodes, c, at('far')),
+    edge(nodes, c, at('common'), { width: 1 }),
+    edge(nodes, c, at('ghost'), { width: 0.3, opacity: 0.03 }),
+    edge(nodes, -1, at('near')),
+    edge(nodes, c, at('lithop'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }),
+    edge(nodes, at('lithop'), at('endpoint'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }),
+    edge(nodes, c, at('hop'), { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1, particles: 2, particleSpeed: 0.00027 }),
+    edge(nodes, at('hop'), at('quiet'), { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1, arrow: 3.5 }),
+    edge(nodes, c, at('unjudged'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 1.1, flicker: 0.4 }),
+    edge(nodes, c, at('dropped'), { colour: FOREST_COLOURS.branch, opacity: 0.2, width: 1.1 }),
+  ]
+  const frame: Frame = { time, nodes, edges, glow }
+  placeLabels(frame, measure, 'ghost', { viewport: { width: 800, height: 600 } })
+  return frame
+}
+
+describe('Canvas-Draws-The-Frame: drawing the same frame twice gives the same pixels', () => {
+  it('makes the same calls for the same frame, for every glow method, on this layer and a fresh one', () => {
+    for (const glow of ['full', 'sprite', 'off'] as GlowMethod[]) {
+      const { layer, main } = mounted()
+      const frame = richFrame(layer.measure, glow)
+      const labelled = frame.nodes.filter(n => n.labelBox).length
+      expect(labelled).toBeGreaterThan(8)
+
+      const first = drawLog(layer, main, frame)
+      const second = drawLog(layer, main, frame)
+      expect(first.filter(e => e[0] === 'fillText').length).toBeGreaterThanOrEqual(labelled)
+      expect(first.filter(e => e[0] === 'stroke').length).toBeGreaterThanOrEqual(frame.edges.length)
+      expect(second).toEqual(first)
+
+      const fresh = mounted()
+      expect(drawLog(fresh.layer, fresh.main, frame)).toEqual(first)
+    }
+  })
+})
