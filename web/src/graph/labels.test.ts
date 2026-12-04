@@ -222,3 +222,28 @@ describe('Labels-Never-Overlap: given the viewport, a label is kept on screen or
     expect(centre.labelBox).not.toBeNull()
   })
 })
+
+describe('Labels-Never-Overlap: the cost of placing a label does not grow with the word count', () => {
+  /** Box comparisons per word, at a fixed density: the area grows with the count. */
+  function perWord(count: number, pile: boolean): number {
+    const side = Math.sqrt(count) * 40
+    const frame = randomFrame(count, count, side, side)
+    if (pile) for (const n of frame.nodes) { n.x = 200; n.y = 200; n.lit = false }
+    const stats = { comparisons: 0 }
+    placeLabels(frame, measure, null, { stats })
+    expect(frame.nodes.some(n => n.labelBox)).toBe(true)
+    expect(frame.nodes.some(n => !n.labelBox && !n.ghost)).toBe(true)
+    return stats.comparisons / count
+  }
+
+  it('stays flat from 500 to 8,000 words, spread out or piled on one spot', () => {
+    for (const pile of [false, true]) {
+      const small = perWord(500, pile)
+      const large = perWord(8000, pile)
+      expect(small).toBeGreaterThan(0)
+      // Pair by pair, 16 times the words would cost about 16 times as much per word.
+      expect(large / small).toBeLessThan(2)
+      expect(large).toBeLessThan(100)
+    }
+  })
+})

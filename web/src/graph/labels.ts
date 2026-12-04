@@ -76,6 +76,8 @@ export interface Viewport {
 export interface PlaceOptions {
   /** CSS pixels. When given, labels that may give way stay on screen. */
   viewport?: Viewport | null
+  /** Counts box comparisons, to check the cost stays linear. */
+  stats?: { comparisons: number }
 }
 
 const clamp = (v: number, lo: number, hi: number) => (hi < lo ? lo : Math.min(hi, Math.max(lo, v)))
@@ -108,7 +110,7 @@ interface Grid {
   add(box: LabelBox): void
 }
 
-function createGrid(): Grid {
+function createGrid(stats: { comparisons: number }): Grid {
   const cells = new Map<number, LabelBox[]>()
   // Distinct cells may share a key; that costs a few extra comparisons, never a wrong answer.
   const key = (cx: number, cy: number) => cx * 2097152 + cy
@@ -121,7 +123,9 @@ function createGrid(): Grid {
   return {
     clear: box => span(box, k => {
       const list = cells.get(k)
-      if (list) for (const other of list) if (clash(box, other)) return false
+      if (!list) return
+      stats.comparisons += list.length
+      for (const other of list) if (clash(box, other)) return false
     }),
     add: box => {
       span(box, k => {
@@ -184,7 +188,7 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
   // Ties fall to the nearer word, then to frame order, so equal frames place equally.
   order.sort((p, q) => tier[p] - tier[q] || nodes[p].depth - nodes[q].depth || p - q)
 
-  const grid = createGrid()
+  const grid = createGrid(options.stats ?? { comparisons: 0 })
   const placedMust: LabelBox[] = []
   for (const i of order) {
     const n = nodes[i]
