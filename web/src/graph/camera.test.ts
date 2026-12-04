@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
+import { createCamera, segmentProjector, type Segment, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -341,5 +341,52 @@ describe('Camera-Projects-Once: looking at a word straight above or below stops 
     const down = lookAt(cam, { x: 1, y: -50, z: 3 })
     expect([up.pitch, up.yaw]).toEqual([MAX_PITCH, 0.7])
     expect([down.pitch, down.yaw]).toEqual([-MAX_PITCH, 0.7])
+  })
+})
+
+describe('Camera-Projects-Once: a line with one end behind the viewer is cut at the near plane, and one with both ends behind is not drawn', () => {
+  const forwardOf = (c: { yaw: number; pitch: number }) => [Math.cos(c.pitch) * Math.sin(c.yaw), Math.sin(c.pitch), -Math.cos(c.pitch) * Math.cos(c.yaw)]
+  const depthOf = (c: ReturnType<typeof createCamera>, p: { x: number; y: number; z: number }) => {
+    const f = forwardOf(c)
+    return (p.x - c.x) * f[0] + (p.y - c.y) * f[1] + (p.z - c.z) * f[2]
+  }
+
+  it('keeps the front end, moves the back end to the near plane, and drops a line wholly behind', () => {
+    let cut = 0
+    let whole = 0
+    let gone = 0
+    for (let i = 0; i < 3000; i++) {
+      const cam = createCamera({ ...randomPoint(100), yaw: between(-6, 6), pitch: between(-1.2, 1.2), near: between(0.5, 5), width: 700, height: 500 })
+      const a = randomPoint(300)
+      const b = randomPoint(300)
+      const [da, db] = [depthOf(cam, a), depthOf(cam, b)]
+      const out: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
+      const drawn = segmentProjector(cam)(a.x, a.y, a.z, b.x, b.y, b.z, out)
+      if (da < cam.near && db < cam.near) {
+        expect(drawn).toBe(false)
+        gone++
+        continue
+      }
+      expect(drawn).toBe(true)
+      // The oracle cuts the line where its depth equals the near plane, then projects that point.
+      const loose = { ...cam, near: cam.near - 1e-6 }
+      const at = (from: typeof a, to: typeof b, df: number, dt: number) => {
+        const t = (cam.near - df) / (dt - df)
+        return { x: from.x + t * (to.x - from.x), y: from.y + t * (to.y - from.y), z: from.z + t * (to.z - from.z) }
+      }
+      const startPt = da >= cam.near ? a : at(a, b, da, db)
+      const endPt = db >= cam.near ? b : at(b, a, db, da)
+      const p1 = project(loose, startPt.x, startPt.y, startPt.z, 1)!
+      const p2 = project(loose, endPt.x, endPt.y, endPt.z, 1)!
+      expect(out.x1).toBeCloseTo(p1.x, 3)
+      expect(out.y1).toBeCloseTo(p1.y, 3)
+      expect(out.x2).toBeCloseTo(p2.x, 3)
+      expect(out.y2).toBeCloseTo(p2.y, 3)
+      if (da >= cam.near && db >= cam.near) whole++
+      else cut++
+    }
+    expect(cut).toBeGreaterThan(300)
+    expect(whole).toBeGreaterThan(300)
+    expect(gone).toBeGreaterThan(300)
   })
 })

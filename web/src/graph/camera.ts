@@ -83,6 +83,20 @@ export function createCamera(options: CameraOptions = {}): Camera {
   }
 }
 
+/** The camera's axes and focal length, worked out once per frame. */
+function viewOf(cam: Camera) {
+  const cy = Math.cos(cam.yaw)
+  const sy = Math.sin(cam.yaw)
+  const cp = Math.cos(cam.pitch)
+  const sp = Math.sin(cam.pitch)
+  return {
+    fx: cp * sy, fy: sp, fz: -cp * cy,
+    rx: cy, rz: sy,
+    ux: -sp * sy, uy: cp, uz: sp * cy,
+    focal: cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360),
+  }
+}
+
 /**
  * Turns the world into screen space for one camera state. Build it once per
  * frame, then call it per word: no allocation beyond what the caller passes as
@@ -90,14 +104,7 @@ export function createCamera(options: CameraOptions = {}): Camera {
  * the near plane (behind the viewer included).
  */
 export function projector(cam: Camera): (x: number, y: number, z: number, worldRadius: number, out: Projected) => boolean {
-  const cy = Math.cos(cam.yaw)
-  const sy = Math.sin(cam.yaw)
-  const cp = Math.cos(cam.pitch)
-  const sp = Math.sin(cam.pitch)
-  const fx = cp * sy, fy = sp, fz = -cp * cy
-  const rx = cy, rz = sy
-  const ux = -sp * sy, uy = cp, uz = sp * cy
-  const focal = cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360)
+  const { fx, fy, fz, rx, rz, ux, uy, uz, focal } = viewOf(cam)
   const { x: px, y: py, z: pz, near, width, height } = cam
   return (x, y, z, worldRadius, out) => {
     const dx = x - px, dy = y - py, dz = z - pz
@@ -108,6 +115,48 @@ export function projector(cam: Camera): (x: number, y: number, z: number, worldR
     out.y = height / 2 - (dx * ux + dy * uy + dz * uz) * k
     out.depth = depth
     out.radius = worldRadius * k
+    return true
+  }
+}
+
+/** A line's two ends in CSS pixels, already cut at the near plane. */
+export interface Segment {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+/**
+ * Like `projector`, for a line. An end behind the near plane is replaced by the
+ * point where the line crosses the plane, as a GPU clips it, so a line to a word
+ * the camera has flown past still reaches the edge of the view. Returns false,
+ * leaving `out` untouched, only when both ends are behind.
+ */
+export function segmentProjector(cam: Camera): (ax: number, ay: number, az: number, bx: number, by: number, bz: number, out: Segment) => boolean {
+  const { fx, fy, fz, rx, rz, ux, uy, uz, focal } = viewOf(cam)
+  const { x: px, y: py, z: pz, near, width, height } = cam
+  return (ax, ay, az, bx, by, bz, out) => {
+    let adx = ax - px, ady = ay - py, adz = az - pz
+    let bdx = bx - px, bdy = by - py, bdz = bz - pz
+    let da = adx * fx + ady * fy + adz * fz
+    let db = bdx * fx + bdy * fy + bdz * fz
+    if (!(da >= near) && !(db >= near)) return false
+    if (!(da >= near)) {
+      const t = (near - da) / (db - da)
+      adx += t * (bdx - adx); ady += t * (bdy - ady); adz += t * (bdz - adz)
+      da = near
+    } else if (!(db >= near)) {
+      const t = (near - db) / (da - db)
+      bdx += t * (adx - bdx); bdy += t * (ady - bdy); bdz += t * (adz - bdz)
+      db = near
+    }
+    const ka = focal / da
+    const kb = focal / db
+    out.x1 = width / 2 + (adx * rx + adz * rz) * ka
+    out.y1 = height / 2 - (adx * ux + ady * uy + adz * uz) * ka
+    out.x2 = width / 2 + (bdx * rx + bdz * rz) * kb
+    out.y2 = height / 2 - (bdx * ux + bdy * uy + bdz * uz) * kb
     return true
   }
 }
