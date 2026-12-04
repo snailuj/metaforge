@@ -12,6 +12,7 @@ import { makeLabelRenderer, makeLabelObject, makeGroundLabel, syncLabelVisibilit
 import { forestDepthForce, FOREST_FADE_MS, FOREST_LINK_DISTANCE, FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { arrivals, holdSettled, releaseHeld, seedArrivals, shouldRelease, type SimNode } from '@/graph/growth'
 import { flickerKey, stepFlicker, FLICKER_ALPHA, STREAM_TICK_MS, type FlickerSpell } from '@/graph/flicker'
+import { copyWord, emit, emitWordSelect, forestFramePadding, forestHoverGate, forestLanded, linkTarget, FOREST_FRAME_AT_MS } from '@/graph/events'
 import type { ChainRecord, JudgementRecord } from '../types/grading'
 import { normaliseJudgement } from '../types/grading'
 
@@ -33,10 +34,6 @@ const HOLD_MAX_QUIET_MS = 6000
 const FOREST_EDGE_THESAURUS = 'rgba(232, 224, 212, 0.05)'
 const FOREST_EDGE_THESAURUS_DIM = 'rgba(232, 224, 212, 0.03)'
 const FOREST_NODE_VAL = { endpoint: 18, hop: 1.5 } as const
-// Framing after a new forest lands: once the warm-up has spread it, then
-// again as it settles. Padding keeps the burst clear of the side panels.
-const FOREST_FRAME_AT_MS = [900, 3200]
-const FOREST_FRAME_PADDING = { wide: 110, narrow: 30 }
 const LIVE_MARK = '\u2726'
 const GROUND_LABEL_AT = 0.36 // along the link, from its source
 // Reduced motion: a pending link is a still, dotted line (particles that never move).
@@ -313,7 +310,6 @@ export class MfForceGraph extends LitElement {
   private reducedMotion = false
   // pointerType of the latest pointer on the canvas; a touch never sets hover.
   private lastPointerType = 'mouse'
-  private forestHoverActive = false
   private forestFrameTimers: ReturnType<typeof setTimeout>[] = []
   private streamTimer: ReturnType<typeof setTimeout> | null = null
   // Current flicker brightness of each pending link, keyed by its forest ends.
@@ -579,7 +575,7 @@ export class MfForceGraph extends LitElement {
    *  is on screen however far it grew. */
   private scheduleForestFraming(): void {
     this.forestFrameTimers.forEach(clearTimeout)
-    const padding = this.viewportWidth > 768 ? FOREST_FRAME_PADDING.wide : FOREST_FRAME_PADDING.narrow
+    const padding = forestFramePadding(this.viewportWidth)
     this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => {
       this.graph?.zoomToFit(this.reducedMotion ? 0 : 800, padding)
     }, ms))
@@ -619,39 +615,16 @@ export class MfForceGraph extends LitElement {
     }
     const node = n as GraphNode
     const info = this.forestInfo(node)
-    // A forest word is drawn as part of the forest, so it behaves as one:
-    // single click selects its paths, double-click navigates, never expands.
-    if (info) {
-      if (this.clickTimer) {
-        clearTimeout(this.clickTimer)
-        this.clickTimer = null
-        this.dispatchEvent(new CustomEvent('mf-node-navigate', { detail: node, bubbles: true, composed: true }))
-      } else {
-        this.clickTimer = setTimeout(() => {
-          this.clickTimer = null
-          this.emitForest('mf-forest-select', { kind: 'node', id: info.forestId })
-        }, DBLCLICK_THRESHOLD_MS)
-      }
-      return
-    }
     if (this.clickTimer) {
-      // Double click — navigate
+      // Double click: navigate, a forest word too.
       clearTimeout(this.clickTimer)
       this.clickTimer = null
-      this.dispatchEvent(
-        new CustomEvent('mf-node-navigate', {
-          detail: node, bubbles: true, composed: true,
-        }),
-      )
+      emit(this, 'mf-node-navigate', node)
     } else {
-      // Maybe single click — wait to see if double
+      // Maybe single click: wait to see if double.
       this.clickTimer = setTimeout(() => {
         this.clickTimer = null
-        this.dispatchEvent(
-          new CustomEvent('mf-node-select', {
-            detail: node, bubbles: true, composed: true,
-          }),
-        )
+        emitWordSelect(this, node, info)
       }, DBLCLICK_THRESHOLD_MS)
     }
   }
@@ -659,14 +632,7 @@ export class MfForceGraph extends LitElement {
   private onNodeRightClickFn = (n: unknown, event: MouseEvent): void => {
     const node = n as GraphNode
     event.preventDefault()
-    navigator.clipboard.writeText(node.word).catch(() => { /* clipboard unavailable */ })
-    this.dispatchEvent(
-      new CustomEvent('mf-node-copy', {
-        detail: { word: node.word },
-        bubbles: true,
-        composed: true,
-      }),
-    )
+    copyWord(this, node.word)
   }
 
   /** Hover is the sphere under the pointer, else the label under it. */
@@ -728,19 +694,13 @@ export class MfForceGraph extends LitElement {
   }
 
   private emitForest(name: 'mf-forest-hover' | 'mf-forest-select', target: ForestTarget | null): void {
-    this.dispatchEvent(new CustomEvent(name, { detail: { target }, bubbles: true, composed: true }))
+    emit(this, name, { target })
   }
 
-  private forestTargetForLink(l: unknown): ForestTarget | null {
-    const m = (l as GraphLink | null)?.metaphor
-    return m ? { kind: 'link', source: m.forestSource, target: m.forestTarget } : null
-  }
+  private readonly forestHover = forestHoverGate(this)
 
   private setForestHover(target: ForestTarget | null): void {
-    if (target && this.lastPointerType === 'touch') return
-    if (!target && !this.forestHoverActive) return
-    this.forestHoverActive = !!target
-    this.emitForest('mf-forest-hover', target)
+    this.forestHover(target, this.lastPointerType)
   }
 
   /** Re-evaluate forest styling in place: colours, particles and label DOM.
@@ -1035,7 +995,7 @@ export class MfForceGraph extends LitElement {
       })
       .onLinkHover((l: unknown) => {
         if (this.mode !== 'grade') {
-          if (this.activeForest) this.setForestHover(this.forestTargetForLink(l))
+          if (this.activeForest) this.setForestHover(linkTarget(l as GraphLink | null))
           return
         }
         const sig = l ? (l as GradeLink).chainSig : null
@@ -1047,7 +1007,7 @@ export class MfForceGraph extends LitElement {
       })
       .onLinkClick((l: unknown) => {
         if (this.mode !== 'grade') {
-          const target = this.activeForest && this.forestTargetForLink(l)
+          const target = this.activeForest && linkTarget(l as GraphLink | null)
           if (target) this.emitForest('mf-forest-select', target)
           return
         }
@@ -1235,7 +1195,7 @@ export class MfForceGraph extends LitElement {
     const forestChanged = changed.has('forest') || changed.has('forestVisible')
     const previous = changed.get('forest') as ForestOverlay | null | undefined
     // A stream with no snapshot yet has no forest to frame; the first snapshot frames it.
-    if (this.graph && changed.has('forest') && this.forest?.forest && this.forest.forest !== previous?.forest) {
+    if (this.graph && changed.has('forest') && forestLanded(previous, this.forest)) {
       this.scheduleForestFraming()
     }
     if (this.graph && forestChanged) {
