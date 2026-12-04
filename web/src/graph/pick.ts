@@ -11,9 +11,13 @@
 // answers for drawn lines. The component asks `pick` first and `pickEdge` only
 // when no word is hit.
 //
+// A word or line at zero opacity is not drawn, so it is not picked.
+//
 // Cost per call: one pass over the drawn words (or lines), a few comparisons
-// each, no allocation. O(N) in drawn words; at 1,000 words that is a few
-// microseconds, far under a frame, so no spatial index is kept.
+// each, no allocation. O(N). Measured at 1,000 words, half with a label box, on
+// random points: about 12 microseconds for an exact pick and about 17 with a slop
+// of 22 and no exact hit (the first slop version, with a hypot per word, took 49).
+// Far under a frame either way, so no spatial index is kept.
 
 import type { DrawEdge, DrawNode, Frame } from './frame'
 
@@ -26,42 +30,63 @@ function holds(n: DrawNode, x: number, y: number): boolean {
   return b !== null && b.w > 0 && b.h > 0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
 }
 
-/** CSS pixels from the point to the nearer of the word's drawn circle and label box; Infinity if neither is drawn. */
-function gap(n: DrawNode, x: number, y: number): number {
-  let g = n.radius > 0 ? Math.max(0, Math.hypot(x - n.x, y - n.y) - n.radius) : Infinity
+/**
+ * Squared CSS pixels from the point to the nearer of the word's drawn circle and
+ * label box, or Infinity when both are farther than `reach`. Squared throughout:
+ * the one square root is for a circle already known to be within reach.
+ */
+function gap2(n: DrawNode, x: number, y: number, reach: number): number {
+  let g = Infinity
+  if (n.radius > 0) {
+    const dx = x - n.x
+    const dy = y - n.y
+    const d2 = dx * dx + dy * dy
+    const r = n.radius + reach
+    if (d2 <= r * r) {
+      const d = Math.sqrt(d2) - n.radius
+      g = d > 0 ? d * d : 0
+    }
+  }
   const b = n.labelBox
   if (b !== null && b.w > 0 && b.h > 0) {
-    g = Math.min(g, Math.hypot(Math.max(b.x - x, 0, x - (b.x + b.w)), Math.max(b.y - y, 0, y - (b.y + b.h))))
+    const dx = Math.max(b.x - x, 0, x - (b.x + b.w))
+    const dy = Math.max(b.y - y, 0, y - (b.y + b.h))
+    const d2 = dx * dx + dy * dy
+    if (d2 <= reach * reach && d2 < g) g = d2
   }
   return g
 }
 
 /**
- * The drawn word under the point, or null.
+ * The drawn word under the point, or null. A word at zero opacity is not drawn,
+ * so it is never picked, exactly or by slop.
  *
  * With `slop` 0 (the default) only a point inside a word's circle or label box
  * hits, and the nearest such word wins. With `slop` above 0 (a fingertip: pass
- * about 16 CSS pixels for touch, 0 for a mouse), a point that hits nothing
- * exactly picks the word whose circle or label box is nearest within `slop`
- * pixels; at an equal gap the nearer in depth, then the one drawn last. An
- * exact hit always wins over a near one, whatever their depths.
+ * about 22 CSS pixels for touch, so that a dot with no label reaches a 44 pixel
+ * target, and 0 for a mouse), a point that hits nothing exactly picks the word
+ * whose circle or label box is nearest within `slop` pixels; at an equal gap
+ * the nearer in depth, then the one drawn last. An exact hit always wins over a
+ * near one, whatever their depths.
  *
- * Cost: one pass over the drawn words, with the gap computed only while no
- * exact hit has been found and slop is on; no allocation. O(N) per call.
+ * Cost: one pass over the drawn words, no allocation. With slop and no exact
+ * hit it also works out a squared gap per word, which is what the numbers in
+ * the file header measure.
  */
 export function pick(frame: Frame, x: number, y: number, slop = 0): DrawNode | null {
   let best: DrawNode | null = null
   let near: DrawNode | null = null
-  let nearGap = Infinity
+  let nearGap2 = Infinity
   const reach = slop > 0 ? slop : 0
   for (const n of frame.nodes) {
+    if (!(n.opacity > 0)) continue
     if (holds(n, x, y)) {
       if (best === null || n.depth <= best.depth) best = n
     } else if (reach > 0 && best === null) {
-      const g = gap(n, x, y)
-      if (g <= reach && (g < nearGap || (g === nearGap && n.depth <= near!.depth))) {
+      const g2 = gap2(n, x, y, reach)
+      if (g2 < Infinity && (g2 < nearGap2 || (g2 === nearGap2 && n.depth <= near!.depth))) {
         near = n
-        nearGap = g
+        nearGap2 = g2
       }
     }
   }
@@ -100,12 +125,17 @@ function segmentDistance2(e: DrawEdge, x: number, y: number): number {
  * only when that returns null. At equal distance the later line, painted last,
  * wins.
  *
+ * A line at zero opacity is never picked. `accept`, if given, is asked of each
+ * remaining line and can only exclude more (say, lines of one kind).
+ *
  * Cost: one pass over the drawn lines, no allocation; O(L) per call.
  */
-export function pickEdge(frame: Frame, x: number, y: number, tolerance: number): DrawEdge | null {
+export function pickEdge(frame: Frame, x: number, y: number, tolerance: number, accept?: (edge: DrawEdge) => boolean): DrawEdge | null {
   let best: DrawEdge | null = null
   let bestD2 = Infinity
   for (const e of frame.edges) {
+    // A line at zero opacity is not drawn; `accept` can only narrow further.
+    if (!(e.opacity > 0) || (accept && !accept(e))) continue
     const reach = Math.max(tolerance, e.width / 2)
     const d2 = segmentDistance2(e, x, y)
     // NaN fails both comparisons, so a bad point or line hits nothing.

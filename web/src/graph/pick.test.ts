@@ -459,3 +459,45 @@ describe('Pick-Within-Reach: with a slop, a point that hits no word picks the ne
     }
   })
 })
+
+describe('Invisible-Is-Not-Picked: a word or line drawn at zero opacity is not there to click', () => {
+  it('a word at zero opacity is not picked from its circle or its label, and does not hide the word behind it', () => {
+    const ghost = word('ghost', { x: 200, y: 150, radius: 12, depth: 10, opacity: 0, labelBox: { x: 220, y: 140, w: 40, h: 20 } })
+    const behind = word('behind', { x: 205, y: 150, radius: 12, depth: 90 })
+    expect(pick(frameOf([behind, ghost]), 200, 150)?.id).toBe('behind')
+    expect(pick(frameOf([ghost]), 200, 150)).toBeNull()
+    expect(pick(frameOf([ghost]), 240, 150)).toBeNull()
+  })
+
+  it('a word at zero opacity is not reached by the slop either, and the next one is', () => {
+    const ghost = word('ghost', { x: 200, y: 150, radius: 10, depth: 10, opacity: 0 })
+    const faint = word('faint', { x: 240, y: 150, radius: 10, depth: 50, opacity: 0.02 })
+    expect(pick(frameOf([ghost]), 215, 150, 20)).toBeNull()
+    expect(pick(frameOf([faint, ghost]), 215, 150, 20)?.id).toBe('faint')
+  })
+
+  it('a barely visible word is still picked', () => {
+    expect(pick(frameOf([word('a', { opacity: 0.01 })]), 100, 100)?.id).toBe('a')
+  })
+
+  it('a line at zero opacity is not picked, and does not hide the one under it', () => {
+    const gone = line(100, 100, 300, 100, { opacity: 0 })
+    const shown = line(100, 103, 300, 103, { opacity: 0.2 })
+    expect(pickEdge(edgesFrame([shown, gone]), 200, 100, 8)).toBe(shown)
+    expect(pickEdge(edgesFrame([gone]), 200, 100, 8)).toBeNull()
+  })
+
+  it('a line is also kept to the accept predicate, which sees the line', () => {
+    const lit = line(100, 100, 300, 100, { lit: true })
+    const plain = line(100, 101, 300, 101)
+    const seen: DrawEdge[] = []
+    const got = pickEdge(edgesFrame([lit, plain]), 200, 101, 8, e => { seen.push(e); return !e.lit })
+    expect(got).toBe(plain)
+    expect(seen).toContain(lit)
+    expect(pickEdge(edgesFrame([lit]), 200, 100, 8, e => !e.lit)).toBeNull()
+  })
+
+  it('accept cannot bring back a line at zero opacity', () => {
+    expect(pickEdge(edgesFrame([line(100, 100, 300, 100, { opacity: 0 })]), 200, 100, 8, () => true)).toBeNull()
+  })
+})
