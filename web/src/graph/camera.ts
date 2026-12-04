@@ -56,19 +56,44 @@ export interface CameraOptions extends Partial<Pose> {
   reducedMotion?: boolean
 }
 
+export const DEFAULT_FOV = 50
+
+/** Just inside straight up and down, where yaw and pitch stop being independent. */
+export const MAX_PITCH = Math.PI / 2 - 0.01
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+const positive = (v: number | undefined, fallback: number) => (v !== undefined && v > 0 && Number.isFinite(v) ? v : fallback)
+
+/** A camera with the same guards `resize` applies: a bad near plane, field of view or size falls back to the default. */
 export function createCamera(options: CameraOptions = {}): Camera {
+  const fov = options.fov !== undefined && options.fov > 0 && options.fov < 180 ? options.fov : DEFAULT_FOV
   return {
     x: options.x ?? 0,
     y: options.y ?? 0,
     z: options.z ?? 150,
     yaw: options.yaw ?? 0,
-    pitch: options.pitch ?? 0,
-    fov: options.fov ?? 60,
-    near: options.near ?? 1,
-    width: options.width ?? 800,
-    height: options.height ?? 600,
+    pitch: clamp(options.pitch ?? 0, -MAX_PITCH, MAX_PITCH),
+    fov,
+    near: positive(options.near, 1),
+    width: positive(options.width, 800),
+    height: positive(options.height, 600),
     reducedMotion: options.reducedMotion ?? false,
     flight: null,
+  }
+}
+
+/** The camera's axes and focal length, worked out once per frame. */
+function viewOf(cam: Camera) {
+  const cy = Math.cos(cam.yaw)
+  const sy = Math.sin(cam.yaw)
+  const cp = Math.cos(cam.pitch)
+  const sp = Math.sin(cam.pitch)
+  return {
+    fx: cp * sy, fy: sp, fz: -cp * cy,
+    rx: cy, rz: sy,
+    ux: -sp * sy, uy: cp, uz: sp * cy,
+    focal: cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360),
   }
 }
 
@@ -79,14 +104,7 @@ export function createCamera(options: CameraOptions = {}): Camera {
  * the near plane (behind the viewer included).
  */
 export function projector(cam: Camera): (x: number, y: number, z: number, worldRadius: number, out: Projected) => boolean {
-  const cy = Math.cos(cam.yaw)
-  const sy = Math.sin(cam.yaw)
-  const cp = Math.cos(cam.pitch)
-  const sp = Math.sin(cam.pitch)
-  const fx = cp * sy, fy = sp, fz = -cp * cy
-  const rx = cy, rz = sy
-  const ux = -sp * sy, uy = cp, uz = sp * cy
-  const focal = cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360)
+  const { fx, fy, fz, rx, rz, ux, uy, uz, focal } = viewOf(cam)
   const { x: px, y: py, z: pz, near, width, height } = cam
   return (x, y, z, worldRadius, out) => {
     const dx = x - px, dy = y - py, dz = z - pz
@@ -101,16 +119,53 @@ export function projector(cam: Camera): (x: number, y: number, z: number, worldR
   }
 }
 
+/** A line's two ends in CSS pixels, already cut at the near plane. */
+export interface Segment {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+/**
+ * Like `projector`, for a line. An end behind the near plane is replaced by the
+ * point where the line crosses the plane, as a GPU clips it, so a line to a word
+ * the camera has flown past still reaches the edge of the view. Returns false,
+ * leaving `out` untouched, only when both ends are behind.
+ */
+export function segmentProjector(cam: Camera): (ax: number, ay: number, az: number, bx: number, by: number, bz: number, out: Segment) => boolean {
+  const { fx, fy, fz, rx, rz, ux, uy, uz, focal } = viewOf(cam)
+  const { x: px, y: py, z: pz, near, width, height } = cam
+  return (ax, ay, az, bx, by, bz, out) => {
+    let adx = ax - px, ady = ay - py, adz = az - pz
+    let bdx = bx - px, bdy = by - py, bdz = bz - pz
+    let da = adx * fx + ady * fy + adz * fz
+    let db = bdx * fx + bdy * fy + bdz * fz
+    if (!(da >= near) && !(db >= near)) return false
+    if (!(da >= near)) {
+      const t = (near - da) / (db - da)
+      adx += t * (bdx - adx); ady += t * (bdy - ady); adz += t * (bdz - adz)
+      da = near
+    } else if (!(db >= near)) {
+      const t = (near - db) / (da - db)
+      bdx += t * (adx - bdx); bdy += t * (ady - bdy); bdz += t * (adz - bdz)
+      db = near
+    }
+    const ka = focal / da
+    const kb = focal / db
+    out.x1 = width / 2 + (adx * rx + adz * rz) * ka
+    out.y1 = height / 2 - (adx * ux + ady * uy + adz * uz) * ka
+    out.x2 = width / 2 + (bdx * rx + bdz * rz) * kb
+    out.y2 = height / 2 - (bdx * ux + bdy * uy + bdz * uz) * kb
+    return true
+  }
+}
+
 /** One word's screen position, or null when it is behind the near plane. */
 export function project(cam: Camera, x: number, y: number, z: number, worldRadius: number): Projected | null {
   const out: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
   return projector(cam)(x, y, z, worldRadius, out) ? out : null
 }
-
-/** Just inside straight up and down, where yaw and pitch stop being independent. */
-export const MAX_PITCH = Math.PI / 2 - 0.01
-
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 /** Turn by the given angles. A turn by the player takes over from any guided move. */
 export function look(cam: Camera, dYaw: number, dPitch: number): Camera {
@@ -165,6 +220,8 @@ const smooth = (t: number) => t * t * (3 - 2 * t)
  * begun mid-flight does not jump.
  */
 export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number, distance = FLY_DISTANCE): Camera {
+  // No distance to keep: there is nowhere to fly to, only the word to face.
+  if (!(distance > 0)) return lookAt(cam, target)
   const dx = target.x - cam.x, dy = target.y - cam.y, dz = target.z - cam.z
   const length = Math.hypot(dx, dy, dz)
   // On top of the word there is no line to approach along: back off the way we face.
@@ -181,7 +238,12 @@ export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number
   return { ...cam, flight: { from, to, start: now, duration: durationMs } }
 }
 
-/** Advance a guided move to `now`. `moving` is false once there is nothing left to advance. */
+/**
+ * The camera as it is at `now`; keep the one returned, not the one passed in.
+ * `moving` is true until the flight's end time, including before its start
+ * (the camera then holds the start pose), and false once the camera has arrived
+ * or was never flying.
+ */
 export function step(cam: Camera, now: number): { camera: Camera; moving: boolean } {
   const fl = cam.flight
   if (!fl) return { camera: cam, moving: false }

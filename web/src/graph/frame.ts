@@ -11,24 +11,34 @@
 //   nodeThreeObject (DOM label)          -> DrawNode.label, .mark, .labelOpacity, .lit, .selected, .pending, .fading, .ghost
 //   linkColor (rgba string)              -> DrawEdge.colour (hex) and DrawEdge.opacity
 //   linkOpacity(0.6)                     -> folded into DrawEdge.opacity
-//   linkWidth                            -> DrawEdge.width (the accessor's number, CSS pixels)
-//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed
-//   linkDirectionalArrowLength           -> DrawEdge.arrow
+//   linkWidth                            -> DrawEdge.width (the accessor's number, now flat CSS pixels)
+//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed (per millisecond; the library's is per 60 Hz frame)
+//   linkDirectionalArrowLength           -> DrawEdge.arrow (likewise flat CSS pixels)
 //   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each)
 //   the flicker map behind linkColor     -> DrawEdge.flicker
 //   forestLit / emphasis()               -> DrawNode.lit, DrawEdge.lit and the dimming of both
 //
+// Link ends: a line is listed when both words pass the filters and at least one
+// end is in front of the near plane. It is cut there (DrawEdge.x1..y2), so a line
+// to a word the camera has flown past still reaches the edge of the view, as the
+// old WebGL renderer drew it. `a` or `b` is -1 for an end that is not a drawn word.
+//
+// Units: the old renderer's linkWidth and arrow length were world units, scaled
+// by perspective. DrawEdge.width and .arrow are flat CSS pixels with the same
+// numbers, unscaled; the canvas layer owns any perspective scaling.
+//
 // Cost per frame: one pass over the words (a projection each), a sort of the
 // drawn words by depth, then one pass over the links. That is O(N log N + L) time.
-// Allocation is one DrawNode per drawn word, one DrawEdge per drawn link, and
-// one Int32Array of the layout's size; nothing else. At about 1,000 words and
-// 1,500 links that is a few thousand small objects, which the engine reclaims
-// younger than a frame.
+// Allocation per frame: one DrawNode per drawn word, one DrawEdge per drawn link,
+// the array that holds and sorts the words, an Int32Array and a Uint8Array of the
+// layout's size, and a few small closures and scratch objects. Ghost levels and
+// flicker keys are remembered, not rebuilt. At about 1,000 words and 1,500 links
+// that is a few thousand small objects, which the engine reclaims young.
 
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
-import { projector, type Camera, type Projected } from './camera'
+import { projector, segmentProjector, type Camera, type Projected, type Segment } from './camera'
 import { resolveEndpoint } from './transform'
-import { ghostAlphas } from './ghost-fade'
+import { ghostAlphas as computeGhostAlphas } from './ghost-fade'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS } from './colours'
 
@@ -83,18 +93,27 @@ export interface LabelBox {
 }
 
 export interface DrawEdge {
-  /** Indexes into `Frame.nodes`. */
+  /** Indexes into `Frame.nodes`, or -1 when that end is not a drawn word (it is behind the near plane). At least one is 0 or more. */
   a: number
   b: number
+  /**
+   * The line's two ends in CSS pixels from the viewport's top left, already
+   * cut at the near plane. Draw from these, not from the nodes: an end behind
+   * the viewer has no node but the line still reaches the edge of the view.
+   */
+  x1: number
+  y1: number
+  x2: number
+  y2: number
   /** A hex colour; the transparency is in `opacity`. */
   colour: string
   opacity: number
-  /** CSS pixels. */
+  /** Flat CSS pixels, not scaled by perspective. */
   width: number
   /** The shared qualities written along a forest link, one row each. */
   label?: readonly string[]
   lit: boolean
-  /** Arrowhead length toward `b`, CSS pixels; 0 for none. */
+  /** Arrowhead length toward `b`, flat CSS pixels, not scaled by perspective; 0 for none. */
   arrow: number
   /** Sparks along the line from `a` to `b`; 0 for none. */
   particles: number
@@ -156,8 +175,17 @@ export interface FrameInput {
   reducedMotion?: boolean
 }
 
-/** Names a forest link in `FrameInput.flicker`. */
-export const flickerKey = (link: GraphLink): string => JSON.stringify([link.metaphor!.forestSource, link.metaphor!.forestTarget])
+const flickerKeys = new WeakMap<GraphLink, string>()
+
+/** Names a forest link in `FrameInput.flicker`. Worked out once per link, then remembered. */
+export function flickerKey(link: GraphLink): string {
+  let key = flickerKeys.get(link)
+  if (key === undefined) {
+    key = JSON.stringify([link.metaphor!.forestSource, link.metaphor!.forestTarget])
+    flickerKeys.set(link, key)
+  }
+  return key
+}
 
 // The old renderer's constants, so the picture does not change in the switch.
 const NODE_REL_SIZE = 0.5
@@ -165,8 +193,10 @@ const NODE_OPACITY = 0.9
 const LINK_OPACITY = 0.6
 const FOREST_NODE_VAL = { endpoint: 18, hop: 1.5 } as const
 const LABEL_RECEDE = { recede: 0.45, dim: 0.18 } as const
+const LABEL_PENDING = 0.75
 const LIVE_MARK = '✦'
-const PARTICLE_SPEED = 0.0045
+// The library adds 0.0045 of the line per render frame (three-forcegraph updatePhotons), taken at 60 frames a second.
+const PARTICLE_SPEED = 0.0045 * 60 / 1000
 const STILL_DOTS = 6
 const ARROW_LENGTH = 3.5
 
@@ -177,6 +207,19 @@ function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, forestOn: 
   if (node.relationType === 'central' || info) return true
   if (filters.reach && !filters.reach.has(node.id)) return false
   return !filters.hiddenRarities.has(node.rarity ?? 'unusual')
+}
+
+// Fades move in steps of 0.05 (ghost-fade.ts), so only about 21 levels ever occur.
+// Remembering them keeps a ghost from costing an object per frame. The cap is for
+// unstepped input.
+const ghostLevels = new Map<number, ReturnType<typeof computeGhostAlphas>>()
+function ghostAlphas(fade: number): ReturnType<typeof computeGhostAlphas> {
+  let levels = ghostLevels.get(fade)
+  if (levels === undefined) {
+    levels = computeGhostAlphas(fade)
+    if (ghostLevels.size < 64) ghostLevels.set(fade, levels)
+  }
+  return levels
 }
 
 const round2 = (v: number) => Math.round(v * 100) / 100
@@ -193,11 +236,14 @@ export function buildFrame(input: FrameInput): Frame {
   const pos = layout.positions()
   const scratch: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
   const drawn: DrawNode[] = []
+  // Words the filters allow, by layout index, drawn or not: a line to a word behind the viewer still counts.
+  const allowed = new Uint8Array(layout.size)
   for (const node of nodes) {
     const info = forest?.get(node.id)
     if (!isVisible(node, info, forest !== null, filters)) continue
     const i = layout.indexOf(node.id)
     if (i < 0) continue
+    allowed[i] = 1
     const role = info?.role
     const val = role === 'endpoint' || role === 'hop' ? FOREST_NODE_VAL[role] : node.val
     if (!project(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], NODE_REL_SIZE * Math.cbrt(val), scratch)) continue
@@ -226,7 +272,10 @@ export function buildFrame(input: FrameInput): Frame {
         fade = e === 'normal' ? null : e
       }
     }
-    const labelOpacity = Math.round((ghostAlpha?.label ?? 1) * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1) * 1000) / 1000
+    // The stylesheet's order: an unjudged label sits at 0.75 over any dimming, and a dropped one runs its fade.
+    const labelOpacity = info?.stream === 'fading' ? Math.round(fadeLeft(info.fadeUntil) * 1000) / 1000
+      : info?.stream === 'pending' ? LABEL_PENDING
+        : Math.round((ghostAlpha?.label ?? 1) * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1) * 1000) / 1000
     drawn.push({
       id: node.id,
       index: i,
@@ -254,6 +303,8 @@ export function buildFrame(input: FrameInput): Frame {
   const slot = new Int32Array(layout.size).fill(-1)
   for (let k = 0; k < drawn.length; k++) slot[drawn[k].index] = k
   const edges: DrawEdge[] = []
+  const cut = segmentProjector(camera)
+  const seg: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
   for (const link of links) {
     const m = link.metaphor
     if (m ? forest === null : filters.hiddenRelations.has(link.relationType)) continue
@@ -261,7 +312,8 @@ export function buildFrame(input: FrameInput): Frame {
     const targetId = resolveEndpoint(link.target)
     const a = layout.indexOf(sourceId)
     const b = layout.indexOf(targetId)
-    if (a < 0 || b < 0 || slot[a] < 0 || slot[b] < 0) continue
+    if (a < 0 || b < 0 || !allowed[a] || !allowed[b]) continue
+    if (!cut(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2], pos[3 * b], pos[3 * b + 1], pos[3 * b + 2], seg)) continue
 
     let colour = DEFAULT_NODE_COLOUR
     let alpha = 0.15
@@ -298,6 +350,10 @@ export function buildFrame(input: FrameInput): Frame {
     edges.push({
       a: slot[a],
       b: slot[b],
+      x1: seg.x1,
+      y1: seg.y1,
+      x2: seg.x2,
+      y2: seg.y2,
       colour,
       opacity: alpha * LINK_OPACITY,
       width,

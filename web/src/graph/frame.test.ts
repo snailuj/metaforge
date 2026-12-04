@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
@@ -45,12 +45,14 @@ const noFilters: FrameFilters = { hiddenRarities: new Set(), hiddenRelations: ne
 // Everything in the test cloud lies in front of this camera.
 const facingAll = () => createCamera({ x: 0, y: 0, z: 2000, width: 1000, height: 800 })
 
+// The oracle restates the browse rules plainly (no forest), without the code's helpers.
+const allowedByFilters = (n: GraphNode, f: FrameFilters) =>
+  n.relationType === 'metaphor' ? false
+    : n.relationType === 'central' ? true
+      : !(f.reach && !f.reach.has(n.id)) && !f.hiddenRarities.has(n.rarity ?? 'unusual')
+
 describe('Frame-Holds-What-Is-Drawn: the frame lists every word the filters allow and no other, each with a screen position', () => {
-  // The oracle restates the browse rules plainly, without the code's helpers.
-  const allowed = (n: GraphNode, f: FrameFilters) =>
-    n.relationType === 'metaphor' ? false
-      : n.relationType === 'central' ? true
-        : !(f.reach && !f.reach.has(n.id)) && !f.hiddenRarities.has(n.rarity ?? 'unusual')
+  const allowed = allowedByFilters
 
   it('holds exactly the allowed words under many random filters', () => {
     let kept = 0
@@ -70,6 +72,31 @@ describe('Frame-Holds-What-Is-Drawn: the frame lists every word the filters allo
     }
     expect(kept).toBeGreaterThan(1000)
     expect(filteredOut).toBeGreaterThan(1000)
+  })
+
+  it('holds a forest word whatever the rarity and reach filters say, and a forest-only word only while the forest is on', () => {
+    let bypassed = 0 // forest words the filters alone would have hidden
+    let forestOnly = 0
+    for (let trial = 0; trial < 100; trial++) {
+      const { nodes, links } = randomGraph(60)
+      const filters: FrameFilters = {
+        hiddenRarities: new Set(RARITIES.filter(() => rand() < 0.5)),
+        hiddenRelations: new Set(),
+        reach: rand() < 0.5 ? new Set(nodes.filter(() => rand() < 0.5).map(n => n.id)) : null,
+      }
+      // The forest covers a random third of the words, thesaurus words among them.
+      const forest = new Map<string, ForestNodeInfo>(nodes.filter(() => rand() < 0.33)
+        .map(n => [n.id, { role: 'hop', forestId: `f-${n.id}`, depth: 1, pathKeys: [], live: false }]))
+      const frame = buildFrame({ nodes, links, layout: fakeLayout(nodes), filters, camera: facingAll(), time: 0, forest })
+      // The rule restated: forest-only words show with the forest; central and forest words skip the filters.
+      const want = nodes.filter(n => n.relationType === 'metaphor' || n.relationType === 'central' || forest.has(n.id) || allowed(n, filters))
+        .map(n => n.id).sort()
+      expect(frame.nodes.map(n => n.id).sort()).toEqual(want)
+      bypassed += nodes.filter(n => forest.has(n.id) && n.relationType !== 'metaphor' && n.relationType !== 'central' && !allowed(n, filters)).length
+      forestOnly += nodes.filter(n => n.relationType === 'metaphor').length
+    }
+    expect(bypassed).toBeGreaterThan(100)
+    expect(forestOnly).toBeGreaterThan(100)
   })
 
   it('gives each word the screen position the camera gives it', () => {
@@ -124,11 +151,13 @@ describe('Frame-Holds-What-Is-Drawn: a word behind the viewer or without a posit
   })
 })
 
-describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is shown and both of its words are in the frame', () => {
+describe('Frame-Holds-What-Is-Drawn: a line is listed when its relation is shown, both of its words are allowed and at least one end is in front of the viewer', () => {
   const metaphorInfo = { grounds: ['g'], pathKeys: [], forestSource: 'a', forestTarget: 'b' }
+  const end = (e: unknown) => (typeof e === 'string' ? e : (e as GraphNode).id)
 
-  it('lists each such line once, indexed to its two words', () => {
-    let listed = 0
+  it('lists each such line once, indexed to its drawn words, with -1 for an end that is not drawn', () => {
+    let both = 0
+    let oneEnd = 0
     let dropped = 0
     for (let trial = 0; trial < 60; trial++) {
       const { nodes, links } = randomGraph(50)
@@ -145,18 +174,27 @@ describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is 
       const camera = createCamera({ x: between(-50, 50), z: between(-50, 50), yaw: between(-6, 6), width: 800, height: 600 })
       const layout = fakeLayout(nodes)
       const frame = buildFrame({ nodes, links, layout, filters, camera, time: 0 })
-      const inFrame = new Set(frame.nodes.map(n => n.id))
-      const end = (e: unknown) => (typeof e === 'string' ? e : (e as GraphNode).id)
+      const drawn = new Set(frame.nodes.map(n => n.id))
+      const allowedIds = new Set(nodes.filter(n => allowedByFilters(n, filters)).map(n => n.id))
+      const front = (id: string) => drawn.has(id)
+      const name = (id: string) => (front(id) ? id : '-')
       const want = links
-        .filter(l => !l.metaphor && !filters.hiddenRelations.has(l.relationType) && inFrame.has(end(l.source)) && inFrame.has(end(l.target)))
-        .map(l => `${end(l.source)}>${end(l.target)}`)
+        .filter(l => !l.metaphor && !filters.hiddenRelations.has(l.relationType)
+          && allowedIds.has(end(l.source)) && allowedIds.has(end(l.target))
+          && (front(end(l.source)) || front(end(l.target))))
+        .map(l => `${name(end(l.source))}>${name(end(l.target))}`)
         .sort()
-      const got = frame.edges.map(e => `${frame.nodes[e.a].id}>${frame.nodes[e.b].id}`).sort()
+      const got = frame.edges.map(e => `${e.a < 0 ? '-' : frame.nodes[e.a].id}>${e.b < 0 ? '-' : frame.nodes[e.b].id}`).sort()
       expect(got).toEqual(want)
-      listed += want.length
+      for (const e of frame.edges) {
+        expect(e.a >= 0 || e.b >= 0).toBe(true)
+        if (e.a >= 0 && e.b >= 0) both++
+        else oneEnd++
+      }
       dropped += links.length - want.length
     }
-    expect(listed).toBeGreaterThan(300)
+    expect(both).toBeGreaterThan(200)
+    expect(oneEnd).toBeGreaterThan(100)
     expect(dropped).toBeGreaterThan(300)
   })
 })
@@ -315,6 +353,10 @@ describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and 
     expect(edgeTo(build({}), 'a').flicker).toBe(1) // no brightness yet: full
   })
 
+  it('measures a spark\'s speed per millisecond: the library moves it once per 60 Hz render frame', () => {
+    expect(edgeTo(build({}), 'b').particleSpeed).toBeCloseTo(0.0045 * 60 / 1000, 9)
+  })
+
   it('holds an unjudged link still and dotted when motion is reduced', () => {
     const f = build({ reducedMotion: true })
     const e = edgeTo(f, 'a')
@@ -339,6 +381,16 @@ describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and 
     }
     expect([lastNode, lastEdge]).toEqual([0, 0])
     expect(build({ time: 400 - FOREST_FADE_MS }).nodes.find(x => x.id === 'c')!.opacity).toBeCloseTo(0.9, 6)
+  })
+
+  it('sits an unjudged label at 0.75 and fades a dropped one with its mark, over any dimming', () => {
+    const lit = new Set(['x']) // none of the three is on a lit path, so each would otherwise dim to 0.18
+    const label = (time: number, id: string) => build({ lit, time }).nodes.find(n => n.id === id)!.labelOpacity
+    expect(label(0, 'b')).toBe(0.18) // kept: dims
+    expect(label(0, 'a')).toBe(0.75) // unjudged: overrides dim, as the stylesheet does
+    expect(build({}).nodes.find(n => n.id === 'a')!.labelOpacity).toBe(0.75)
+    const seen = [400 - FOREST_FADE_MS, 400 - FOREST_FADE_MS / 2, 400 - FOREST_FADE_MS / 4, 400].map(t => label(t, 'c'))
+    expect(seen).toEqual([1, 0.5, 0.25, 0])
   })
 
   it('carries the live star, the selection and the grounds written along a line', () => {
@@ -374,5 +426,153 @@ describe('Frame-Holds-What-Is-Drawn: building a frame changes nothing it was giv
     expect(one.edges.length).toBeGreaterThan(30)
     expect(two).toEqual(one)
     expect(JSON.stringify([nodes, links, Array.from(layout.positions())])).toBe(before)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: flying past a word keeps its lines, cut at the near plane', () => {
+  it('keeps every spoke of a word behind the camera, with its behind end on the near plane', () => {
+    const centre: GraphNode = { id: 'c', word: 'c', relationType: 'central', val: 4, order: 0 }
+    const rim: GraphNode[] = Array.from({ length: 40 }, (_, i) => ({ id: `r${i}`, word: `r${i}`, relationType: 'synonym', val: 1, order: 1, rarity: 'common' }))
+    const nodes = [centre, ...rim]
+    const links: GraphLink[] = rim.map(r => ({ source: 'c', target: r.id, relationType: 'synonym', order: 1 }))
+    // The centre sits at the origin; the rim lies ahead of a camera that has flown past it.
+    const positions = new Float32Array(3 * nodes.length)
+    rim.forEach((_, i) => positions.set([between(-150, 150), between(-100, 100), between(-300, -100)], 3 * (i + 1)))
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: nodes.length }
+    const camera = createCamera({ x: 0, y: 0, z: -60, near: 2, width: 800, height: 600 })
+
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0 })
+    expect(frame.nodes.some(n => n.id === 'c')).toBe(false) // the word itself is behind, so not drawn
+    expect(frame.nodes.length).toBe(40)
+    expect(frame.edges.length).toBe(40) // but all its spokes stay
+    const loose = { ...camera, near: camera.near - 1e-6 }
+    for (const e of frame.edges) {
+      expect(e.a).toBe(-1)
+      const b = frame.nodes[e.b]
+      const i = layout.indexOf(b.id)
+      // The centre is 60 behind the camera's plane, the rim word is d ahead; the near plane is 2 ahead.
+      const d = -positions[3 * i + 2] - 60 // rim depth below the camera
+      const t = (60 + camera.near) / (60 + d)
+      const cut = { x: t * positions[3 * i], y: t * positions[3 * i + 1], z: t * positions[3 * i + 2] }
+      const p = project(loose, cut.x, cut.y, cut.z, 1)!
+      expect(p.depth).toBeCloseTo(camera.near, 4)
+      expect(e.x1).toBeCloseTo(p.x, 3)
+      expect(e.y1).toBeCloseTo(p.y, 3)
+      expect(e.x2).toBe(b.x)
+      expect(e.y2).toBe(b.y)
+    }
+  })
+
+  it('draws a line between two drawn words from one word to the other, and none with both ends behind', () => {
+    const nodes: GraphNode[] = ['p', 'q', 'r', 's'].map(id => ({ id, word: id, relationType: 'synonym', val: 1, order: 1, rarity: 'common' }))
+    const links: GraphLink[] = [
+      { source: 'p', target: 'q', relationType: 'synonym', order: 1 },
+      { source: 'r', target: 's', relationType: 'synonym', order: 1 },
+    ]
+    const positions = Float32Array.from([10, 0, -100, -10, 5, -150, 0, 0, 100, 5, 5, 120])
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: 4 }
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0 }), time: 0 })
+    expect(frame.edges.length).toBe(1) // r to s is wholly behind
+    const e = frame.edges[0]
+    const [a, b] = [frame.nodes[e.a], frame.nodes[e.b]]
+    expect([a.id, b.id]).toEqual(['p', 'q'])
+    expect([e.x1, e.y1, e.x2, e.y2]).toEqual([a.x, a.y, b.x, b.y])
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors keeps its value (mf-force-graph.ts nodeColorFn 390-405, linkColorFn 407-433, nodeVal 1014-1017)', () => {
+  const word = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({ id, word: id, relationType: 'metaphor', val: 3, order: 1, ...extra })
+  const nodes: GraphNode[] = [
+    word('src', { relationType: 'central', val: 8 }),
+    word('ep'), word('epCold'), word('hop'), word('hopLive'), word('pend'),
+    word('thes', { relationType: 'synonym', rarity: 'common', val: 27 }),
+    word('gA', { relationType: 'synonym', rarity: 'rare', ghost: true }),
+    word('gB', { relationType: 'synonym', rarity: 'rare', ghost: true }),
+  ]
+  const info = (role: 'source' | 'endpoint' | 'hop', forestId: string, extra: Partial<ForestNodeInfo> = {}): ForestNodeInfo =>
+    ({ role, forestId, depth: 1, pathKeys: [], live: false, ...extra })
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', info('source', 'f-src')],
+    ['ep', info('endpoint', 'f-ep', { live: true })],
+    ['epCold', info('endpoint', 'f-cold', { live: false })],
+    ['hop', info('hop', 'f-hop')],
+    ['hopLive', info('hop', 'f-hopLive', { live: true })],
+    ['pend', info('endpoint', 'f-pend', { stream: 'pending' })],
+  ])
+  const links: GraphLink[] = [
+    { source: 'src', target: 'thes', relationType: 'synonym', order: 1 },
+    { source: 'src', target: 'gA', relationType: 'synonym', order: 1, ghost: true },
+    { source: 'gB', target: 'thes', relationType: 'synonym', order: 1, ghost: true },
+  ]
+  // Every word straight ahead at the same depth, so size differences are the size rule alone.
+  const DEPTH = 100
+  const camera = createCamera({ x: 0, y: 0, z: 0, width: 800, height: 600 })
+  const positions = Float32Array.from(nodes.flatMap((_, i) => [i * 4 - 16, 0, -DEPTH]))
+  const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: nodes.length }
+  const focal = 600 / 2 / Math.tan((camera.fov * Math.PI) / 360)
+  const build = (extra: Partial<Parameters<typeof buildFrame>[0]> = {}) =>
+    buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0, ...extra })
+  const node = (f: ReturnType<typeof build>, id: string) => f.nodes.find(n => n.id === id)!
+  const edge = (f: ReturnType<typeof build>, from: string, to: string) =>
+    f.edges.find(e => [e.a, e.b].map(k => f.nodes[k].id).join('>') === `${from}>${to}`)!
+  const radiusFor = (val: number) => 0.5 * Math.cbrt(val) * focal / DEPTH
+
+  // The literals below are read off the component, not off frame.ts.
+  const cases: Array<[string, () => unknown, unknown]> = [
+    ['thesaurus line under a forest: 0.05 of 0.6', () => edge(build({ forest }), 'src', 'thes').opacity, 0.05 * 0.6],
+    ['thesaurus ghost line under a forest: 0.03 of 0.6', () => edge(build({ forest }), 'src', 'gA').opacity, 0.03 * 0.6],
+    ['thesaurus line while a path is lit: 0.03 of 0.6', () => edge(build({ forest, lit: new Set(['x']) }), 'src', 'thes').opacity, 0.03 * 0.6],
+    ['thesaurus line colour under a forest is the pale edge colour', () => edge(build({ forest }), 'src', 'thes').colour, '#e8e0d4'],
+    ['endpoint size: value 18', () => node(build({ forest }), 'ep').radius, radiusFor(18)],
+    ['hop size: value 1.5', () => node(build({ forest }), 'hop').radius, radiusFor(1.5)],
+    ['source keeps its own value', () => node(build({ forest }), 'src').radius, radiusFor(8)],
+    ['a thesaurus word keeps its own value under a forest', () => node(build({ forest }), 'thes').radius, radiusFor(27)],
+    ['an unjudged mark draws at 0.7 of 0.9', () => node(build({ forest }), 'pend').opacity, 0.7 * 0.9],
+    ['a hop is teal', () => node(build({ forest }), 'hop').colour, '#3e9db3'],
+    ['an endpoint is white-hot', () => node(build({ forest }), 'ep').colour, '#dff9ff'],
+    ['the source stays gold', () => node(build({ forest }), 'src').colour, '#d4af37'],
+    ['a live endpoint carries the star', () => node(build({ forest }), 'ep').mark, '✦'],
+    ['a cold endpoint carries none', () => node(build({ forest }), 'epCold').mark, undefined],
+    ['a live hop carries none', () => node(build({ forest }), 'hopLive').mark, undefined],
+    ['the source carries none', () => node(build({ forest }), 'src').mark, undefined],
+    ['a ghost line fades from its source end (0.8 -> 0.04 + 0.11 * 0.8)', () => edge(build({ ghostFades: new Map([['gB', 0.8]]) }), 'gB', 'thes').opacity, (0.04 + 0.11 * 0.8) * 0.6],
+    ['a ghost line fades from its target end (0.5 -> 0.04 + 0.11 * 0.5)', () => edge(build({ ghostFades: new Map([['gA', 0.5]]) }), 'src', 'gA').opacity, (0.04 + 0.11 * 0.5) * 0.6],
+    ['a ghost line with no fade yet is at its faintest', () => edge(build(), 'gB', 'thes').opacity, 0.04 * 0.6],
+    ['the selected forest id lights only its own word', () => build({ forest, selectedForestId: 'f-hop' }).nodes.filter(n => n.selected).map(n => n.id), ['hop']],
+    ['a second forest id selects the other word', () => build({ forest, selectedForestId: 'f-cold' }).nodes.filter(n => n.selected).map(n => n.id), ['epCold']],
+    ['no selected id selects nothing', () => build({ forest, selectedForestId: null }).nodes.filter(n => n.selected).map(n => n.id), []],
+    ['an id that is a graph id but not a forest id selects nothing', () => build({ forest, selectedForestId: 'hop' }).nodes.filter(n => n.selected).map(n => n.id), []],
+  ]
+
+  it.each(cases)('%s', (_name, actual, want) => {
+    if (typeof want === 'number') expect(actual() as number).toBeCloseTo(want, 6)
+    else expect(actual()).toEqual(want)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: a frame does its naming work once, not on every build', () => {
+  it('names an unjudged link once however many frames are built', () => {
+    const nodes: GraphNode[] = [
+      { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+      ...['a', 'b', 'c'].map((id): GraphNode => ({ id, word: id, relationType: 'metaphor', val: 1, order: 1 })),
+    ]
+    const links: GraphLink[] = ['a', 'b', 'c'].map(t => ({
+      source: 'src', target: t, relationType: 'metaphor', order: 1,
+      metaphor: { grounds: [], pathKeys: [], forestSource: 'src', forestTarget: t, stream: 'pending' },
+    }))
+    const forest = new Map<string, ForestNodeInfo>([
+      ['src', { role: 'source', forestId: 's', depth: 0, pathKeys: [], live: false }],
+      ...['a', 'b', 'c'].map((id): [string, ForestNodeInfo] => [id, { role: 'hop', forestId: id, depth: 1, pathKeys: [], live: false, stream: 'pending' }]),
+    ])
+    const input = { nodes, links, layout: fakeLayout(nodes), filters: noFilters, camera: facingAll(), time: 0, forest, flicker: new Map<string, number>() }
+    const first = buildFrame(input)
+    expect(first.edges.filter(e => e.flicker !== undefined).length).toBe(3) // premise: three unjudged lines
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      for (let i = 0; i < 5; i++) buildFrame(input)
+      expect(stringify).not.toHaveBeenCalled()
+    } finally {
+      stringify.mockRestore()
+    }
   })
 })

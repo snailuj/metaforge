@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
+import { createCamera, segmentProjector, type Segment, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -120,7 +120,7 @@ describe('Camera-Projects-Once: a move is in the camera\'s own frame', () => {
       // And the picture agrees: from where the camera was, the spot it moved to
       // sits f ahead, offset right and up by the same ratios.
       const p = project(cam, to.x, to.y, to.z, 1)!
-      const k = 600 / 2 / Math.tan(Math.PI / 6) / f
+      const k = 600 / 2 / Math.tan((cam.fov * Math.PI) / 360) / f
       expect(p.depth).toBeCloseTo(f, 6)
       expect(p.x).toBeCloseTo(400 + r * k, 4)
       expect(p.y).toBeCloseTo(300 - u * k, 4)
@@ -264,5 +264,129 @@ describe('Camera-Projects-Once: a guided move ends facing the word from a fixed 
     const first = step(flyTo(start, { x: 0, y: 0, z: 0 }, 0, 1000), 500).camera
     const second = flyTo(first, { x: 100, y: 0, z: 0 }, 500, 1000)
     expect(step(second, 500).camera).toMatchObject({ x: first.x, y: first.y, z: first.z })
+  })
+})
+
+describe('Camera-Projects-Once: a guided move to a word at no distance turns on the spot', () => {
+  it('faces the word without moving, for a zero, negative or missing distance', () => {
+    for (const distance of [0, -5, NaN]) {
+      const start = createCamera({ x: 3, y: 4, z: 100, yaw: 1, pitch: 0.3 })
+      const target = { x: -20, y: 10, z: -50 }
+      const turned = flyTo(start, target, 0, 800, distance)
+      expect([turned.x, turned.y, turned.z]).toEqual([3, 4, 100])
+      expect(turned.flight).toBeNull()
+      const p = project(turned, target.x, target.y, target.z, 1)!
+      expect(p.x).toBeCloseTo(turned.width / 2, 4)
+      expect(p.y).toBeCloseTo(turned.height / 2, 4)
+    }
+  })
+})
+
+describe('Camera-Projects-Once: a camera is never built that cannot project', () => {
+  it('uses a field of view of 50 degrees unless told otherwise', () => {
+    expect(createCamera().fov).toBe(50)
+    expect(DEFAULT_FOV).toBe(50)
+    expect(createCamera({ fov: 70 }).fov).toBe(70)
+  })
+
+  it('replaces a near plane, field of view, size or pitch that would break projection', () => {
+    const bad = (o: object) => createCamera(o as never)
+    for (const near of [0, -1, NaN, Infinity]) expect(bad({ near }).near).toBe(1)
+    for (const fov of [0, -10, 180, 200, NaN]) expect(bad({ fov }).fov).toBe(DEFAULT_FOV)
+    for (const width of [0, -3, NaN]) expect(bad({ width }).width).toBe(800)
+    for (const height of [0, -3, Infinity]) expect(bad({ height }).height).toBe(600)
+    expect(bad({ pitch: 5 }).pitch).toBe(MAX_PITCH)
+    expect(bad({ pitch: -5 }).pitch).toBe(-MAX_PITCH)
+    // and every such camera still projects a word straight ahead to its centre
+    const p = project(bad({ near: 0, fov: 0, width: 0, height: NaN, z: 10 }), 0, 0, 0, 1)!
+    expect(p.x).toBeCloseTo(400, 6)
+    expect(Number.isFinite(p.radius)).toBe(true)
+  })
+
+  it('keeps good values as given', () => {
+    const c = createCamera({ near: 0.5, fov: 90, width: 100, height: 50, pitch: 0.4 })
+    expect([c.near, c.fov, c.width, c.height, c.pitch]).toEqual([0.5, 90, 100, 50, 0.4])
+  })
+})
+
+describe('Camera-Projects-Once: a guided move holds its start pose before it begins and eases in and out', () => {
+  const dist3 = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+
+  it('shows the start pose, still moving, when asked before the flight starts', () => {
+    const start = createCamera({ x: 5, y: 6, z: 300, yaw: 0.4, pitch: -0.2 })
+    const flying = flyTo(start, { x: 90, y: 0, z: -40 }, 1000, 800)
+    const early = step(flying, 400)
+    expect(early.moving).toBe(true)
+    expect(early.camera).toMatchObject({ x: 5, y: 6, z: 300, yaw: 0.4, pitch: -0.2 })
+    expect(early.camera.flight).not.toBeNull()
+  })
+
+  it('covers the smoothstep share of the way at a quarter, half and three quarters of the time', () => {
+    const start = createCamera({ x: 0, y: 0, z: 300 })
+    const flying = flyTo(start, { x: 120, y: 60, z: -40 }, 0, 1000)
+    const end = step(flying, 1000).camera
+    const total = dist3(start, end)
+    expect(total).toBeGreaterThan(100)
+    const share = (t: number) => dist3(start, step(flying, t).camera) / total
+    expect(share(250)).toBeCloseTo(0.15625, 6)
+    expect(share(500)).toBeCloseTo(0.5, 6)
+    expect(share(750)).toBeCloseTo(0.84375, 6)
+  })
+})
+
+describe('Camera-Projects-Once: looking at a word straight above or below stops at the pitch limit', () => {
+  it('keeps the yaw and clamps the pitch', () => {
+    const cam = createCamera({ x: 1, y: 2, z: 3, yaw: 0.7, pitch: 0.1 })
+    const up = lookAt(cam, { x: 1, y: 50, z: 3 })
+    const down = lookAt(cam, { x: 1, y: -50, z: 3 })
+    expect([up.pitch, up.yaw]).toEqual([MAX_PITCH, 0.7])
+    expect([down.pitch, down.yaw]).toEqual([-MAX_PITCH, 0.7])
+  })
+})
+
+describe('Camera-Projects-Once: a line with one end behind the viewer is cut at the near plane, and one with both ends behind is not drawn', () => {
+  const forwardOf = (c: { yaw: number; pitch: number }) => [Math.cos(c.pitch) * Math.sin(c.yaw), Math.sin(c.pitch), -Math.cos(c.pitch) * Math.cos(c.yaw)]
+  const depthOf = (c: ReturnType<typeof createCamera>, p: { x: number; y: number; z: number }) => {
+    const f = forwardOf(c)
+    return (p.x - c.x) * f[0] + (p.y - c.y) * f[1] + (p.z - c.z) * f[2]
+  }
+
+  it('keeps the front end, moves the back end to the near plane, and drops a line wholly behind', () => {
+    let cut = 0
+    let whole = 0
+    let gone = 0
+    for (let i = 0; i < 3000; i++) {
+      const cam = createCamera({ ...randomPoint(100), yaw: between(-6, 6), pitch: between(-1.2, 1.2), near: between(0.5, 5), width: 700, height: 500 })
+      const a = randomPoint(300)
+      const b = randomPoint(300)
+      const [da, db] = [depthOf(cam, a), depthOf(cam, b)]
+      const out: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
+      const drawn = segmentProjector(cam)(a.x, a.y, a.z, b.x, b.y, b.z, out)
+      if (da < cam.near && db < cam.near) {
+        expect(drawn).toBe(false)
+        gone++
+        continue
+      }
+      expect(drawn).toBe(true)
+      // The oracle cuts the line where its depth equals the near plane, then projects that point.
+      const loose = { ...cam, near: cam.near - 1e-6 }
+      const at = (from: typeof a, to: typeof b, df: number, dt: number) => {
+        const t = (cam.near - df) / (dt - df)
+        return { x: from.x + t * (to.x - from.x), y: from.y + t * (to.y - from.y), z: from.z + t * (to.z - from.z) }
+      }
+      const startPt = da >= cam.near ? a : at(a, b, da, db)
+      const endPt = db >= cam.near ? b : at(b, a, db, da)
+      const p1 = project(loose, startPt.x, startPt.y, startPt.z, 1)!
+      const p2 = project(loose, endPt.x, endPt.y, endPt.z, 1)!
+      expect(out.x1).toBeCloseTo(p1.x, 3)
+      expect(out.y1).toBeCloseTo(p1.y, 3)
+      expect(out.x2).toBeCloseTo(p2.x, 3)
+      expect(out.y2).toBeCloseTo(p2.y, 3)
+      if (da >= cam.near && db >= cam.near) whole++
+      else cut++
+    }
+    expect(cut).toBeGreaterThan(300)
+    expect(whole).toBeGreaterThan(300)
+    expect(gone).toBeGreaterThan(300)
   })
 })
