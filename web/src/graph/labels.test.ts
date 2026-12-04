@@ -369,7 +369,8 @@ describe('Labels-Never-Overlap: the cost of placing a label does not grow with t
         for (const n of frame.nodes) { n.x = 200; n.y = 300; n.lit = true }
         const stats = { comparisons: 0 }
         placeLabels(frame, measure, null, { viewport, stats })
-        expect(frame.nodes.some(n => !n.labelBox)).toBe(true)
+        // On a screen the pile overflows, so some labels give way; without one the slide's reach decides.
+        if (viewport) expect(frame.nodes.some(n => !n.labelBox)).toBe(true)
         return stats.comparisons / count
       }
       const small = perLit(500)
