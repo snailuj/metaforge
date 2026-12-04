@@ -367,6 +367,15 @@ describe('Right-Click-Copies: a right click asks the component, and the browser 
     expect(context).toHaveBeenCalledTimes(1)
   })
 
+  it('swallows the menu that follows a pointercancel, which Android sends when a long press raises it', () => {
+    const context = vi.fn(() => true)
+    attach({ longPressMs: 500 }, { context })
+    down({ type: 'touch', x: 100, y: 100 })
+    cancel({ type: 'touch', x: 100, y: 100 })
+    expect(contextmenu(100, 100).defaultPrevented).toBe(true)
+    expect(context).not.toHaveBeenCalled()
+  })
+
   it('does not start a gesture from the right button, so no select follows', () => {
     attach({}, { context: () => true })
     down({ x: 100, y: 100, button: 2, buttons: 2 })

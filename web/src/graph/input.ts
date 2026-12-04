@@ -426,6 +426,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (!p) return
     stopLongPress()
     finish(p)
+    if (p.type !== 'mouse') lastTouchAt = Date.now()
   }
 
   const onLeave = (e: PointerEvent) => {
