@@ -121,6 +121,9 @@
 //   states
 //     TAP_IDLE  no tap waiting.
 //     TAP_WAIT  one tap released, `doubleTapMs` timer running, its point kept.
+//               Presentation: tapWait(point) on entry and tapWait(null) on leaving,
+//               before the select or activate, so the component draws the pressed
+//               ring on the word at that point for the length of the wait.
 //   events and transitions, on each tap from machine 1
 //     TAP_IDLE, isTarget(x, y) is false
 //                  -> TAP_IDLE, select(x, y) now. Empty space has nothing to
@@ -229,6 +232,8 @@ export interface InputHandlers {
   isTarget?(x: number, y: number): boolean
   /** A direction key went down (true), or none is held and no tap is waiting for a tick (false): keep calling `tick` while true. */
   keysHeld?(held: boolean): void
+  /** A tap began waiting out the double-click window at this point (draw the pressed ring there), or the wait ended (null), just before its select or activate. */
+  tapWait?(at: { x: number; y: number } | null): void
 }
 
 export interface InputOptions {
@@ -409,6 +414,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       const first = waiting
       clearTimeout(first.timer)
       waiting = null
+      handlers.tapWait?.(null)
       // A second tap on empty space is no double: it flushes the first select and selects the background.
       if (Math.hypot(x - first.x, y - first.y) <= (type === 'touch' ? o.doubleTapSlop : o.doubleClickSlop) && (!handlers.isTarget || handlers.isTarget(x, y))) {
         handlers.activate(x, y)
@@ -422,9 +428,11 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     }
     const timer = setTimeout(() => {
       waiting = null
+      handlers.tapWait?.(null)
       handlers.select(x, y)
     }, o.doubleTapMs)
     waiting = { x, y, timer }
+    handlers.tapWait?.({ x, y })
   }
 
   /** Spread and midpoint of the two fingers, in client pixels. */

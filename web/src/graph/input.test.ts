@@ -1559,3 +1559,40 @@ describe('Shift-Arrows-Look: with Shift held, the arrow keys turn and tilt the c
     expect(names()).toEqual(['move'])
   })
 })
+
+// Rule: while a tap waits out the double-click window, the component is told
+// where, so it can draw the pressed ring; the wait ends before the tap's intent.
+describe('Tap-Wait-Shows: the wait for a double is reported when it starts and when it ends', () => {
+  const waits = () => calls.filter(c => c[0] === 'tapWait')
+  const extra = { tapWait: (at: { x: number; y: number } | null) => { calls.push(at ? ['tapWait', at.x, at.y] : ['tapWait']) } }
+
+  it('reports the point when a tap starts waiting, and the end just before its select', () => {
+    placeAt(10, 20)
+    attach({ doubleTapMs: 300 }, extra)
+    tap(110, 220)
+    expect(calls).toEqual([['tapWait', 100, 200]])
+    vi.advanceTimersByTime(300)
+    expect(calls).toEqual([['tapWait', 100, 200], ['tapWait'], ['select', 100, 200]])
+  })
+
+  it('ends the wait just before the activate of a double', () => {
+    attach({ doubleTapMs: 300 }, extra)
+    tap(100, 100)
+    tap(102, 101)
+    expect(names()).toEqual(['tapWait', 'tapWait', 'activate'])
+  })
+
+  it('ends the first wait before a far second tap flushes its select, then waits on the second', () => {
+    attach({ doubleTapMs: 300 }, extra)
+    tap(100, 100)
+    tap(400, 400)
+    expect(calls).toEqual([['tapWait', 100, 100], ['tapWait'], ['select', 100, 100], ['tapWait', 400, 400]])
+  })
+
+  it('reports no wait for a tap on empty space, which selects at once', () => {
+    attach({ doubleTapMs: 300 }, { ...extra, isTarget: () => false })
+    tap(100, 100)
+    expect(waits()).toEqual([])
+    expect(names()).toEqual(['select'])
+  })
+})
