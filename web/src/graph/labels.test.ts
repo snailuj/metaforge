@@ -141,3 +141,42 @@ describe('Labels-Never-Overlap: where labels crowd, the central word wins, then 
     expect(checked).toBe(200)
   })
 })
+
+describe('Labels-Never-Overlap: a ghost shows its label only while hovered, and a hovered word outranks plain words', () => {
+  it('labels a ghost only when the pointer is on it', () => {
+    const nodes: DrawNode[] = []
+    for (let i = 0; i < 10; i++) nodes.push(node({ id: `g${i}`, x: 100 + 150 * i, y: 100, ghost: i % 2 === 0, labelOpacity: 0.3 }))
+    const frame = frameOf(nodes)
+    placeLabels(frame, measure)
+    const labelled = () => frame.nodes.filter(n => n.labelBox).map(n => n.id).sort()
+    expect(labelled()).toEqual(['g1', 'g3', 'g5', 'g7', 'g9'])
+
+    placeLabels(frame, measure, 'g4')
+    expect(labelled()).toEqual(['g1', 'g3', 'g4', 'g5', 'g7', 'g9'])
+
+    // A plain word is labelled whether hovered or not.
+    placeLabels(frame, measure, 'g3')
+    expect(labelled()).toEqual(['g1', 'g3', 'g5', 'g7', 'g9'])
+  })
+
+  it('draws a hovered word ahead of nearer words, but behind the selected one', () => {
+    const rand = mulberry32(0x40e2)
+    for (let trial = 0; trial < 100; trial++) {
+      const nodes: DrawNode[] = []
+      for (let i = 0; i < 12; i++) nodes.push(node({ id: `p${i}`, x: 300, y: 300, depth: 20 + rand() * 400, label: 'pilepile', ghost: rand() < 0.3 }))
+      const far = [...nodes].sort((p, q) => q.depth - p.depth)
+      far[0].selected = true
+      far[0].ghost = false
+      const hovered = far[1]
+      const frame = frameOf(nodes)
+      placeLabels(frame, measure, hovered.id)
+      const drawn = frame.nodes.filter(n => n.labelBox)
+      expect(drawn.length).toBeGreaterThanOrEqual(2)
+      expect(far[0].labelBox).not.toBeNull()
+      expect(hovered.labelBox).not.toBeNull()
+      const others = drawn.filter(n => n !== far[0] && n !== hovered)
+      const nearestPlain = nodes.filter(n => !n.ghost && n !== far[0] && n !== hovered).sort((p, q) => p.depth - q.depth)
+      expect(others.map(n => n.id).sort()).toEqual(nearestPlain.slice(0, others.length).map(n => n.id).sort())
+    }
+  })
+})

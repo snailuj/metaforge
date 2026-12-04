@@ -55,7 +55,7 @@ const BESIDE = 4
 const CELL = 64
 
 /** Rank order for placement; the first two never give way. */
-const TIER = { centre: 0, lit: 1, selected: 2, word: 3 } as const
+const TIER = { centre: 0, lit: 1, selected: 2, hovered: 3, word: 4 } as const
 
 const isCentre = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-source'
 
@@ -143,17 +143,19 @@ function slide(box: LabelBox, placed: readonly LabelBox[]): LabelBox {
 
 /**
  * Fill each word's `labelBox` with where its label is drawn, in CSS pixels, or
- * leave it null where the label gives way. Mutates the frame's nodes only.
+ * leave it null where the label gives way. A ghost is labelled only while it is
+ * `hoverId`. Mutates the frame's nodes only.
  */
-export function placeLabels(frame: Frame, measure: MeasureText): void {
+export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null): void {
   const nodes = frame.nodes
   const order: number[] = []
   const tier = new Uint8Array(nodes.length)
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
     n.labelBox = null
-    if (!n.label || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
-    tier[i] = isCentre(n) ? TIER.centre : n.lit ? TIER.lit : n.selected ? TIER.selected : TIER.word
+    const hovered = n.id === hoverId
+    if (!n.label || (n.ghost && !hovered) || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
+    tier[i] = isCentre(n) ? TIER.centre : n.lit ? TIER.lit : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
     order.push(i)
   }
   // Ties fall to the nearer word, then to frame order, so equal frames place equally.
