@@ -310,7 +310,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       const first = waiting
       clearTimeout(first.timer)
       waiting = null
-      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop) {
+      // A second tap on empty space is no double: it flushes the first select and selects the background.
+      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop && (!handlers.isTarget || handlers.isTarget(x, y))) {
         handlers.activate(x, y)
         return
       }
@@ -423,7 +424,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (p.type !== 'mouse') lastTouchAt = Date.now()
     if (wasPressed) {
       const [x, y] = local(e.clientX, e.clientY)
-      onTap(x, y)
+      // Released off the element, the press was not a click on it.
+      if (within(x, y)) onTap(x, y)
     }
     if (pointers.size === 0 && hoverCapable(p.type)) hoverAt(e.clientX, e.clientY, true)
   }

@@ -1002,3 +1002,39 @@ describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is droppe
     expect(calls).toEqual([])
   })
 })
+
+describe('Release-Outside-Is-Not-A-Tap, and a second tap on nothing is not a double', () => {
+  it('a press at the edge released just outside the element, inside the slop, selects nothing', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 798, y: 100 })
+    up({ x: 801, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual([])
+  })
+
+  it('the same release heard only by the window selects nothing either', () => {
+    attach({ touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 597))
+    up({ id: 1, type: 'touch', x: 100, y: 603 }, document.body)
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual([])
+  })
+
+  it('a release on the very edge still taps', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 798, y: 100 })
+    up({ x: 800, y: 100 })
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('a second tap within the slop but on empty space flushes the first select, then selects the background at once', () => {
+    attach({ doubleTapMs: 300, doubleTapSlop: 24 }, { isTarget: (x) => x < 103 })
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(100)
+    tap(110, 108, 'touch')
+    expect(calls).toEqual([['select', 100, 100], ['select', 110, 108]])
+    vi.advanceTimersByTime(2000)
+    expect(calls).toHaveLength(2)
+  })
+})
