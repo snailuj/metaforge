@@ -1,0 +1,108 @@
+// A first-person perspective camera as plain data and pure functions. Nothing
+// here knows about the graph, the canvas or input. frame.ts projects every word
+// once per frame through `projector`, so no layer can disagree about where a
+// word is.
+//
+// Conventions: yaw 0, pitch 0 looks down -z (the way the old renderer's camera
+// looked at the graph). Positive yaw turns right, positive pitch looks up.
+// There is no roll. Angles are radians, the field of view is degrees (vertical).
+
+export interface Vec3 {
+  x: number
+  y: number
+  z: number
+}
+
+/** A guided move in progress, from one pose to another. */
+export interface Flight {
+  from: Pose
+  to: Pose
+  start: number
+  duration: number
+}
+
+export interface Pose extends Vec3 {
+  yaw: number
+  pitch: number
+}
+
+export interface Camera extends Pose {
+  /** Vertical field of view, degrees. */
+  fov: number
+  near: number
+  /** Viewport in CSS pixels. */
+  width: number
+  height: number
+  /** A guided move cuts to its end pose instead of flying. */
+  reducedMotion: boolean
+  flight: Flight | null
+}
+
+export interface Projected {
+  /** CSS pixels from the viewport's top left. */
+  x: number
+  y: number
+  /** Distance along the view direction. */
+  depth: number
+  /** CSS pixels, after perspective. */
+  radius: number
+}
+
+export interface CameraOptions extends Partial<Pose> {
+  fov?: number
+  near?: number
+  width?: number
+  height?: number
+  reducedMotion?: boolean
+}
+
+export function createCamera(options: CameraOptions = {}): Camera {
+  return {
+    x: options.x ?? 0,
+    y: options.y ?? 0,
+    z: options.z ?? 150,
+    yaw: options.yaw ?? 0,
+    pitch: options.pitch ?? 0,
+    fov: options.fov ?? 60,
+    near: options.near ?? 1,
+    width: options.width ?? 800,
+    height: options.height ?? 600,
+    reducedMotion: options.reducedMotion ?? false,
+    flight: null,
+  }
+}
+
+/**
+ * Turns the world into screen space for one camera state. Build it once per
+ * frame, then call it per word: no allocation beyond what the caller passes as
+ * `out`. Returns false, leaving `out` untouched, when the point is nearer than
+ * the near plane (behind the viewer included).
+ */
+export function projector(cam: Camera): (x: number, y: number, z: number, worldRadius: number, out: Projected) => boolean {
+  const cy = Math.cos(cam.yaw)
+  const sy = Math.sin(cam.yaw)
+  const cp = Math.cos(cam.pitch)
+  const sp = Math.sin(cam.pitch)
+  const fx = cp * sy, fy = sp, fz = -cp * cy
+  const rx = cy, rz = sy
+  const ux = -sp * sy, uy = cp, uz = sp * cy
+  const focal = cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360)
+  const { x: px, y: py, z: pz, near, width, height } = cam
+  return (x, y, z, worldRadius, out) => {
+    const dx = x - px, dy = y - py, dz = z - pz
+    const depth = dx * fx + dy * fy + dz * fz
+    if (!(depth >= near)) return false
+    const k = focal / depth
+    out.x = width / 2 + (dx * rx + dz * rz) * k
+    out.y = height / 2 - (dx * ux + dy * uy + dz * uz) * k
+    out.depth = depth
+    out.radius = worldRadius * k
+    return true
+  }
+}
+
+/** One word's screen position, or null when it is behind the near plane. */
+export function project(cam: Camera, x: number, y: number, z: number, worldRadius: number): Projected | null {
+  const out: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
+  return projector(cam)(x, y, z, worldRadius, out) ? out : null
+}
