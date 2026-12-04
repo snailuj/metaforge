@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, look, move, project, MAX_PITCH } from './camera'
+import { createCamera, look, lookAt, move, project, resize, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -134,5 +134,57 @@ describe('Camera-Projects-Once: a move is in the camera\'s own frame', () => {
     const moved = move(cam, 1, 1, 1)
     expect([moved.yaw, moved.pitch]).toEqual([1, 0.2])
     expect(moved.flight).toBeNull()
+  })
+})
+
+describe('Camera-Projects-Once: resizing keeps what the viewer sees', () => {
+  it('keeps a word centred and the same fraction of the viewport height after a resize', () => {
+    let checked = 0
+    for (let i = 0; i < 200; i++) {
+      const cam = createCamera({ ...randomPoint(100), yaw: between(-3, 3), pitch: between(-1, 1), width: 800, height: 600 })
+      const ahead = move(cam, between(10, 100), 0, 0)
+      const other = resize(cam, between(200, 2000), between(200, 2000))
+      const a = project(cam, ahead.x, ahead.y, ahead.z, 2)!
+      const b = project(other, ahead.x, ahead.y, ahead.z, 2)!
+      expect(b.x).toBeCloseTo(other.width / 2, 4)
+      expect(b.y).toBeCloseTo(other.height / 2, 4)
+      expect(b.radius / other.height).toBeCloseTo(a.radius / cam.height, 6)
+      expect(b.depth).toBeCloseTo(a.depth, 6)
+      expect(other.width).not.toBe(cam.width)
+      checked++
+    }
+    expect(checked).toBe(200)
+  })
+
+  it('ignores a size that is not a positive number, which would collapse the picture', () => {
+    const cam = createCamera({ width: 800, height: 600 })
+    for (const [w, h] of [[0, 600], [800, 0], [-1, 5], [NaN, 5], [5, Infinity]]) {
+      const same = resize(cam, w, h)
+      expect([same.width, same.height]).toEqual([800, 600])
+    }
+  })
+})
+
+describe('Camera-Projects-Once: looking at a word puts it at the centre of the view', () => {
+  it('centres any word that is not straight above or below', () => {
+    let checked = 0
+    for (let i = 0; i < 300; i++) {
+      const cam = createCamera({ ...randomPoint(100), yaw: between(-3, 3), pitch: between(-1, 1) })
+      const target = randomPoint(300)
+      const horizontal = Math.hypot(target.x - cam.x, target.z - cam.z)
+      if (horizontal < 1) continue
+      const turned = lookAt(cam, target)
+      const p = project(turned, target.x, target.y, target.z, 1)
+      expect(p).not.toBeNull()
+      expect(p!.x).toBeCloseTo(turned.width / 2, 3)
+      expect(p!.y).toBeCloseTo(turned.height / 2, 3)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(250)
+  })
+
+  it('stays put when the target is where the camera is', () => {
+    const cam = createCamera({ x: 1, y: 2, z: 3, yaw: 0.5, pitch: 0.1 })
+    expect(lookAt(cam, { x: 1, y: 2, z: 3 })).toEqual(cam)
   })
 })

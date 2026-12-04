@@ -129,3 +129,25 @@ export function move(cam: Camera, forward: number, right: number, up: number): C
     flight: null,
   }
 }
+
+/** A new viewport size. The vertical field of view stays, so the view scales with the height. */
+export function resize(cam: Camera, width: number, height: number): Camera {
+  // A zero or non-finite size would send every word to NaN or the origin.
+  if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) return cam
+  return { ...cam, width, height }
+}
+
+/** The yaw and pitch that face `to` from `from`, or null when they are the same point.
+ *  Straight above or below has no yaw of its own, so `yaw` is kept. */
+function facing(from: Vec3, to: Vec3, yaw: number): { yaw: number; pitch: number } | null {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z
+  const horizontal = Math.hypot(dx, dz)
+  if (horizontal === 0 && dy === 0) return null
+  return { yaw: horizontal === 0 ? yaw : Math.atan2(dx, -dz), pitch: clamp(Math.atan2(dy, horizontal), -MAX_PITCH, MAX_PITCH) }
+}
+
+/** Turn on the spot to face a point. */
+export function lookAt(cam: Camera, target: Vec3): Camera {
+  const f = facing(cam, target, cam.yaw)
+  return f ? { ...cam, ...f, flight: null } : cam
+}
