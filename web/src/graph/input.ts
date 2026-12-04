@@ -515,8 +515,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     }
     const forward = axes[0] - axes[1]
     const right = axes[2] - axes[3]
-    // A negative or non-finite dt (a clock step back) moves nothing.
-    const dt = Number.isFinite(dtMs) ? Math.min(Math.max(dtMs, 0), MAX_TICK_MS) : 0
+    const dt = Math.min(dtMs, MAX_TICK_MS)
+    // `dt > 0` is false for a clock step back (negative) and for NaN: they move nothing.
     if ((forward !== 0 || right !== 0) && dt > 0) {
       const step = (o.moveSpeed * dt) / 1000 / Math.hypot(forward, right)
       handlers.move(forward * step, right * step, 0)
