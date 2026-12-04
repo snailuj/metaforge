@@ -213,7 +213,7 @@ export function buildFrame(input: FrameInput): Frame {
         fade = e === 'normal' ? null : e
       }
     }
-    const labelOpacity = round2((ghostAlpha?.label ?? 1) * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1))
+    const labelOpacity = Math.round((ghostAlpha?.label ?? 1) * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1) * 1000) / 1000
     drawn.push({
       id: node.id,
       index: i,

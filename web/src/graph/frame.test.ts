@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, type FrameFilters, type LayoutView } from './frame'
+import { buildFrame, flickerKey, type FrameFilters, type LayoutView } from './frame'
+import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
+import { FOREST_COLOURS, NODE_COLOURS } from './colours'
+import { ghostAlphas } from './ghost-fade'
 
 const rand = mulberry32(0xf4a3e)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -159,8 +162,6 @@ describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is 
 })
 
 // A forest laid over a thesaurus graph: a source, hops and endpoints that carry paths, and plain words.
-import type { ForestNodeInfo } from './forest'
-import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 
 const PATHS = ['p0', 'p1', 'p2', 'p3']
 
@@ -247,5 +248,131 @@ describe('Frame-Holds-What-Is-Drawn: a lit path lights its marks and dims every 
     expect(without.edges.every(e => !without.nodes[e.b].id.startsWith('m'))).toBe(true)
     // Off the forest, thesaurus words are not receded.
     expect(without.nodes.find(n => n.id === 't0')!.opacity).toBeCloseTo(0.9, 6)
+  })
+})
+
+
+describe('Frame-Holds-What-Is-Drawn: a ghost draws as faint as its fade says, and its line takes the nearer end', () => {
+  it('fades a ghost and its line by the levels in the fade map', () => {
+    const nodes: GraphNode[] = [
+      { id: 'c', word: 'c', relationType: 'central', val: 4, order: 0 },
+      { id: 'g', word: 'g', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'rare' },
+      { id: 's', word: 's', relationType: 'synonym', val: 1, order: 1, rarity: 'rare' },
+    ]
+    const links: GraphLink[] = [
+      { source: 'c', target: 'g', relationType: 'synonym', order: 1, ghost: true },
+      { source: 'c', target: 's', relationType: 'synonym', order: 1 },
+    ]
+    const layout = fakeLayout(nodes)
+    for (const fade of [0, 0.25, 0.5, 0.75, 1]) {
+      const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time: 0, ghostFades: new Map([['g', fade]]) })
+      const g = frame.nodes.find(n => n.id === 'g')!
+      const solid = frame.nodes.find(n => n.id === 's')!
+      expect(g.ghost).toBe(true)
+      expect(g.opacity).toBeCloseTo(ghostAlphas(fade).node * 0.9, 6)
+      expect(g.labelOpacity).toBeCloseTo(ghostAlphas(fade).label, 2)
+      expect([solid.ghost, solid.opacity, solid.labelOpacity]).toEqual([false, 0.9, 1])
+      const ghostEdge = frame.edges.find(e => frame.nodes[e.b].id === 'g')!
+      const solidEdge = frame.edges.find(e => frame.nodes[e.b].id === 's')!
+      expect(ghostEdge.opacity).toBeCloseTo(ghostAlphas(fade).edge * 0.6, 6)
+      expect(ghostEdge.width).toBe(0.3)
+      expect([solidEdge.opacity, solidEdge.width]).toEqual([0.15 * 0.6, 1])
+    }
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and a dropped mark fades out', () => {
+  const nodes: GraphNode[] = [
+    { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+    { id: 'a', word: 'a', relationType: 'metaphor', val: 1, order: 1 },
+    { id: 'b', word: 'b', relationType: 'metaphor', val: 1, order: 1 },
+    { id: 'c', word: 'c', relationType: 'metaphor', val: 1, order: 1 },
+  ]
+  const mark = (target: string, stream?: 'pending' | 'kept' | 'fading', fadeUntil?: number): GraphLink => ({
+    source: 'src', target, relationType: 'metaphor', order: 1,
+    metaphor: { grounds: ['edge', 'pull'], pathKeys: [], forestSource: 'src', forestTarget: target, stream, fadeUntil },
+  })
+  const info = (stream?: 'pending' | 'kept' | 'fading', fadeUntil?: number): ForestNodeInfo =>
+    ({ role: 'endpoint', forestId: 'f', depth: 1, pathKeys: [], live: true, stream, fadeUntil })
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', { role: 'source', forestId: 's', depth: 0, pathKeys: [], live: false }],
+    ['a', info('pending')], ['b', info('kept')], ['c', info('fading', 400)],
+  ])
+  const links = [mark('a', 'pending'), mark('b', 'kept'), mark('c', 'fading', 400)]
+  const layout = fakeLayout(nodes)
+  const build = (extra: Partial<Parameters<typeof buildFrame>[0]>) =>
+    buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time: 0, forest, ...extra })
+  const edgeTo = (f: ReturnType<typeof build>, id: string) => f.edges.find(e => f.nodes[e.b].id === id)!
+
+  it('gives only the unjudged link a brightness, the one the flicker map holds', () => {
+    for (const level of [0.08, 0.5, 1]) {
+      const f = build({ flicker: new Map([[flickerKey(links[0]), level]]) })
+      expect(edgeTo(f, 'a').flicker).toBe(level)
+      expect(edgeTo(f, 'b').flicker).toBeUndefined()
+      expect(edgeTo(f, 'c').flicker).toBeUndefined()
+      expect(f.nodes.find(n => n.id === 'a')!.pending).toBe(true)
+    }
+    expect(edgeTo(build({}), 'a').flicker).toBe(1) // no brightness yet: full
+  })
+
+  it('holds an unjudged link still and dotted when motion is reduced', () => {
+    const f = build({ reducedMotion: true })
+    const e = edgeTo(f, 'a')
+    expect([e.flicker, e.particles, e.particleSpeed]).toEqual([undefined, 6, 0])
+    expect(e.arrow).toBeGreaterThan(0)
+    expect(edgeTo(f, 'b').particles).toBe(0)
+    expect(edgeTo(build({}), 'b').particles).toBe(2)
+    expect(edgeTo(build({}), 'b').arrow).toBe(0)
+  })
+
+  it('fades a dropped mark and its line from full to nothing over the fade time', () => {
+    let lastNode = Infinity
+    let lastEdge = Infinity
+    for (const time of [400 - FOREST_FADE_MS, 400 - FOREST_FADE_MS * 0.75, 400 - FOREST_FADE_MS / 2, 400 - FOREST_FADE_MS / 4, 400, 500]) {
+      const f = build({ time })
+      const n = f.nodes.find(x => x.id === 'c')!
+      expect(n.fading).toBe(true)
+      expect(n.opacity).toBeLessThanOrEqual(lastNode)
+      expect(edgeTo(f, 'c').opacity).toBeLessThanOrEqual(lastEdge)
+      lastNode = n.opacity
+      lastEdge = edgeTo(f, 'c').opacity
+    }
+    expect([lastNode, lastEdge]).toEqual([0, 0])
+    expect(build({ time: 400 - FOREST_FADE_MS }).nodes.find(x => x.id === 'c')!.opacity).toBeCloseTo(0.9, 6)
+  })
+
+  it('carries the live star, the selection and the grounds written along a line', () => {
+    const f = build({ selectedForestId: 'f' })
+    const a = f.nodes.find(n => n.id === 'a')!
+    expect([a.mark, a.selected]).toEqual(['✦', true])
+    expect(f.nodes.find(n => n.id === 'src')!.selected).toBe(false)
+    expect(build({}).nodes.some(n => n.selected)).toBe(false)
+    expect(edgeTo(f, 'b').label).toEqual(['edge', 'pull'])
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: the glow method is the one asked for, and full by default', () => {
+  it('passes the glow method and the time through', () => {
+    const { nodes, links } = randomGraph(5)
+    const base = { nodes, links, layout: fakeLayout(nodes), filters: noFilters, camera: facingAll(), time: 1234 }
+    expect(buildFrame(base).glow).toBe('full')
+    for (const glow of ['full', 'sprite', 'off'] as const) expect(buildFrame({ ...base, glow }).glow).toBe(glow)
+    expect(buildFrame(base).time).toBe(1234)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: building a frame changes nothing it was given', () => {
+  it('gives equal frames for equal input and leaves the graph and positions as they were', () => {
+    const { nodes, links } = randomGraph(60)
+    const layout = fakeLayout(nodes)
+    const before = JSON.stringify([nodes, links, Array.from(layout.positions())])
+    const camera = createCamera({ z: 400, width: 500, height: 500 })
+    const input = { nodes, links, layout, filters: noFilters, camera, time: 5 }
+    const one = buildFrame(input)
+    const two = buildFrame(input)
+    expect(one.nodes.length).toBeGreaterThan(30)
+    expect(one.edges.length).toBeGreaterThan(30)
+    expect(two).toEqual(one)
+    expect(JSON.stringify([nodes, links, Array.from(layout.positions())])).toBe(before)
   })
 })
