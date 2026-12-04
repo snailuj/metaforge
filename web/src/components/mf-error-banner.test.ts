@@ -25,6 +25,14 @@ describe('mf-error-banner', () => {
         expect(banner?.textContent).toContain('oh no');
     });
 
+    // Rule: a message is announced, not only painted (ux-floor item 11).
+    it('announces its message as an alert', async () => {
+        el.message = 'The graph could not load.';
+        await el.updateComplete;
+        const alert = el.shadowRoot!.querySelector('[role="alert"]');
+        expect(alert?.textContent).toContain('The graph could not load.');
+    });
+
     it('applies warn class when level=warn', async () => {
         el.message = 'careful';
         el.level = 'warn';
