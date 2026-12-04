@@ -723,3 +723,32 @@ describe('Rest-Draws-Only-On-Change', () => {
     expect(m.frames.pending).toBe(0)
   })
 })
+
+// Rule: a ghost's fade follows its distance from the camera after every frame
+// that moved anything, the layout's last step included.
+describe('Ghost-Fades-Follow-The-Layout', () => {
+  it("re-reads the ghosts' fades on the frame where the layout stops", async () => {
+    const ghosted: GraphData = {
+      nodes: [...fire.nodes, { id: 'smoulder', word: 'smoulder', relationType: 'synonym', val: 2, order: 2, ghost: true }],
+      links: [...fire.links, { source: 'blaze', target: 'smoulder', relationType: 'synonym', order: 2, ghost: true }],
+    }
+    const layout = fakeLayout(3)
+    let moveTo: number | null = null
+    const tick = layout.tick
+    layout.tick = () => {
+      const more = tick()
+      if (!more && moveTo !== null) layout.positions().set([0, 0, moveTo], 3 * layout.indexOf('smoulder'))
+      return more
+    }
+    m = await mountCanvasGraph({ graphData: ghosted }, { settle: false, createLayout: async () => layout })
+    m.frames.run(2)
+    const ghost = () => m!.el.__test_frame!.nodes.find(n => n.id === 'smoulder')!
+    const before = ghost().opacity
+    // The camera looks down the z axis at the central word; the last step brings
+    // the ghost most of the way to the camera.
+    moveTo = 0.8 * m.el.__test_frame!.nodes.find(n => n.id === 'fire')!.depth
+    m.frames.runUntilIdle()
+    expect(layout.ticks).toBe(3)
+    expect(ghost().opacity).toBeGreaterThan(before)
+  })
+})

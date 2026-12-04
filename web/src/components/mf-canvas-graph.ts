@@ -756,6 +756,8 @@ export class MfCanvasGraph extends LitElement {
     let moving = false
 
     let physicsMs = 0
+    // The step that returns false still moves the words, so it counts as a move.
+    const layoutStepped = !!this.layout && this.layoutRunning
     if (this.layout && this.layoutRunning) {
       const t0 = this.report ? this.d.now() : 0
       this.layoutRunning = this.layout.tick()
@@ -770,7 +772,7 @@ export class MfCanvasGraph extends LitElement {
     this.camera = flight.camera
     moving ||= flight.moving
     moving = this.stepStream(now) || moving
-    this.updateGhostFades()
+    this.updateGhostFades(layoutStepped)
     if (this.hoverDirty) this.resolveHover()
 
     // The lowest rung drops the glow only while the picture moves: a still
@@ -853,9 +855,9 @@ export class MfCanvasGraph extends LitElement {
   }
 
   /** Re-read the ghosts' fades only when the camera or the layout moved. */
-  private updateGhostFades(): void {
+  private updateGhostFades(layoutStepped: boolean): void {
     if (this.ghostRef === null || !this.layout) return
-    if (this.camera === this.fadeCamera && !this.layoutRunning) return
+    if (this.camera === this.fadeCamera && !layoutStepped) return
     this.fadeCamera = this.camera
     const fades = ghostFadesFor(this.graphData.nodes, this.positionOf, this.camera, this.ghostRef, this.ghostFades)
     if (fades) this.ghostFades = fades
