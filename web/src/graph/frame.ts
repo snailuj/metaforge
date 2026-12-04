@@ -99,6 +99,8 @@ export interface DrawEdge {
   /** Indexes into `Frame.nodes`, or -1 when that end is not a drawn word (it is behind the near plane). At least one is 0 or more. */
   a: number
   b: number
+  /** Index into `FrameInput.links` of the link this line draws. For the component, which answers a hit on the line; a layer never reads it. */
+  link: number
   /**
    * The line's two ends in CSS pixels from the viewport's top left, already
    * cut at the near plane. Draw from these, not from the nodes: an end behind
@@ -308,7 +310,8 @@ export function buildFrame(input: FrameInput): Frame {
   const edges: DrawEdge[] = []
   const cut = segmentProjector(camera)
   const seg: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
-  for (const link of links) {
+  for (let li = 0; li < links.length; li++) {
+    const link = links[li]
     const m = link.metaphor
     if (m ? forest === null : filters.hiddenRelations.has(link.relationType)) continue
     const sourceId = resolveEndpoint(link.source)
@@ -353,6 +356,7 @@ export function buildFrame(input: FrameInput): Frame {
     edges.push({
       a: slot[a],
       b: slot[b],
+      link: li,
       x1: seg.x1,
       y1: seg.y1,
       x2: seg.x2,

@@ -631,3 +631,24 @@ describe('Frame-Holds-What-Is-Drawn: the pressed word, waiting out a double clic
     expect(buildFrame({ ...base, pressedId: 'no such word' }).nodes.every(n => !n.pressed)).toBe(true)
   })
 })
+
+// Rule: every drawn line names the link it draws, so a hit on a line finds its
+// link even when an end is behind the viewer and has no drawn word.
+describe('Edge-Knows-Its-Link: each line carries the index of its link in the input', () => {
+  it('points each drawn line at the link whose ends it joins, under random filters', () => {
+    let checked = 0
+    for (let trial = 0; trial < 20; trial++) {
+      const { nodes, links } = randomGraph(40)
+      const layout = fakeLayout(nodes)
+      const filters: FrameFilters = { hiddenRarities: new Set(RARITIES.filter(() => rand() < 0.4)), hiddenRelations: new Set(), reach: null }
+      const frame = buildFrame({ nodes, links, layout, filters, camera: facingAll(), time: 0 })
+      for (const e of frame.edges) {
+        const l = links[e.link]
+        expect(l).toBeDefined()
+        expect([frame.nodes[e.a].id, frame.nodes[e.b].id]).toEqual([l.source, l.target])
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(200)
+  })
+})
