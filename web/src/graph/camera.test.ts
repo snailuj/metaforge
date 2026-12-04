@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
+import { createCamera, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -120,7 +120,7 @@ describe('Camera-Projects-Once: a move is in the camera\'s own frame', () => {
       // And the picture agrees: from where the camera was, the spot it moved to
       // sits f ahead, offset right and up by the same ratios.
       const p = project(cam, to.x, to.y, to.z, 1)!
-      const k = 600 / 2 / Math.tan(Math.PI / 6) / f
+      const k = 600 / 2 / Math.tan((cam.fov * Math.PI) / 360) / f
       expect(p.depth).toBeCloseTo(f, 6)
       expect(p.x).toBeCloseTo(400 + r * k, 4)
       expect(p.y).toBeCloseTo(300 - u * k, 4)
@@ -279,5 +279,32 @@ describe('Camera-Projects-Once: a guided move to a word at no distance turns on 
       expect(p.x).toBeCloseTo(turned.width / 2, 4)
       expect(p.y).toBeCloseTo(turned.height / 2, 4)
     }
+  })
+})
+
+describe('Camera-Projects-Once: a camera is never built that cannot project', () => {
+  it('uses a field of view of 50 degrees unless told otherwise', () => {
+    expect(createCamera().fov).toBe(50)
+    expect(DEFAULT_FOV).toBe(50)
+    expect(createCamera({ fov: 70 }).fov).toBe(70)
+  })
+
+  it('replaces a near plane, field of view, size or pitch that would break projection', () => {
+    const bad = (o: object) => createCamera(o as never)
+    for (const near of [0, -1, NaN, Infinity]) expect(bad({ near }).near).toBe(1)
+    for (const fov of [0, -10, 180, 200, NaN]) expect(bad({ fov }).fov).toBe(DEFAULT_FOV)
+    for (const width of [0, -3, NaN]) expect(bad({ width }).width).toBe(800)
+    for (const height of [0, -3, Infinity]) expect(bad({ height }).height).toBe(600)
+    expect(bad({ pitch: 5 }).pitch).toBe(MAX_PITCH)
+    expect(bad({ pitch: -5 }).pitch).toBe(-MAX_PITCH)
+    // and every such camera still projects a word straight ahead to its centre
+    const p = project(bad({ near: 0, fov: 0, width: 0, height: NaN, z: 10 }), 0, 0, 0, 1)!
+    expect(p.x).toBeCloseTo(400, 6)
+    expect(Number.isFinite(p.radius)).toBe(true)
+  })
+
+  it('keeps good values as given', () => {
+    const c = createCamera({ near: 0.5, fov: 90, width: 100, height: 50, pitch: 0.4 })
+    expect([c.near, c.fov, c.width, c.height, c.pitch]).toEqual([0.5, 90, 100, 50, 0.4])
   })
 })

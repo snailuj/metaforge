@@ -56,17 +56,28 @@ export interface CameraOptions extends Partial<Pose> {
   reducedMotion?: boolean
 }
 
+export const DEFAULT_FOV = 50
+
+/** Just inside straight up and down, where yaw and pitch stop being independent. */
+export const MAX_PITCH = Math.PI / 2 - 0.01
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+const positive = (v: number | undefined, fallback: number) => (v !== undefined && v > 0 && Number.isFinite(v) ? v : fallback)
+
+/** A camera with the same guards `resize` applies: a bad near plane, field of view or size falls back to the default. */
 export function createCamera(options: CameraOptions = {}): Camera {
+  const fov = options.fov !== undefined && options.fov > 0 && options.fov < 180 ? options.fov : DEFAULT_FOV
   return {
     x: options.x ?? 0,
     y: options.y ?? 0,
     z: options.z ?? 150,
     yaw: options.yaw ?? 0,
-    pitch: options.pitch ?? 0,
-    fov: options.fov ?? 60,
-    near: options.near ?? 1,
-    width: options.width ?? 800,
-    height: options.height ?? 600,
+    pitch: clamp(options.pitch ?? 0, -MAX_PITCH, MAX_PITCH),
+    fov,
+    near: positive(options.near, 1),
+    width: positive(options.width, 800),
+    height: positive(options.height, 600),
     reducedMotion: options.reducedMotion ?? false,
     flight: null,
   }
@@ -106,11 +117,6 @@ export function project(cam: Camera, x: number, y: number, z: number, worldRadiu
   const out: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
   return projector(cam)(x, y, z, worldRadius, out) ? out : null
 }
-
-/** Just inside straight up and down, where yaw and pitch stop being independent. */
-export const MAX_PITCH = Math.PI / 2 - 0.01
-
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 /** Turn by the given angles. A turn by the player takes over from any guided move. */
 export function look(cam: Camera, dYaw: number, dPitch: number): Camera {
