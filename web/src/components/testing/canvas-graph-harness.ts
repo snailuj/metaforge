@@ -212,6 +212,8 @@ export async function mountCanvasGraph(
     deps?: Partial<CanvasGraphDeps>
     /** Runs as each draw starts, with the clock, so a test can make drawing cost time. */
     onDraw?: (clock: { t: number }) => void
+    /** The fake layout is built only once this settles: the element stays loading till then. */
+    gate?: Promise<void>
   } = {},
 ): Promise<Mounted> {
   const layout = fakeLayout(opts.ticks ?? 3)
@@ -221,6 +223,7 @@ export async function mountCanvasGraph(
   const el = document.createElement('mf-canvas-graph') as MfCanvasGraph
   el.deps = {
     createLayout: opts.createLayout ?? (async (o: LayoutOptions) => {
+      if (opts.gate) await opts.gate
       layout.options = o
       layout.holdOnArrival = o.holdOnArrival ?? false
       return layout
@@ -243,7 +246,7 @@ export async function mountCanvasGraph(
   await el.updateComplete
   const stage = el.shadowRoot!.querySelector('.stage') as HTMLElement
   stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: VIEW.width, height: VIEW.height, right: VIEW.width, bottom: VIEW.height, x: 0, y: 0, toJSON: () => ({}) })
-  if (opts.waitForLayout === false) return { el, layout, frames, clock, drawn, stage }
+  if (opts.waitForLayout === false || opts.gate) return { el, layout, frames, clock, drawn, stage }
   await el.__test_ready
   await el.updateComplete
   if (opts.settle !== false) frames.settle()

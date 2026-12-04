@@ -345,11 +345,15 @@ describe('Touch-Slop', () => {
     expect(seen.map(([, d]) => (d as { id: string }).id)).toEqual(['flame'])
   })
 
-  it('copies a word on a long press', async () => {
+  it('copies a word, not its id, on a long press', async () => {
     vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
-    m = await mountCanvasGraph({ graphData: fire })
+    const graph: GraphData = {
+      nodes: fire.nodes.map(n => (n.id === 'ember' ? { ...n, id: 'syn:ember' } : n)),
+      links: fire.links.map(l => (l.target === 'ember' ? { ...l, target: 'syn:ember' } : l)),
+    }
+    m = await mountCanvasGraph({ graphData: graph })
     const seen = events(m.el, 'mf-node-copy')
-    const at = screenOf(m.el, 'ember')
+    const at = screenOf(m.el, 'syn:ember')
     pointer(m.stage, 'pointerdown', at.x, at.y, 'touch')
     vi.advanceTimersByTime(600)
     pointer(m.stage, 'pointerup', at.x, at.y, 'touch')

@@ -9,6 +9,7 @@ import type { ForestResponse } from '@/types/api'
 import { composeForest, forestToGraph, pathKey, type ForestOverlay } from '@/graph/forest'
 import { resolveEndpoint } from '@/graph/transform'
 import { pick, pickEdge } from '@/graph/pick'
+import type { LabelSizeConfig } from '@/graph/label-layer'
 import patienceForest from '@/fixtures/forest-patience.json'
 import { mountCanvasGraph, pointer, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 
@@ -73,6 +74,7 @@ interface Props {
   loading: boolean
   holdOnArrival: boolean
   viewportWidth: number
+  labelSize: LabelSizeConfig | null
 }
 type Graph = HTMLElement & Props & { focusNode(id: string): boolean; updateComplete: Promise<boolean> }
 type Kind = 'mouse' | 'touch'
@@ -102,7 +104,14 @@ interface Driver {
   clickLink(source: string, target: string): void
   clickBackground(): void
   wait(ms: number): Promise<void>
+  /** A driver made with `loading` builds its graph now; otherwise nothing. */
+  finishLoading(): Promise<void>
   remove(): void
+}
+
+interface MakeOptions {
+  /** Hand the element to the test before its graph is ready to draw. */
+  loading?: boolean
 }
 
 const byId = (el: Graph, id: string) => el.graphData.nodes.find(n => n.id === id)!
@@ -110,7 +119,8 @@ const linkOf = (el: Graph, source: string, target: string) =>
   el.graphData.links.find(l => l.metaphor && l.metaphor.forestSource === source && l.metaphor.forestTarget === target)!
 const linkName = (l: GraphLink) => `${resolveEndpoint(l.source)}>${resolveEndpoint(l.target)}`
 
-async function oldDriver(props: Partial<Props>): Promise<Driver> {
+// The old renderer has nothing to load: once rendered, its graph is ready.
+async function oldDriver(props: Partial<Props>, _opts: MakeOptions = {}): Promise<Driver> {
   const el = new MfForceGraph() as unknown as Graph
   Object.assign(el, props)
   document.body.appendChild(el)
@@ -184,12 +194,15 @@ async function oldDriver(props: Partial<Props>): Promise<Driver> {
       vi.advanceTimersByTime(ms)
       await el.updateComplete
     },
+    async finishLoading() {},
     remove: () => el.remove(),
   }
 }
 
-async function newDriver(props: Partial<Props>): Promise<Driver> {
-  const m: Mounted = await mountCanvasGraph(props)
+async function newDriver(props: Partial<Props>, opts: MakeOptions = {}): Promise<Driver> {
+  let open = () => {}
+  const gate = opts.loading ? new Promise<void>(resolve => { open = resolve }) : undefined
+  const m: Mounted = await mountCanvasGraph(props, { gate })
   const el = m.el as unknown as Graph
   const frame = () => m.el.__test_frame!
   const settle = () => { m.frames.settle() }
@@ -304,6 +317,12 @@ async function newDriver(props: Partial<Props>): Promise<Driver> {
       await el.updateComplete
       settle()
     },
+    async finishLoading() {
+      open()
+      await m.el.__test_ready
+      await m.el.updateComplete
+      settle()
+    },
     remove: () => m.el.remove(),
   }
 }
@@ -313,15 +332,18 @@ async function newDriver(props: Partial<Props>): Promise<Driver> {
 const thesaurus = (): GraphData => ({
   nodes: [
     { id: 'patience', word: 'patience', relationType: 'central', val: 8, order: 0, rarity: 'common' },
-    { id: 'forbearance', word: 'forbearance', relationType: 'synonym', val: 4, order: 1, rarity: 'rare' },
-    { id: 'tolerance', word: 'tolerance', relationType: 'synonym', val: 4, order: 1, rarity: 'common' },
-    { id: 'calm', word: 'calm', relationType: 'similar', val: 2, order: 1 },
+    // Ids that differ from their words, so a renderer that sends one for the
+    // other is caught. patience and escapement are forest words too, which the
+    // forest finds by bare-word id.
+    { id: 'syn:forbearance', word: 'forbearance', relationType: 'synonym', val: 4, order: 1, rarity: 'rare' },
+    { id: 'syn:tolerance', word: 'tolerance', relationType: 'synonym', val: 4, order: 1, rarity: 'common' },
+    { id: 'sim:calm', word: 'calm', relationType: 'similar', val: 2, order: 1 },
     { id: 'escapement', word: 'escapement', relationType: 'similar', val: 2, order: 1, rarity: 'rare' },
   ],
   links: [
-    { source: 'patience', target: 'forbearance', relationType: 'synonym', order: 1 },
-    { source: 'patience', target: 'tolerance', relationType: 'synonym', order: 1 },
-    { source: 'patience', target: 'calm', relationType: 'similar', order: 1 },
+    { source: 'patience', target: 'syn:forbearance', relationType: 'synonym', order: 1 },
+    { source: 'patience', target: 'syn:tolerance', relationType: 'synonym', order: 1 },
+    { source: 'patience', target: 'sim:calm', relationType: 'similar', order: 1 },
     { source: 'patience', target: 'escapement', relationType: 'similar', order: 1 },
   ],
 })
@@ -359,22 +381,22 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
   describe('properties', () => {
     it('graphData: every word and line given is shown', async () => {
       g = await make({ graphData: thesaurus() })
-      expect(g.shown()).toEqual(['calm', 'escapement', 'forbearance', 'patience', 'tolerance'])
-      expect(g.linksShown()).toEqual(['patience>calm', 'patience>escapement', 'patience>forbearance', 'patience>tolerance'])
+      expect(g.shown()).toEqual(['escapement', 'patience', 'sim:calm', 'syn:forbearance', 'syn:tolerance'])
+      expect(g.linksShown()).toEqual(['patience>escapement', 'patience>sim:calm', 'patience>syn:forbearance', 'patience>syn:tolerance'])
     })
 
     it('hiddenRarities: words of a hidden rarity go, with their lines; the central word stays; a missing rarity counts as unusual', async () => {
       g = await make({ graphData: thesaurus() })
       await g.set({ hiddenRarities: new Set<Rarity>(['rare', 'unusual']) })
-      expect(g.shown()).toEqual(['patience', 'tolerance'])
-      expect(g.linksShown()).toEqual(['patience>tolerance'])
+      expect(g.shown()).toEqual(['patience', 'syn:tolerance'])
+      expect(g.linksShown()).toEqual(['patience>syn:tolerance'])
     })
 
     it('hiddenRelations: a word only a hidden relation reaches goes, and so does every line of that relation', async () => {
       g = await make({ graphData: thesaurus() })
       await g.set({ hiddenRelations: new Set<RelationType>(['similar']) })
-      expect(g.shown()).toEqual(['forbearance', 'patience', 'tolerance'])
-      expect(g.linksShown()).toEqual(['patience>forbearance', 'patience>tolerance'])
+      expect(g.shown()).toEqual(['patience', 'syn:forbearance', 'syn:tolerance'])
+      expect(g.linksShown()).toEqual(['patience>syn:forbearance', 'patience>syn:tolerance'])
     })
 
     it('forest and forestVisible: forest words skip the filters while shown; hiding the forest hides its words and lines', async () => {
@@ -383,12 +405,12 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       const forestOnly = c.data.nodes.filter(n => n.relationType === 'metaphor').map(n => n.id)
       expect(forestOnly.length).toBeGreaterThan(3)
       expect(g.shown()).toEqual(expect.arrayContaining([...forestOnly, 'escapement']))
-      expect(g.shown()).not.toContain('forbearance')
+      expect(g.shown()).not.toContain('syn:forbearance')
       expect(g.linksShown().length).toBeGreaterThan(forestOnly.length)
       const withLines = g.linksShown()
       await g.set({ forestVisible: false })
-      expect(g.shown()).toEqual(['calm', 'patience', 'tolerance'])
-      expect(g.linksShown()).toEqual(['patience>calm', 'patience>tolerance'])
+      expect(g.shown()).toEqual(['patience', 'sim:calm', 'syn:tolerance'])
+      expect(g.linksShown()).toEqual(['patience>sim:calm', 'patience>syn:tolerance'])
       await g.set({ forestVisible: true })
       expect(g.linksShown()).toEqual(withLines)
     })
@@ -418,8 +440,8 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
     it('holdOnArrival and loading: settled words hold still while a newcomer arrives, and go free when loading ends', async () => {
       g = await make({ graphData: thesaurus(), holdOnArrival: true, loading: true })
       const next = thesaurus()
-      next.nodes.push({ id: 'endurance', word: 'endurance', relationType: 'synonym', val: 4, order: 1, rarity: 'common' })
-      next.links.push({ source: 'patience', target: 'endurance', relationType: 'synonym', order: 1 })
+      next.nodes.push({ id: 'syn:endurance', word: 'endurance', relationType: 'synonym', val: 4, order: 1, rarity: 'common' })
+      next.links.push({ source: 'patience', target: 'syn:endurance', relationType: 'synonym', order: 1 })
       // The same objects, as mf-app keeps them across an expansion.
       const kept = new Map(g.el.graphData.nodes.map(n => [n.id, n]))
       next.nodes = next.nodes.map(n => kept.get(n.id) ?? n)
@@ -429,9 +451,37 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       expect(g.held()).toBe(0)
     })
 
+    it('holdOnArrival changed after mount: turned on, the next arrival holds; turned off, the one after holds nothing', async () => {
+      g = await make({ graphData: thesaurus(), loading: true })
+      const grow = (id: string) => {
+        const next = { nodes: [...g!.el.graphData.nodes], links: [...g!.el.graphData.links] }
+        next.nodes.push({ id: `syn:${id}`, word: id, relationType: 'synonym', val: 4, order: 1, rarity: 'common' })
+        next.links.push({ source: 'patience', target: `syn:${id}`, relationType: 'synonym', order: 1 })
+        return next
+      }
+      await g.set({ holdOnArrival: true })
+      await g.set({ graphData: grow('endurance') })
+      expect(g.held()).toBe(5)
+      await g.set({ loading: false })
+      expect(g.held()).toBe(0)
+      await g.set({ holdOnArrival: false, loading: true })
+      await g.set({ graphData: grow('fortitude') })
+      expect(g.held()).toBe(0)
+    })
+
+    it('labelSize: taken without harm; the words are shown and answer clicks as before', async () => {
+      g = await make({ graphData: thesaurus() })
+      await g.set({ labelSize: { mode: 'constant', basePx: 22, minPx: 16 } })
+      expect(g.shown()).toEqual(['escapement', 'patience', 'sim:calm', 'syn:forbearance', 'syn:tolerance'])
+      const seen = listen(g.el)
+      g.click('sim:calm')
+      expect(seen.map(([name]) => name)).toEqual(['mf-node-select'])
+      expect(seen[0][1]).toBe(byId(g.el, 'sim:calm'))
+    })
+
     it('holdOnArrival off: nothing is held when a newcomer arrives', async () => {
       g = await make({ graphData: thesaurus() })
-      const next = { ...thesaurus(), nodes: [...g.el.graphData.nodes, { id: 'endurance', word: 'endurance', relationType: 'synonym' as const, val: 4, order: 1 as const }] }
+      const next = { ...thesaurus(), nodes: [...g.el.graphData.nodes, { id: 'syn:endurance', word: 'endurance', relationType: 'synonym' as const, val: 4, order: 1 as const }] }
       await g.set({ graphData: next })
       expect(g.held()).toBe(0)
     })
@@ -466,16 +516,26 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
   describe('focusNode', () => {
     it('centres the camera on a word the graph holds and answers true', async () => {
       g = await make({ graphData: thesaurus() })
-      expect(g.el.focusNode('tolerance')).toBe(true)
-      expect(g.centredOn()).toBe('tolerance')
+      expect(g.el.focusNode('syn:tolerance')).toBe(true)
+      expect(g.centredOn()).toBe('syn:tolerance')
+    })
+
+    it('called before the graph is ready, answers true for a held word and centres on it once ready', async () => {
+      g = await make({ graphData: thesaurus() }, { loading: true })
+      expect(g.el.focusNode('syn:tolerance')).toBe(true)
+      expect(g.el.focusNode('nowhere')).toBe(false)
+      await g.finishLoading()
+      expect(g.centredOn()).toBe('syn:tolerance')
     })
 
     it('answers false for a word the graph does not hold, and leaves the camera be', async () => {
       g = await make({ graphData: thesaurus() })
-      g.el.focusNode('calm')
-      expect(g.centredOn()).toBe('calm')
+      g.el.focusNode('sim:calm')
+      expect(g.centredOn()).toBe('sim:calm')
       expect(g.el.focusNode('nowhere')).toBe(false)
-      expect(g.centredOn()).toBe('calm')
+      // A word is not an id: focusNode takes ids only.
+      expect(g.el.focusNode('calm')).toBe(false)
+      expect(g.centredOn()).toBe('sim:calm')
     })
   })
 
@@ -483,27 +543,32 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
     it('mf-node-select: a click opens a thesaurus word, with the word itself as the detail, once the double-click wait is over', async () => {
       g = await make({ graphData: thesaurus() })
       const seen = listen(g.el)
-      g.click('tolerance')
-      expect(seen).toEqual([['mf-node-select', byId(g.el, 'tolerance')]])
+      g.click('syn:tolerance')
+      expect(seen.map(([name]) => name)).toEqual(['mf-node-select'])
+      expect(seen[0][1]).toBe(byId(g.el, 'syn:tolerance'))
     })
 
     it('mf-node-navigate: a double click navigates and sends no select, a forest word too', async () => {
       const c = withForest()
       g = await make({ graphData: c.data, forest: c.overlay })
       const seen = listen(g.el)
-      g.doubleClick('tolerance')
+      g.doubleClick('syn:tolerance')
       g.doubleClick('varve')
       expect(seen).toEqual([
-        ['mf-node-navigate', byId(g.el, 'tolerance')],
+        ['mf-node-navigate', byId(g.el, 'syn:tolerance')],
         ['mf-forest-hover', { target: { kind: 'node', id: 'varve' } }],
         ['mf-node-navigate', byId(g.el, 'varve')],
       ])
+      // The graph's own node objects, not copies.
+      expect(seen[0][1]).toBe(byId(g.el, 'syn:tolerance'))
+      expect(seen[2][1]).toBe(byId(g.el, 'varve'))
     })
 
     it('mf-node-copy: a right click on a word copies it', async () => {
       g = await make({ graphData: thesaurus() })
       const seen = listen(g.el)
-      g.rightClick('forbearance')
+      g.rightClick('syn:forbearance')
+      // The word, not the id.
       expect(seen).toEqual([['mf-node-copy', { word: 'forbearance' }]])
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith('forbearance')
     })
@@ -516,7 +581,7 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       g.hover(null)
       g.hoverLink('lake sediment', 'varve')
       g.hover(null)
-      g.hover('tolerance')
+      g.hover('syn:tolerance')
       expect(seen).toEqual([
         ['mf-forest-hover', { target: { kind: 'node', id: 'keloid' } }],
         ['mf-forest-hover', { target: null }],
@@ -564,7 +629,7 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       const c = withForest()
       g = await make({ graphData: c.data, forest: c.overlay })
       const seen = listen(g.el)
-      g.click('tolerance')
+      g.click('syn:tolerance')
       g.click('keloid')
       g.clickLink('lake sediment', 'varve')
       expect(seen.filter(([name]) => name === 'chain-selected')).toEqual([])
