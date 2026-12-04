@@ -3,6 +3,8 @@ import type { DrawEdge, DrawNode, Frame, GlowMethod, NodeKind } from '../frame'
 import { LABEL_STYLES, placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
 import { createCanvasLayer, type CanvasLayer } from './canvas2d'
+import { pick } from '../pick'
+import { mulberry32 } from '@/lib/random'
 
 // A recording 2D context: every method call and every property set, in order.
 // measureText is a question, not a drawing, so it answers without recording.
@@ -458,5 +460,111 @@ describe('Pressed-Ring-Shows-The-Wait: a word waiting out a double click shows a
         }
       }
     }
+  })
+})
+
+describe('Labels-Paint-On-Top: every mark is painted, far to near, before any label', () => {
+  it('paints each word\'s mark in the frame\'s order, and every label after the last mark', () => {
+    const { layer, main } = mounted()
+    const frame = richFrame(layer.measure)
+    const log = drawLog(layer, main, frame)
+    // A mark's calls are centred on its word: an arc or a rect about (x, y), or the diamond's top point.
+    const owner = (e: unknown[]): number => frame.nodes.findIndex(n =>
+      (e[0] === 'arc' && e[1] === n.x && e[2] === n.y) ||
+      (e[0] === 'rect' && Math.abs((e[1] as number) + (e[3] as number) / 2 - n.x) < 1e-9 && Math.abs((e[2] as number) + (e[4] as number) / 2 - n.y) < 1e-9) ||
+      (e[0] === 'moveTo' && n.kind === 'unusual' && e[1] === n.x && e[2] === n.y - n.radius))
+    const firstAt = new Map<number, number>()
+    let lastMark = -1
+    log.forEach((e, i) => {
+      const w = owner(e)
+      if (w < 0) return
+      if (!firstAt.has(w)) firstAt.set(w, i)
+      lastMark = i
+    })
+    expect([...firstAt.keys()]).toEqual(frame.nodes.map((_, i) => i))
+    const firstLabel = log.findIndex(e => e[0] === 'arcTo' || (e[0] === '=' && e[1] === 'font'))
+    expect(firstLabel).toBeGreaterThan(0)
+    expect(lastMark).toBeLessThan(firstLabel)
+  })
+
+  it('paints nothing at all for a word at zero opacity, rings and label included', () => {
+    const { layer, main } = mounted()
+    const empty = drawLog(layer, main, { time: 0, nodes: [], edges: [], glow: 'full' })
+    for (const kind of ALL_KINDS) {
+      const n = node({ id: 'gone', x: 50, y: 50, radius: 8, kind, opacity: 0, selected: true, pressed: true, labelBox: { x: 60, y: 40, w: 50, h: 20 } })
+      expect(drawLog(layer, main, { time: 0, nodes: [n], edges: [], glow: 'full' }), kind).toEqual(empty)
+    }
+  })
+})
+
+describe('Pick-Follows-Paint: for any point, pick returns the word whose paint is on top', () => {
+  // What the canvas puts on top at a point, from the order the tests above pin:
+  // labels after every mark, and labels never overlap, so a label box holding the
+  // point is on top; otherwise the last mark in frame order (far to near) whose
+  // circle holds it, the circle being the bound every mark paints inside. Words
+  // at zero opacity paint nothing. Edges count as inside, as in pick.ts.
+  const inBox = (n: DrawNode, x: number, y: number) =>
+    n.labelBox !== null && x >= n.labelBox.x && x <= n.labelBox.x + n.labelBox.w && y >= n.labelBox.y && y <= n.labelBox.y + n.labelBox.h
+  const inCircle = (n: DrawNode, x: number, y: number) => (x - n.x) ** 2 + (y - n.y) ** 2 <= n.radius ** 2
+  function onTop(frame: Frame, x: number, y: number): DrawNode | null {
+    for (const n of frame.nodes) if (n.opacity > 0 && inBox(n, x, y)) return n
+    let top: DrawNode | null = null
+    for (const n of frame.nodes) if (n.opacity > 0 && inCircle(n, x, y)) top = n
+    return top
+  }
+
+  function crowd(seed: number, count: number, measure: MeasureText): Frame {
+    const rand = mulberry32(seed)
+    const nodes: DrawNode[] = []
+    for (let i = 0; i < count; i++) {
+      const kind = ALL_KINDS[Math.floor(rand() * ALL_KINDS.length)]
+      nodes.push(node({
+        id: `w${i}`, label: 'ab'.repeat(1 + Math.floor(rand() * 5)), kind,
+        x: rand() * 390, y: rand() * 700, radius: 2 + rand() * 16,
+        // Coarse depths, so ties are common: pick breaks them by frame order, as the canvas paints.
+        depth: Math.round(rand() * 12) * 25,
+        opacity: rand() < 0.12 ? 0 : 0.2 + rand() * 0.7,
+        labelOpacity: rand() < 0.12 ? 0 : 0.18 + rand() * 0.82,
+        lit: kind.startsWith('forest') && rand() < 0.3,
+        ghost: rand() < 0.15, selected: rand() < 0.05, pressed: rand() < 0.05,
+      }))
+    }
+    nodes.sort((p, q) => q.depth - p.depth)
+    nodes.forEach((n, i) => { n.index = i })
+    const frame: Frame = { time: 0, nodes, edges: [], glow: 'off' }
+    placeLabels(frame, measure, nodes[Math.floor(rand() * count)].id, { viewport: { width: 390, height: 700 } })
+    return frame
+  }
+
+  it('agrees with what the canvas paints on top, over 150 crowded frames', () => {
+    const { layer } = mounted()
+    const seen = { label: 0, circle: 0, labelOverNearerCircle: 0, none: 0, tie: 0 }
+    for (let seed = 1; seed <= 150; seed++) {
+      const frame = crowd(seed, 40 + (seed % 5) * 20, layer.measure)
+      const rand = mulberry32(seed * 7919)
+      // Placement's half of the bargain: a box only for a word whose label is painted.
+      for (const n of frame.nodes) if (n.labelBox) expect(n.opacity > 0 && (n.ghost || n.labelOpacity > 0), n.id).toBe(true)
+      const points: number[][] = []
+      for (const n of frame.nodes) {
+        points.push([n.x, n.y], [n.x + n.radius * 0.95, n.y], [n.x, n.y - n.radius])
+        const b = n.labelBox
+        if (b) points.push([b.x + b.w / 2, b.y + b.h / 2], [b.x, b.y], [b.x + b.w, b.y + b.h], [b.x + 1, b.y + b.h / 2])
+      }
+      for (let k = 0; k < 200; k++) points.push([rand() * 390, rand() * 700])
+      for (const [x, y] of points) {
+        const want = onTop(frame, x, y)
+        expect(pick(frame, x, y)?.id ?? null, `seed ${seed} at ${x},${y}`).toBe(want?.id ?? null)
+        if (!want) seen.none++
+        else if (inBox(want, x, y)) {
+          seen.label++
+          if (frame.nodes.some(n => n.opacity > 0 && n.depth < want.depth && inCircle(n, x, y))) seen.labelOverNearerCircle++
+        } else {
+          seen.circle++
+          if (frame.nodes.some(n => n !== want && n.opacity > 0 && n.depth === want.depth && inCircle(n, x, y))) seen.tie++
+        }
+      }
+    }
+    // Each kind of answer really happened.
+    for (const [kind, count] of Object.entries(seen)) expect(count, kind).toBeGreaterThan(20)
   })
 })

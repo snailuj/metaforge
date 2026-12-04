@@ -415,8 +415,9 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
           if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
         }
       }
-      for (const n of nodes) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
-      for (const n of nodes) if (n.labelBox) drawLabel(c, n, frame.glow)
+      // A word at zero opacity is not drawn at all, rings and label included, as pick.ts skips it.
+      for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
+      for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame.glow)
       c.restore()
     },
 

@@ -185,7 +185,10 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
     n.labelBox = null
     const hovered = n.id === hoverId
     tier[i] = isCentre(n) ? TIER.centre : n.lit ? TIER.lit : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
-    if (!n.label || (n.ghost && !hovered && tier[i] > TIER.lit) || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
+    // A word at zero opacity is not drawn, and a label at zero opacity is not seen
+    // (a ghost's label shows in full while it has one), so neither takes a box.
+    const unseen = !(n.opacity > 0) || !(n.ghost || n.labelOpacity > 0)
+    if (!n.label || unseen || (n.ghost && !hovered && tier[i] > TIER.lit) || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
     order.push(i)
   }
   // Ties fall to the nearer word, then to frame order, so equal frames place equally.
