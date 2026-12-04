@@ -74,5 +74,45 @@ run_check "$H"; first="$RC"; run_check "$H"
 [ -s "${H}/rustup.calls" ] || fail "the check never asked rustup anything"
 grep -qE "^(toolchain install|target add|component add|update|default|self)" "${H}/rustup.calls" && fail "the check installed something" || ok "never calls an installing rustup subcommand"
 
+echo "== build_wasm_or_warn (production, while the canvas renderer is behind its switch)"
+# The web dir holds physics-wasm; a fake npm records each call and where it ran.
+WEB="$T"
+fake_npm() { # <home> <exit code>
+    cat > "${1}/.cargo/bin/npm" <<SH
+#!/bin/sh
+echo "\$(pwd) \$*" >> "${1}/npm.calls"
+exit $2
+SH
+    chmod +x "${1}/.cargo/bin/npm"
+}
+run_build() { # <home> -> sets OUT and RC
+    OUT="$(HOME="$1" PATH="${1}/.cargo/bin:/usr/bin:/bin" bash -c ". '${HERE}/wasm-host.sh'; build_wasm_or_warn '${WEB}'" 2>&1)"
+    RC=$?
+}
+
+H="$(fake_home "1.97.0-x86_64-unknown-linux-gnu" "wasm32-unknown-unknown")"; fake_npm "$H" 0
+run_build "$H"
+[ "$RC" = 0 ] && ok "passes when the toolchain is there and the build works" || fail "rc=$RC: $OUT"
+grep -qx "${WEB} run build:wasm" "${H}/npm.calls" 2>/dev/null && ok "builds the physics engine from the web dir" || fail "npm calls: $(cat "${H}/npm.calls" 2>/dev/null)"
+
+H="$(fake_home "" "" "" no-rustup)"; fake_npm "$H" 0
+run_build "$H"
+[ "$RC" = 0 ] && ok "carries on without Rust" || fail "failed without Rust: rc=$RC"
+case "$OUT" in *"WARNING"*"canvas renderer will not load"*) ok "warns that the canvas renderer will not load";; *) fail "message: $OUT";; esac
+[ -e "${H}/npm.calls" ] && fail "ran npm without a toolchain" || ok "builds nothing without a toolchain"
+
+H="$(fake_home "1.97.0-x86_64-unknown-linux-gnu" "wasm32-unknown-unknown")"; fake_npm "$H" 1
+run_build "$H"
+[ "$RC" != 0 ] && ok "fails when the toolchain is there but the build fails" || fail "a failed build passed"
+
+echo "== production deploy"
+PROD="${HERE}/../production/deploy.sh"
+wasm_line="$(grep -n 'build_wasm_or_warn ' "$PROD" | head -n1 | cut -d: -f1)"
+build_line="$(grep -n '^npm run build$' "$PROD" | head -n1 | cut -d: -f1)"
+[ -n "$wasm_line" ] && [ -n "$build_line" ] && [ "$wasm_line" -lt "$build_line" ] \
+    && ok "builds the physics engine, or warns, before the frontend build" \
+    || fail "build_wasm_or_warn line '${wasm_line}', npm run build line '${build_line}'"
+grep -q 'wasm-host.sh' "$PROD" && ok "sources the wasm toolchain check" || fail "does not source wasm-host.sh"
+
 echo ""
 [ "$FAILS" = 0 ] && echo "All passed" || { echo "${FAILS} failed"; exit 1; }

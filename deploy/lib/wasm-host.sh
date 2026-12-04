@@ -48,3 +48,23 @@ check_wasm_toolchain() {
     fi
     echo "Rust ${channel} with ${WASM_TARGET} found"
 }
+
+# build_wasm_or_warn <web dir>
+# For production while the canvas renderer is behind its switch (off unless a browser sets
+# localStorage mf-canvas-graph to 1). With the toolchain, builds the physics engine, and a
+# build that starts and fails is an error. Without it, warns and returns 0, so a host
+# without Rust still deploys the default renderer. Run it before `npm run build`, which
+# bundles the module only if it is there.
+build_wasm_or_warn() {
+    local web="$1"
+    if check_wasm_toolchain "${web}/physics-wasm"; then
+        (cd "$web" && npm run build:wasm)
+        return
+    fi
+    cat >&2 <<WARN
+WARNING: the physics engine was not built, so the canvas renderer will not load on this host.
+The default renderer is unaffected; the canvas one is off unless a browser sets
+localStorage mf-canvas-graph to 1. To build it, set up the toolchain as above and deploy again.
+WARN
+    return 0
+}

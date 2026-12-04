@@ -1,0 +1,464 @@
+// The canvas layer: draws a frame on a 2D canvas and does nothing else. It never
+// reads graph state, runs physics or answers clicks. Everything it draws comes
+// from the frame, so the same frame always gives the same picture.
+//
+// Order: lines (lit ones last), then word marks far to near, then labels at the
+// boxes label placement chose (labels.ts), so text is never under a line or a mark.
+// Every drawn word paints its mark, a pill word too (the pill covers it).
+//
+// Extent: a mark paints inside its word's radius, strokes and rings included, so
+// the circle pick hits (pick.ts) holds everything the mark paints. The selection
+// and pressed rings sit at the edge and the mark shrinks inside them. The frame
+// sets the least radius (MIN_MARK_RADIUS), so pick sees it too.
+//
+// Depth: far marks and lines fade toward DEPTH_FADE of their opacity, measured
+// across the frame's own nearest and farthest words. Labels do not fade with
+// depth, so text keeps its contrast; lit and central words do not either.
+//
+// Line width is not scaled by perspective. The frame's widths are flat CSS
+// pixels and stay so: a canvas line has one width along its length, and a line
+// cut at the near plane would take its scale from a point at the viewer's eye.
+// Thin flat lines are also the mockup's look. Depth reads from the fade instead.
+
+import type { DrawEdge, DrawNode, GlowMethod, Layer, NodeKind } from '../frame'
+import { LABEL_STYLES, SELECT_RING, type MeasureText } from '../labels'
+import { FOREST_COLOURS, NODE_COLOURS, withAlpha } from '../colours'
+
+/** An offscreen surface for a pre-drawn glow. */
+export interface SpriteTarget {
+  canvas: CanvasImageSource
+  ctx: CanvasRenderingContext2D
+}
+
+export interface CanvasLayerOptions {
+  /** The 2D context of the layer's canvas. Tests pass a recording stub. */
+  context?: (canvas: HTMLCanvasElement) => CanvasRenderingContext2D | null
+  /** Builds an offscreen surface for a glow sprite, in device pixels. Tests pass a stub. */
+  makeCanvas?: (widthPx: number, heightPx: number) => SpriteTarget
+  /** Fires `loadingdone` when web fonts arrive, so widths are measured again. Defaults to document.fonts. */
+  fonts?: EventTarget | null
+  /** Called after a late web font has made the measured widths stale, so the owner can place labels again. Never called after destroy. */
+  onMeasureChange?: () => void
+}
+
+export interface CanvasLayer extends Layer {
+  /** Width of a label's text in its font, CSS pixels: hand it to placeLabels. Works once mounted. */
+  measure: MeasureText
+}
+
+// Mirrors of tokens in styles/tokens.css; a canvas cannot read CSS custom properties.
+const INK = {
+  onGold: '#1a1a2e', // --colour-bg-primary
+  text: '#e8e0d4', // --colour-text-primary
+  plate: 'rgba(8, 18, 30, 0.94)', // --colour-forest-label-bg-strong
+  halo: 'rgba(10, 22, 36, 0.86)', // --colour-forest-label-bg
+  branchDim: 'rgba(92, 200, 224, 0.4)', // --colour-forest-branch-dim
+} as const
+
+/** Opacity left on the farthest mark and line, as a share of their own. */
+const DEPTH_FADE = 0.45
+/** Width of the selection and pressed rings round a mark, CSS pixels; thinner on a small mark. */
+const RING = 2
+/** Clear space between a ring and what it encloses. */
+const RING_GAP = 1
+/** How far a pressed pill's outline sits inside the pill, and its width. */
+const PRESS_INSET = 2.5
+const PRESS_WIDTH = 1.5
+/** Shortest arrowhead drawn, CSS pixels: the frame's 3.5 is too small to read flat. */
+const MIN_ARROW = 6
+/** Where along a line its arrowhead sits, as the old renderer placed it. */
+const ARROW_AT = 0.92
+const SPARK_RADIUS = 1.5
+/** Sparks are brighter than the line they run along. */
+const SPARK_BOOST = 1.6
+const HALO_WIDTH = 4
+
+// Glow, as the speed test drew it (perf/draw.ts): 'full' is the canvas's live
+// blur, 'sprite' a halo painted once per pill size and stamped, 'off' none.
+// Lines glow only under live blur; a stamped halo fits a pill, not a line.
+interface Glow {
+  /** Tells glows apart in a sprite's key. */
+  id: number
+  /** CSS pixels. */
+  blur: number
+  /** A hex colour; the halo's own stops set its transparency. */
+  colour: string
+  /** The colour live blur casts. */
+  shadow: string
+}
+const GLOW = {
+  centre: { id: 0, blur: 18, colour: NODE_COLOURS.central, shadow: withAlpha(NODE_COLOURS.central, 0.5) },
+  lit: { id: 1, blur: 12, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
+  line: { id: 2, blur: 10, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
+} as const satisfies Record<string, Glow>
+/** Pill widths share a sprite per step of this many CSS pixels; each stamp is stretched to its own pill. */
+const SPRITE_STEP = 16
+/** Sprites kept at once. One per glow, pill height and width step: far fewer than this on any screen. */
+const MAX_SPRITES = 64
+
+const TAU = Math.PI * 2
+const isCentre = (kind: NodeKind) => kind === 'central' || kind === 'forest-source'
+
+function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const r = Math.min(h, w) / 2
+  c.beginPath()
+  c.moveTo(x + r, y)
+  c.arcTo(x + w, y, x + w, y + h, r)
+  c.arcTo(x + w, y + h, x, y + h, r)
+  c.arcTo(x, y + h, x, y, r)
+  c.arcTo(x, y, x + w, y, r)
+  c.closePath()
+}
+
+/** A ring whose outer edge is at radius r, so its stroke stays inside r. Returns the radius left inside it. */
+function ring(c: CanvasRenderingContext2D, x: number, y: number, r: number, colour: string): number {
+  const lw = Math.min(RING, r / 2)
+  c.lineWidth = lw
+  c.strokeStyle = colour
+  c.beginPath()
+  c.arc(x, y, r - lw / 2, 0, TAU)
+  c.stroke()
+  return r - lw - RING_GAP
+}
+
+/** The word's shape, with its outer edge at radius r. */
+function drawShape(c: CanvasRenderingContext2D, n: DrawNode, r: number): void {
+  c.fillStyle = n.colour
+  c.strokeStyle = n.colour
+  c.beginPath()
+  switch (n.kind) {
+    case 'unusual':
+      c.moveTo(n.x, n.y - r)
+      c.lineTo(n.x + r, n.y)
+      c.lineTo(n.x, n.y + r)
+      c.lineTo(n.x - r, n.y)
+      c.closePath()
+      c.fill()
+      return
+    case 'rare': {
+      const lw = Math.min(r / 2, Math.max(1, r * 0.4))
+      c.lineWidth = lw
+      c.arc(n.x, n.y, r - lw / 2, 0, TAU)
+      c.stroke()
+      c.beginPath()
+      c.arc(n.x, n.y, Math.min(r - lw, Math.max(0.8, r * 0.35)), 0, TAU)
+      c.fill()
+      return
+    }
+    case 'forest-hop': {
+      // Corners on the circle.
+      const h = r / Math.SQRT2
+      c.rect(n.x - h, n.y - h, 2 * h, 2 * h)
+      c.fill()
+      return
+    }
+    case 'forest-endpoint': {
+      // Seen when its pill gave way: a ring where the pill would be.
+      const lw = Math.min(1.4, r / 2)
+      c.lineWidth = lw
+      c.arc(n.x, n.y, r - lw / 2, 0, TAU)
+      c.stroke()
+      return
+    }
+    default:
+      c.arc(n.x, n.y, r, 0, TAU)
+      c.fill()
+  }
+}
+
+/** The mark, with its selection ring outermost, then the pressed ring, then the shape inside both. */
+function drawMark(c: CanvasRenderingContext2D, n: DrawNode, alpha: number): void {
+  let r = n.radius
+  if (n.selected || n.pressed) {
+    c.globalAlpha = 1
+    if (n.selected) r = ring(c, n.x, n.y, r, FOREST_COLOURS.live)
+    if (n.pressed && r > 0) r = ring(c, n.x, n.y, r, INK.text)
+  }
+  if (!(r > 0)) return
+  c.globalAlpha = alpha
+  drawShape(c, n, r)
+}
+
+function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number, w: number, h: number, colour: string, halo: boolean): void {
+  const style = LABEL_STYLES[n.kind]
+  const mid = y + h / 2
+  c.font = style.font
+  c.textBaseline = 'middle'
+  if (halo) {
+    c.lineWidth = HALO_WIDTH
+    c.lineJoin = 'round'
+    c.strokeStyle = INK.halo
+  }
+  // The text sits against the box's right inner edge and the mark against its
+  // left, so drawing needs no measuring and cannot disagree with placement.
+  if (n.mark) {
+    c.textAlign = 'left'
+    if (halo) c.strokeText(n.mark, x + style.padX, mid)
+    c.fillStyle = FOREST_COLOURS.live
+    c.fillText(n.mark, x + style.padX, mid)
+  }
+  c.textAlign = 'right'
+  if (halo) c.strokeText(n.label, x + w - style.padX, mid)
+  c.fillStyle = colour
+  c.fillText(n.label, x + w - style.padX, mid)
+}
+
+const defaultContext = (canvas: HTMLCanvasElement) => canvas.getContext('2d')
+
+function defaultMakeCanvas(widthPx: number, heightPx: number): SpriteTarget {
+  const canvas = document.createElement('canvas')
+  canvas.width = widthPx
+  canvas.height = heightPx
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas layer: no 2D context for a glow sprite')
+  return { canvas, ctx }
+}
+
+export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer {
+  const getContext = options.context ?? defaultContext
+  const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
+  const sprites = new Map<number, SpriteTarget>()
+  const widths = new Map<NodeKind, Map<string, number>>()
+  const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
+  // A width measured in a fallback font is wrong once the web font arrives.
+  const forgetWidths = () => {
+    widths.clear()
+    options.onMeasureChange?.()
+  }
+  let canvas: HTMLCanvasElement | null = null
+  let ctx: CanvasRenderingContext2D | null = null
+  let width = 0
+  let height = 0
+  let pixelRatio = 1
+  // The depth range of the frame being drawn, set at the start of each draw.
+  let nearest = 0
+  let depthSpan = 0
+
+  /** Share of its opacity a mark or line keeps at this depth: 1 at the nearest word, DEPTH_FADE at the farthest. */
+  const fade = (depth: number) => (depthSpan > 0 ? 1 - (1 - DEPTH_FADE) * ((depth - nearest) / depthSpan) : 1)
+  // A missing end is behind the viewer, so nearer than any drawn word.
+  const endFade = (nodes: readonly DrawNode[], i: number) => (i >= 0 ? fade(nodes[i].depth) : 1)
+
+  function measure(text: string, kind: NodeKind): number {
+    if (!ctx) throw new Error('canvas layer: measure called before mount')
+    let byText = widths.get(kind)
+    if (!byText) {
+      byText = new Map()
+      widths.set(kind, byText)
+    }
+    let w = byText.get(text)
+    if (w === undefined) {
+      ctx.font = LABEL_STYLES[kind].font
+      w = ctx.measureText(text).width
+      byText.set(text, w)
+    }
+    return w
+  }
+
+  /**
+   * A pill's halo, painted once at this pixel ratio for its glow, height and
+   * width step: a radial gradient stretched to the pill's shape. The caller
+   * stretches it the last few pixels to the pill's own width.
+   */
+  function sprite(w: number, h: number, glow: Glow): CanvasImageSource {
+    const margin = glow.blur * 2
+    const step = Math.max(1, Math.ceil(w / SPRITE_STEP))
+    const height = Math.ceil(h)
+    const key = (step * 1024 + height) * 4 + glow.id
+    let target = sprites.get(key)
+    if (!target) {
+      // The oldest goes first, so a screen with fewer sizes than the cap never rebuilds one.
+      if (sprites.size >= MAX_SPRITES) sprites.delete(sprites.keys().next().value!)
+      const cssW = step * SPRITE_STEP + 2 * margin
+      const cssH = height + 2 * margin
+      target = makeCanvas(Math.ceil(cssW * pixelRatio), Math.ceil(cssH * pixelRatio))
+      const g = target.ctx
+      g.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+      g.translate(cssW / 2, cssH / 2)
+      g.scale(cssW / 2, cssH / 2)
+      const grad = g.createRadialGradient(0, 0, 0, 0, 0, 1)
+      grad.addColorStop(0, withAlpha(glow.colour, 0.7))
+      grad.addColorStop(Math.min(0.9, (height / cssH) * 0.9), withAlpha(glow.colour, 0.5))
+      grad.addColorStop(1, withAlpha(glow.colour, 0))
+      g.fillStyle = grad
+      g.fillRect(-1, -1, 2, 2)
+      sprites.set(key, target)
+    }
+    return target.canvas
+  }
+
+  /** Fill the current path with the pill's glow behind it, by the frame's method. */
+  function fillGlowing(c: CanvasRenderingContext2D, method: GlowMethod, glow: Glow | null, x: number, y: number, w: number, h: number): void {
+    if (glow && method === 'sprite') {
+      const margin = glow.blur * 2
+      c.drawImage(sprite(w, h, glow), x - margin, y - margin, w + 2 * margin, h + 2 * margin)
+    } else if (glow && method === 'full') {
+      // Live blur ignores the canvas transform, so it is given in device pixels.
+      c.shadowBlur = glow.blur * pixelRatio
+      c.shadowColor = glow.shadow
+    }
+    c.fill()
+    if (glow && method === 'full') c.shadowBlur = 0
+  }
+
+  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, time: number, method: GlowMethod): void {
+    c.globalAlpha = alpha
+    c.strokeStyle = e.colour
+    c.lineWidth = e.width
+    c.beginPath()
+    c.moveTo(e.x1, e.y1)
+    c.lineTo(e.x2, e.y2)
+    const blur = e.lit && method === 'full'
+    if (blur) {
+      c.shadowBlur = GLOW.line.blur * pixelRatio
+      c.shadowColor = GLOW.line.shadow
+    }
+    c.stroke()
+    if (blur) c.shadowBlur = 0
+    const dx = e.x2 - e.x1
+    const dy = e.y2 - e.y1
+    const length = Math.hypot(dx, dy)
+    // An arrow points at word b; with b behind the viewer there is nothing to point at.
+    if (e.arrow > 0 && e.b >= 0 && length > 0) {
+      const l = Math.max(e.arrow, MIN_ARROW)
+      const ux = dx / length, uy = dy / length
+      const tx = e.x1 + dx * ARROW_AT, ty = e.y1 + dy * ARROW_AT
+      const bx = tx - ux * l, by = ty - uy * l
+      const half = l * 0.4
+      c.fillStyle = e.colour
+      c.beginPath()
+      c.moveTo(tx, ty)
+      c.lineTo(bx - uy * half, by + ux * half)
+      c.lineTo(bx + uy * half, by - ux * half)
+      c.closePath()
+      c.fill()
+    }
+    if (e.particles > 0) {
+      c.globalAlpha = Math.min(1, alpha * SPARK_BOOST)
+      c.fillStyle = FOREST_COLOURS.spark
+      c.beginPath()
+      for (let k = 0; k < e.particles; k++) {
+        const t0 = (k + 0.5) / e.particles + time * e.particleSpeed
+        const t = t0 - Math.floor(t0)
+        const px = e.x1 + dx * t, py = e.y1 + dy * t
+        c.moveTo(px + SPARK_RADIUS, py)
+        c.arc(px, py, SPARK_RADIUS, 0, TAU)
+      }
+      c.fill()
+    }
+  }
+
+  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, method: GlowMethod): void {
+    const box = n.labelBox!
+    const inset = n.selected ? SELECT_RING : 0
+    const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
+    // Label placement gives a ghost a box only while it is hovered (or lit), and then it shows in full.
+    // For the forest step: a lit ghost's label ignores the pending (0.75) and fading opacity that
+    // labelOpacity carries; the old renderer scaled it (mf-force-graph.ts:513-519).
+    c.globalAlpha = n.ghost ? 1 : n.labelOpacity
+    if (isCentre(n.kind)) {
+      roundedBox(c, x, y, w, h)
+      c.fillStyle = n.colour
+      fillGlowing(c, method, GLOW.centre, x, y, w, h)
+      drawText(c, n, x, y, w, h, INK.onGold, false)
+    } else if (n.kind === 'forest-endpoint') {
+      roundedBox(c, x, y, w, h)
+      c.fillStyle = INK.plate
+      fillGlowing(c, method, n.lit ? GLOW.lit : null, x, y, w, h)
+      c.lineWidth = n.lit ? 1.8 : 1.1
+      c.strokeStyle = n.lit ? FOREST_COLOURS.spark : INK.branchDim
+      c.stroke()
+      drawText(c, n, x, y, w, h, n.colour, false)
+    } else {
+      const colour = n.kind === 'forest-hop' ? (n.lit ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hopLabel) : n.colour
+      drawText(c, n, x, y, w, h, colour, true)
+    }
+    if (n.pressed && LABEL_STYLES[n.kind].pill) {
+      // Dark on the gold pill, light on the dark plate: either way unlike the gold selection ring.
+      c.lineWidth = PRESS_WIDTH
+      c.strokeStyle = isCentre(n.kind) ? INK.onGold : INK.text
+      roundedBox(c, x + PRESS_INSET, y + PRESS_INSET, w - 2 * PRESS_INSET, h - 2 * PRESS_INSET)
+      c.stroke()
+    }
+    if (n.selected) {
+      c.globalAlpha = 1
+      c.lineWidth = 2
+      c.strokeStyle = FOREST_COLOURS.live
+      roundedBox(c, box.x + 1, box.y + 1, box.w - 2, box.h - 2)
+      c.stroke()
+    }
+  }
+
+  return {
+    measure,
+
+    mount(host) {
+      canvas = document.createElement('canvas')
+      canvas.style.display = 'block'
+      ctx = getContext(canvas)
+      if (!ctx) throw new Error('canvas layer: this browser gave no 2D canvas context')
+      host.appendChild(canvas)
+      fonts?.addEventListener('loadingdone', forgetWidths)
+    },
+
+    resize(w, h, ratio) {
+      if (!canvas) {
+        console.warn('canvas layer: ignored a resize before mount; size it again once mounted')
+        return
+      }
+      const valid = (v: number) => v > 0 && Number.isFinite(v)
+      if (!(valid(w) && valid(h) && valid(ratio))) {
+        console.warn('canvas layer: ignored a resize to', w, h, 'at pixel ratio', ratio)
+        return
+      }
+      // Sprites are painted at one sharpness; a new ratio needs them painted again.
+      if (ratio !== pixelRatio) sprites.clear()
+      width = w
+      height = h
+      pixelRatio = ratio
+      canvas.width = Math.max(1, Math.round(w * ratio))
+      canvas.height = Math.max(1, Math.round(h * ratio))
+      canvas.style.width = `${w}px`
+      canvas.style.height = `${h}px`
+    },
+
+    draw(frame) {
+      const c = ctx
+      if (!c) return
+      const nodes = frame.nodes
+      let far = -Infinity
+      nearest = Infinity
+      for (const n of nodes) {
+        if (n.depth < nearest) nearest = n.depth
+        if (n.depth > far) far = n.depth
+      }
+      depthSpan = far - nearest
+
+      c.save()
+      c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+      c.clearRect(0, 0, width, height)
+      // Two passes, unlit then lit, so lit lines sit over the rest.
+      for (let pass = 0; pass < 2; pass++) {
+        const lit = pass === 1
+        for (const e of frame.edges) {
+          if (e.lit !== lit) continue
+          const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
+          if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
+        }
+      }
+      // A word at zero opacity is not drawn at all, rings and label included, as pick.ts skips it.
+      for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
+      for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame.glow)
+      c.restore()
+    },
+
+    destroy() {
+      fonts?.removeEventListener('loadingdone', forgetWidths)
+      canvas?.remove()
+      canvas = null
+      ctx = null
+      widths.clear()
+      sprites.clear()
+    },
+  }
+}

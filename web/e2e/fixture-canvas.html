@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Canvas layer e2e fixture</title>
+    <!-- An empty icon, so a full browser does not ask for /favicon.ico and log the 404 as an error. -->
+    <link rel="icon" href="data:," />
+    <style>
+      html, body { margin: 0; height: 100%; background: #1a1a2e; }
+      #host { position: absolute; top: 0; left: 0; width: 800px; height: 600px; }
+    </style>
+  </head>
+  <body>
+    <div id="host"></div>
+    <script type="module">
+      import { createCanvasLayer } from '/src/graph/render/canvas2d.ts'
+      import { placeLabels } from '/src/graph/labels.ts'
+      import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '/src/graph/colours.ts'
+
+      const W = 800
+      const H = 600
+      const host = document.getElementById('host')
+      const layer = createCanvasLayer()
+      layer.mount(host)
+
+      const node = (over) => ({
+        index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: RARITY_COLOURS.common,
+        opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
+        labelOpacity: 1, labelBox: null, ...over,
+      })
+
+      // One of each look, far to near: rarity shapes, forest pills and hops, a ghost, a selection, a pressed word.
+      function fixedFrame(glow) {
+        const nodes = [
+          node({ id: 'distant', x: 700, y: 80, depth: 480, radius: 1.5, kind: 'rare', colour: RARITY_COLOURS.rare }),
+          node({ id: 'glimpse', x: 620, y: 520, depth: 400, radius: 2, ghost: true, opacity: 0.2, labelOpacity: 0.3 }),
+          node({ id: 'ember', x: 540, y: 200, depth: 300, radius: 2.5, kind: 'forest-hop', colour: FOREST_COLOURS.hop }),
+          node({ id: 'kindle', x: 470, y: 340, depth: 280, radius: 2.5, kind: 'forest-hop', colour: FOREST_COLOURS.hop, lit: true }),
+          node({ id: 'wildfire', x: 640, y: 290, depth: 260, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, mark: '✦', lit: true }),
+          node({ id: 'hearth', x: 600, y: 420, depth: 250, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, selected: true }),
+          node({ id: 'cinder', x: 260, y: 480, depth: 240, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, pending: true, opacity: 0.63, labelOpacity: 0.75 }),
+          node({ id: 'blaze', x: 200, y: 170, depth: 200, radius: 3, kind: 'unusual', colour: RARITY_COLOURS.unusual }),
+          node({ id: 'flame', x: 310, y: 120, depth: 150, radius: 3 }),
+          node({ id: 'fire', x: 400, y: 300, depth: 120, radius: 5, kind: 'central', colour: NODE_COLOURS.central }),
+          node({ id: 'spark', x: 330, y: 390, depth: 40, radius: 7, pressed: true }),
+        ].map((n, i) => ({ ...n, index: i }))
+        const at = (id) => nodes.findIndex(n => n.id === id)
+        const edge = (a, b, over = {}) => ({
+          a, b, x1: a >= 0 ? nodes[a].x : -40, y1: a >= 0 ? nodes[a].y : 650, x2: nodes[b].x, y2: nodes[b].y,
+          colour: '#e8e0d4', opacity: 0.09, width: 1, lit: false, arrow: 0, particles: 0, particleSpeed: 0, ...over,
+        })
+        const c = at('fire')
+        const lit = { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }
+        const branch = { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1 }
+        const edges = [
+          edge(c, at('distant')), edge(c, at('flame')), edge(c, at('blaze')), edge(c, at('glimpse'), { width: 0.3, opacity: 0.03 }),
+          edge(-1, at('spark')),
+          edge(c, at('kindle'), lit), edge(at('kindle'), at('wildfire'), lit),
+          edge(c, at('ember'), { ...branch, particles: 2, particleSpeed: 0.00027 }),
+          edge(at('ember'), at('hearth'), { ...branch, arrow: 3.5 }),
+          edge(c, at('cinder'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 1.1, flicker: 0.5 }),
+        ]
+        const frame = { time: 1234, nodes, edges, glow }
+        placeLabels(frame, layer.measure, 'glimpse', { viewport: { width: W, height: H } })
+        return frame
+      }
+
+      function pixels() {
+        const canvas = host.querySelector('canvas')
+        return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+      }
+
+      window.mfCanvas = {
+        /** Draws the fixed frame twice (and a nudged copy once) and compares the pixels. */
+        drawTwice(glow, pixelRatio) {
+          layer.resize(W, H, pixelRatio)
+          layer.draw(fixedFrame(glow))
+          const first = pixels()
+          layer.draw(fixedFrame(glow))
+          const second = pixels()
+          let differing = 0
+          let painted = 0
+          for (let i = 0; i < first.length; i++) if (first[i] !== second[i]) differing++
+          for (let i = 3; i < first.length; i += 4) if (first[i] > 0) painted++
+          const nudged = fixedFrame(glow)
+          nudged.nodes[at(nudged, 'flame')].x += 3
+          layer.draw(nudged)
+          const third = pixels()
+          let changed = 0
+          for (let i = 0; i < first.length; i++) if (first[i] !== third[i]) changed++
+          return { bytes: first.length, differing, painted, changed }
+        },
+        show(glow, pixelRatio) {
+          layer.resize(W, H, pixelRatio)
+          layer.draw(fixedFrame(glow))
+        },
+      }
+      const at = (frame, id) => frame.nodes.findIndex(n => n.id === id)
+      window.mfReady = true
+    </script>
+  </body>
+</html>

@@ -20,6 +20,13 @@ describe('loadWasmBytes', () => {
     expect(Array.from(await loadWasmBytes(undefined, reply(new Uint8Array(MAGIC))))).toEqual(MAGIC)
   })
 
+  it('fetches the address it is given, as the app does with its bundled copy', async () => {
+    const asked: string[] = []
+    const fetchFn = (async (url: string) => { asked.push(url); return new Response(new Uint8Array(MAGIC)) }) as unknown as typeof fetch
+    expect(Array.from(await loadWasmBytes(undefined, fetchFn, '/assets/physics-abc.wasm'))).toEqual(MAGIC)
+    expect(asked).toEqual(['/assets/physics-abc.wasm'])
+  })
+
   it('names the build command when the dev server has no such file', async () => {
     await expect(loadWasmBytes(undefined, reply('missing', { status: 404 }))).rejects.toThrow(/npm run build:wasm/)
   })

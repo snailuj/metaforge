@@ -6,11 +6,13 @@ import type { ForceGraph3DInstance } from '3d-force-graph'
 import { guardOrbitPointerUp } from '@/graph/orbit-guard'
 import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/graph/types'
 import { relationReach, resolveEndpoint } from '@/graph/transform'
-import { ghostFade, ghostAlphas } from '@/graph/ghost-fade'
+import { ghostAlphas, ghostFadesFor } from '@/graph/ghost-fade'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS, withAlpha } from '@/graph/colours'
 import { makeLabelRenderer, makeLabelObject, makeGroundLabel, syncLabelVisibility, DEFAULT_LABEL_SIZE, type LabelSizeConfig, type LabelStyle, type BacklinkRow } from '@/graph/label-layer'
 import { forestDepthForce, FOREST_FADE_MS, FOREST_LINK_DISTANCE, FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { arrivals, holdSettled, releaseHeld, seedArrivals, shouldRelease, type SimNode } from '@/graph/growth'
+import { flickerKey, stepFlicker, FLICKER_ALPHA, STREAM_TICK_MS, type FlickerSpell } from '@/graph/flicker'
+import { copyWord, emit, emitWordSelect, forestFramePadding, forestHoverGate, forestLanded, linkTarget, FOREST_FRAME_AT_MS } from '@/graph/events'
 import type { ChainRecord, JudgementRecord } from '../types/grading'
 import { normaliseJudgement } from '../types/grading'
 
@@ -32,18 +34,8 @@ const HOLD_MAX_QUIET_MS = 6000
 const FOREST_EDGE_THESAURUS = 'rgba(232, 224, 212, 0.05)'
 const FOREST_EDGE_THESAURUS_DIM = 'rgba(232, 224, 212, 0.03)'
 const FOREST_NODE_VAL = { endpoint: 18, hop: 1.5 } as const
-// Framing after a new forest lands: once the warm-up has spread it, then
-// again as it settles. Padding keeps the burst clear of the side panels.
-const FOREST_FRAME_AT_MS = [900, 3200]
-const FOREST_FRAME_PADDING = { wide: 110, narrow: 30 }
 const LIVE_MARK = '\u2726'
 const GROUND_LABEL_AT = 0.36 // along the link, from its source
-// Streamed forest: unjudged links flicker like lightning. Each one holds a
-// random brightness for a random short spell and sometimes throws a spark.
-const STREAM_TICK_MS = 90
-const FLICKER_HOLD_MS = { min: 60, max: 260 }
-const FLICKER_ALPHA = { min: 0.08, max: 1 }
-const FLICKER_SPARK_CHANCE = 0.35
 // Reduced motion: a pending link is a still, dotted line (particles that never move).
 const STILL_DOTS = 6
 const PARTICLE_SPEED = 0.0045
@@ -92,6 +84,15 @@ interface GradeNode {
 }
 
 interface Vec3 { x: number; y: number; z: number }
+
+/** Where the library has put a node, or false before it has. */
+const placedAt = (n: GraphNode, out: Vec3): boolean => {
+  if (n.x === undefined || n.y === undefined || n.z === undefined) return false
+  out.x = n.x
+  out.y = n.y
+  out.z = n.z
+  return true
+}
 
 // Grade-mode graph link — retains originating chain signature for colouring
 interface GradeLink {
@@ -309,11 +310,10 @@ export class MfForceGraph extends LitElement {
   private reducedMotion = false
   // pointerType of the latest pointer on the canvas; a touch never sets hover.
   private lastPointerType = 'mouse'
-  private forestHoverActive = false
   private forestFrameTimers: ReturnType<typeof setTimeout>[] = []
   private streamTimer: ReturnType<typeof setTimeout> | null = null
   // Current flicker brightness of each pending link, keyed by its forest ends.
-  private flicker = new Map<string, { alpha: number; until: number }>()
+  private flicker: ReadonlyMap<string, FlickerSpell> = new Map()
   // Steady growth (graph/growth.ts), browse mode: the ids and nodes last fed,
   // the ids held still for the latest arrival, and that arrival's newcomers.
   private fedIds: ReadonlySet<string> = new Set()
@@ -383,10 +383,6 @@ export class MfForceGraph extends LitElement {
     return Math.min(1, Math.max(0, ((fadeUntil ?? 0) - performance.now()) / FOREST_FADE_MS))
   }
 
-  private flickerKey(l: GraphLink): string {
-    return JSON.stringify([l.metaphor!.forestSource, l.metaphor!.forestTarget])
-  }
-
   private nodeColorFn = (n: unknown): string => {
     if (this.mode === 'grade') return GRADE_NODE_COLOURS[(n as GradeNode).role]
     const node = n as GraphNode
@@ -417,7 +413,7 @@ export class MfForceGraph extends LitElement {
       if (link.metaphor?.stream === 'pending') {
         return this.reducedMotion
           ? withAlpha(FOREST_COLOURS.branch, 0.45)
-          : withAlpha(FOREST_COLOURS.spark, this.flicker.get(this.flickerKey(link))?.alpha ?? FLICKER_ALPHA.max)
+          : withAlpha(FOREST_COLOURS.spark, this.flicker.get(flickerKey(link))?.alpha ?? FLICKER_ALPHA.max)
       }
       if (link.metaphor?.stream === 'fading') {
         return withAlpha(FOREST_COLOURS.branch, Math.round(0.85 * this.fadeLeft(link.metaphor.fadeUntil) * 100) / 100)
@@ -539,15 +535,8 @@ export class MfForceGraph extends LitElement {
     if (!this.graph || this.mode !== 'browse') return
     const camera = (this.graph.camera() as { position: Vec3 }).position
     const nodes = (this.graph.graphData() as unknown as { nodes?: GraphNode[] }).nodes ?? []
-    const fades = new Map<string, number>()
-    let changed = false
-    for (const n of nodes) {
-      if (!n.ghost || n.x === undefined || n.y === undefined || n.z === undefined) continue
-      const fade = ghostFade(Math.hypot(n.x - camera.x, n.y - camera.y, n.z - camera.z), this.labelRefDist)
-      fades.set(n.id, fade)
-      if (this.ghostFades.get(n.id) !== fade) changed = true
-    }
-    if (!changed && fades.size === this.ghostFades.size) return
+    const fades = ghostFadesFor(nodes, placedAt, camera, this.labelRefDist, this.ghostFades)
+    if (!fades) return
     this.ghostFades = fades
     for (const n of nodes) {
       if (!n.ghost) continue
@@ -575,28 +564,9 @@ export class MfForceGraph extends LitElement {
   private tickStream = (): void => {
     this.streamTimer = null
     if (!this.graph || !this.activeForest) return
-    const now = performance.now()
-    const flicker = new Map<string, { alpha: number; until: number }>()
-    let more = false
-    for (const l of this.graphData.links) {
-      const m = l.metaphor
-      if (m?.stream === 'pending') {
-        more = true
-        const key = this.flickerKey(l)
-        let spell = this.flicker.get(key)
-        if (!spell || now >= spell.until) {
-          spell = {
-            alpha: Math.round((FLICKER_ALPHA.min + Math.random() * (FLICKER_ALPHA.max - FLICKER_ALPHA.min)) * 100) / 100,
-            until: now + FLICKER_HOLD_MS.min + Math.random() * (FLICKER_HOLD_MS.max - FLICKER_HOLD_MS.min),
-          }
-          if (Math.random() < FLICKER_SPARK_CHANCE) this.graph.emitParticle(l)
-        }
-        flicker.set(key, spell)
-      } else if (m?.stream === 'fading' && (m.fadeUntil ?? 0) > now) {
-        more = true
-      }
-    }
-    this.flicker = flicker
+    const { spells, sparks, more } = stepFlicker(this.graphData.links, this.flicker, performance.now())
+    for (const l of sparks) this.graph.emitParticle(l)
+    this.flicker = spells
     this.graph.linkColor(this.linkColorFn).nodeColor(this.nodeColorFn)
     if (more) this.streamTimer = setTimeout(this.tickStream, STREAM_TICK_MS)
   }
@@ -605,7 +575,7 @@ export class MfForceGraph extends LitElement {
    *  is on screen however far it grew. */
   private scheduleForestFraming(): void {
     this.forestFrameTimers.forEach(clearTimeout)
-    const padding = this.viewportWidth > 768 ? FOREST_FRAME_PADDING.wide : FOREST_FRAME_PADDING.narrow
+    const padding = forestFramePadding(this.viewportWidth)
     this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => {
       this.graph?.zoomToFit(this.reducedMotion ? 0 : 800, padding)
     }, ms))
@@ -645,39 +615,16 @@ export class MfForceGraph extends LitElement {
     }
     const node = n as GraphNode
     const info = this.forestInfo(node)
-    // A forest word is drawn as part of the forest, so it behaves as one:
-    // single click selects its paths, double-click navigates, never expands.
-    if (info) {
-      if (this.clickTimer) {
-        clearTimeout(this.clickTimer)
-        this.clickTimer = null
-        this.dispatchEvent(new CustomEvent('mf-node-navigate', { detail: node, bubbles: true, composed: true }))
-      } else {
-        this.clickTimer = setTimeout(() => {
-          this.clickTimer = null
-          this.emitForest('mf-forest-select', { kind: 'node', id: info.forestId })
-        }, DBLCLICK_THRESHOLD_MS)
-      }
-      return
-    }
     if (this.clickTimer) {
-      // Double click — navigate
+      // Double click: navigate, a forest word too.
       clearTimeout(this.clickTimer)
       this.clickTimer = null
-      this.dispatchEvent(
-        new CustomEvent('mf-node-navigate', {
-          detail: node, bubbles: true, composed: true,
-        }),
-      )
+      emit(this, 'mf-node-navigate', node)
     } else {
-      // Maybe single click — wait to see if double
+      // Maybe single click: wait to see if double.
       this.clickTimer = setTimeout(() => {
         this.clickTimer = null
-        this.dispatchEvent(
-          new CustomEvent('mf-node-select', {
-            detail: node, bubbles: true, composed: true,
-          }),
-        )
+        emitWordSelect(this, node, info)
       }, DBLCLICK_THRESHOLD_MS)
     }
   }
@@ -685,14 +632,7 @@ export class MfForceGraph extends LitElement {
   private onNodeRightClickFn = (n: unknown, event: MouseEvent): void => {
     const node = n as GraphNode
     event.preventDefault()
-    navigator.clipboard.writeText(node.word).catch(() => { /* clipboard unavailable */ })
-    this.dispatchEvent(
-      new CustomEvent('mf-node-copy', {
-        detail: { word: node.word },
-        bubbles: true,
-        composed: true,
-      }),
-    )
+    copyWord(this, node.word)
   }
 
   /** Hover is the sphere under the pointer, else the label under it. */
@@ -754,19 +694,13 @@ export class MfForceGraph extends LitElement {
   }
 
   private emitForest(name: 'mf-forest-hover' | 'mf-forest-select', target: ForestTarget | null): void {
-    this.dispatchEvent(new CustomEvent(name, { detail: { target }, bubbles: true, composed: true }))
+    emit(this, name, { target })
   }
 
-  private forestTargetForLink(l: unknown): ForestTarget | null {
-    const m = (l as GraphLink | null)?.metaphor
-    return m ? { kind: 'link', source: m.forestSource, target: m.forestTarget } : null
-  }
+  private readonly forestHover = forestHoverGate(this)
 
   private setForestHover(target: ForestTarget | null): void {
-    if (target && this.lastPointerType === 'touch') return
-    if (!target && !this.forestHoverActive) return
-    this.forestHoverActive = !!target
-    this.emitForest('mf-forest-hover', target)
+    this.forestHover(target, this.lastPointerType)
   }
 
   /** Re-evaluate forest styling in place: colours, particles and label DOM.
@@ -1061,7 +995,7 @@ export class MfForceGraph extends LitElement {
       })
       .onLinkHover((l: unknown) => {
         if (this.mode !== 'grade') {
-          if (this.activeForest) this.setForestHover(this.forestTargetForLink(l))
+          if (this.activeForest) this.setForestHover(linkTarget(l as GraphLink | null))
           return
         }
         const sig = l ? (l as GradeLink).chainSig : null
@@ -1073,7 +1007,7 @@ export class MfForceGraph extends LitElement {
       })
       .onLinkClick((l: unknown) => {
         if (this.mode !== 'grade') {
-          const target = this.activeForest && this.forestTargetForLink(l)
+          const target = this.activeForest && linkTarget(l as GraphLink | null)
           if (target) this.emitForest('mf-forest-select', target)
           return
         }
@@ -1261,7 +1195,7 @@ export class MfForceGraph extends LitElement {
     const forestChanged = changed.has('forest') || changed.has('forestVisible')
     const previous = changed.get('forest') as ForestOverlay | null | undefined
     // A stream with no snapshot yet has no forest to frame; the first snapshot frames it.
-    if (this.graph && changed.has('forest') && this.forest?.forest && this.forest.forest !== previous?.forest) {
+    if (this.graph && changed.has('forest') && forestLanded(previous, this.forest)) {
       this.scheduleForestFraming()
     }
     if (this.graph && forestChanged) {

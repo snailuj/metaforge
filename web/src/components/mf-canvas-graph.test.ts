@@ -1,0 +1,797 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { GraphData } from '@/graph/types'
+import { FOREST_RING } from '@/graph/forest'
+import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
+import { pick } from '@/graph/pick'
+
+vi.mock('@/lib/strings', () => ({
+  getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
+}))
+
+// The real pick, counted, so the hover tests can see how often it runs.
+vi.mock('@/graph/pick', async importOriginal => {
+  const real = await importOriginal<typeof import('@/graph/pick')>()
+  return { ...real, pick: vi.fn(real.pick) }
+})
+
+// The real buildFrame, with what each call was given, as it was at the call.
+const built = vi.hoisted(() => [] as Array<{ input: object; ghostFades: unknown }>)
+vi.mock('@/graph/frame', async importOriginal => {
+  const real = await importOriginal<typeof import('@/graph/frame')>()
+  return {
+    ...real,
+    buildFrame: (input: Parameters<typeof real.buildFrame>[0]) => {
+      built.push({ input, ghostFades: input.ghostFades })
+      return real.buildFrame(input)
+    },
+  }
+})
+
+const fire: GraphData = {
+  nodes: [
+    { id: 'fire', word: 'fire', relationType: 'central', val: 8, order: 0 },
+    { id: 'blaze', word: 'blaze', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+    { id: 'flame', word: 'flame', relationType: 'synonym', val: 4, rarity: 'rare', order: 1 },
+    { id: 'ember', word: 'ember', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+  ],
+  links: [
+    { source: 'fire', target: 'blaze', relationType: 'synonym', order: 1 },
+    { source: 'fire', target: 'flame', relationType: 'synonym', order: 1 },
+    { source: 'fire', target: 'ember', relationType: 'synonym', order: 1 },
+  ],
+}
+
+let m: Mounted | null = null
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
+
+afterEach(() => {
+  m?.el.remove()
+  m = null
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('mf-canvas-graph start', () => {
+  // Rule: the first picture shows the central word at the centre of the view,
+  // with every shown word in view, drawn from a layout built with the forest ring.
+  it('builds the layout with the forest ring, feeds it the graph and starts with the central word in the middle', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.layout.options?.ring).toEqual(FOREST_RING)
+    expect(m.layout.setGraphCalls).toBe(1)
+    const centre = screenOf(m.el, 'fire')
+    expect(centre.x).toBeCloseTo(VIEW.width / 2, 3)
+    expect(centre.y).toBeCloseTo(VIEW.height / 2, 3)
+    for (const id of ['blaze', 'flame', 'ember']) {
+      const p = screenOf(m.el, id)
+      expect(p.x).toBeGreaterThan(0)
+      expect(p.x).toBeLessThan(VIEW.width)
+      expect(p.y).toBeGreaterThan(0)
+      expect(p.y).toBeLessThan(VIEW.height)
+    }
+    expect(m.drawn.texts).toContain('fire')
+  })
+})
+
+// Rule: a frame is asked for only while something moves; a resting graph asks
+// for none, and any number of changes before a frame ask for one.
+describe('Rest-When-Settled', () => {
+  it('asks for no frame once the layout has settled, however long it sits', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.frames.pending).toBe(0)
+    const asked = m.frames.requested
+    vi.advanceTimersByTime(5000)
+    expect(m.frames.requested).toBe(asked)
+  })
+
+  it('runs one frame per layout step, draws once after the last, then rests', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 6, settle: false })
+    const ran = m.frames.runUntilIdle()
+    expect(m.layout.ticks).toBe(6)
+    expect(ran).toBe(6)
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('answers a burst of changes with one frame, then rests again', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const asked = m.frames.requested
+    const draws = m.drawn.draws
+    m.el.hiddenRarities = new Set(['rare'])
+    m.el.forestSelectedId = 'x'
+    m.el.viewportWidth = 500
+    await m.el.updateComplete
+    expect(m.frames.requested).toBe(asked + 1)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    expect(m.el.__test_frame!.nodes.map(n => n.id)).not.toContain('flame')
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('keeps asking while a direction key is held, and rests once it is let go', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.stage.focus()
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.run(5)
+    expect(m.frames.pending).toBe(1)
+    const before = screenOf(m.el, 'blaze')
+    m.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.runUntilIdle()
+    expect(m.frames.pending).toBe(0)
+    // Moving forward spreads the words away from the centre.
+    expect(Math.abs(screenOf(m.el, 'blaze').x - VIEW.width / 2)).toBeGreaterThanOrEqual(Math.abs(before.x - VIEW.width / 2))
+  })
+})
+
+// Rule: however many times the pointer moves between two frames, hover is
+// picked once, at the latest point, in the next frame.
+describe('Hover-Once-A-Frame', () => {
+  it('picks once per frame for a burst of moves, at the last point', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const target = screenOf(m.el, 'blaze')
+    vi.mocked(pick).mockClear()
+    for (let i = 0; i < 12; i++) pointer(m.stage, 'pointermove', 10 + i, 10 + i)
+    pointer(m.stage, 'pointermove', target.x, target.y)
+    expect(pick).not.toHaveBeenCalled()
+    expect(m.frames.pending).toBe(1)
+    m.frames.runUntilIdle()
+    expect(pick).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(pick).mock.calls[0].slice(1, 3)).toEqual([target.x, target.y])
+    expect(m.stage.style.cursor).toBe('pointer')
+  })
+
+  it('picks once when the graph changes under a still pointer, not once per frame of the layout settling', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 8 })
+    pointer(m.stage, 'pointermove', 5, 5)
+    m.frames.runUntilIdle()
+    vi.mocked(pick).mockClear()
+    m.el.graphData = { nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'synonym', val: 2, order: 1 }], links: fire.links }
+    await m.el.updateComplete
+    expect(m.frames.runUntilIdle()).toBeGreaterThan(5)
+    expect(pick).toHaveBeenCalledTimes(1)
+    expect(m.stage.style.cursor).toBe('')
+  })
+})
+
+/** blaze looked up: blaze is the central word now, and fire one of its words. */
+const blazeGraph: GraphData = {
+  nodes: [
+    { id: 'blaze', word: 'blaze', relationType: 'central', val: 8, order: 0 },
+    { id: 'fire', word: 'fire', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+    { id: 'glare', word: 'glare', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+  ],
+  links: [
+    { source: 'blaze', target: 'fire', relationType: 'synonym', order: 1 },
+    { source: 'blaze', target: 'glare', relationType: 'synonym', order: 1 },
+  ],
+}
+
+function events(el: EventTarget, ...names: string[]) {
+  const seen: Array<[string, unknown]> = []
+  for (const name of names) el.addEventListener(name, e => seen.push([name, (e as CustomEvent).detail]))
+  return seen
+}
+
+const atCentre = (el: Mounted['el'], id: string) => {
+  const p = screenOf(el, id)
+  return Math.hypot(p.x - VIEW.width / 2, p.y - VIEW.height / 2) < 0.5
+}
+
+// Rule: a double click on a word sends today's navigate, and once the app has
+// rebuilt the graph round that word the camera flies to it.
+describe('Navigate-Then-Fly', () => {
+  it('sends mf-node-navigate for a double click, then flies to the word once it is the central word', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const seen = events(m.el, 'mf-node-navigate', 'mf-node-select')
+    const at = screenOf(m.el, 'blaze')
+    tapAt(m.stage, at.x, at.y)
+    tapAt(m.stage, at.x, at.y)
+    vi.advanceTimersByTime(400)
+    expect(seen).toEqual([['mf-node-navigate', fire.nodes[1]]])
+
+    m.el.graphData = blazeGraph
+    await m.el.updateComplete
+    m.frames.run(3)
+    expect(atCentre(m.el, 'blaze')).toBe(false) // still flying
+    expect(m.frames.runUntilIdle()).toBeGreaterThan(20)
+    expect(atCentre(m.el, 'blaze')).toBe(true)
+  })
+
+  it('cuts straight to the word under reduced motion', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = blazeGraph
+    await m.el.updateComplete
+    m.frames.run(1)
+    expect(atCentre(m.el, 'blaze')).toBe(true)
+    vi.unstubAllGlobals()
+  })
+})
+
+// Rule: a real button, named for the central word, flies the camera back to it
+// from anywhere; pressing it again ends in the same place.
+describe('Return-To-Word', () => {
+  const button = (el: Mounted['el']) => el.shadowRoot!.querySelector<HTMLButtonElement>('button.return')
+
+  it('is a named button in the tab order once the graph is ready, and not before', async () => {
+    let build: (() => void) | null = null
+    const built = new Promise<void>(resolve => { build = resolve })
+    const layout = fakeLayout()
+    m = await mountCanvasGraph({ graphData: fire }, { waitForLayout: false, createLayout: async () => { await built; return layout } })
+    expect(button(m.el)).toBeNull()
+    build!()
+    await m.el.__test_ready
+    await m.el.updateComplete
+    const b = button(m.el)!
+    expect(b.type).toBe('button')
+    expect(b.textContent!.trim()).toBe('Return to fire')
+    expect(b.disabled).toBe(false)
+    expect(b.tabIndex).toBe(0)
+  })
+
+  it('has no button while there is no central word', async () => {
+    m = await mountCanvasGraph({ graphData: { nodes: [], links: [] } })
+    expect(button(m.el)).toBeNull()
+  })
+
+  it('flies back to the central word after free flight, and a second press ends in the same place', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    pointer(m.stage, 'pointerdown', 400, 300)
+    pointer(m.stage, 'pointermove', 600, 380, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 600, 380)
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'fire')).toBe(false)
+    button(m.el)!.click()
+    m.frames.run(2)
+    button(m.el)!.click()
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'fire')).toBe(true)
+    const once = m.el.__test_frame!.nodes.map(n => [n.id, Math.round(n.x), Math.round(n.y)])
+    button(m.el)!.click()
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame!.nodes.map(n => [n.id, Math.round(n.x), Math.round(n.y)])).toEqual(once)
+  })
+})
+
+// Rule: grade mode is retired. Its properties are taken and ignored, and the
+// first one set brings one warning, never more.
+describe('Grade-Mode-Deprecated', () => {
+  it('warns once, ignores grade properties and keeps drawing the browse graph', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(warn).not.toHaveBeenCalled()
+    const seen = events(m.el, 'chain-selected', 'mf-node-select')
+    m.el.mode = 'grade'
+    m.el.gradeChains = [{ chain_signature: 's', chain: [] } as never]
+    await m.el.updateComplete
+    m.el.pathFilter = 'graded'
+    m.el.judgements = []
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toMatch(/grade mode is retired/)
+    expect(m.el.__test_frame!.nodes.map(n => n.id).sort()).toEqual(['blaze', 'ember', 'fire', 'flame'])
+    const at = screenOf(m.el, 'blaze')
+    tapAt(m.stage, at.x, at.y)
+    vi.advanceTimersByTime(300)
+    expect(seen.map(([name]) => name)).toEqual(['mf-node-select'])
+  })
+})
+
+// Rule: a physics module that will not load is logged and reaches the caller as
+// mf-graph-error; the element asks for no frames and shows no controls after it.
+describe('Load-Failure-Reaches-The-Caller', () => {
+  it('logs the failure, sends mf-graph-error and stays still', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const cause = new Error('wasm missing')
+    const seen: unknown[] = []
+    document.addEventListener('mf-graph-error', e => seen.push((e as CustomEvent).detail), { once: true })
+    m = await mountCanvasGraph({ graphData: fire }, { createLayout: async () => { throw cause } })
+    expect(error).toHaveBeenCalled()
+    expect(seen).toEqual([{ error: cause }])
+    expect(m.el.shadowRoot!.querySelector('button.return')).toBeNull()
+    m.el.forestSelectedId = 'z'
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame?.nodes ?? []).toEqual([])
+  })
+})
+
+// Rule: a late web font makes measured widths stale, so labels are placed and
+// drawn again; nothing else asks for that frame.
+describe('Late-Font-Redraws', () => {
+  it('draws once more when the fonts finish loading', async () => {
+    const fonts = new EventTarget()
+    m = await mountCanvasGraph({ graphData: fire }, { fonts })
+    const draws = m.drawn.draws
+    fonts.dispatchEvent(new Event('loadingdone'))
+    expect(m.frames.pending).toBe(1)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+  })
+})
+
+// Rule: while a tap waits out the double-click window, its word carries the
+// pressed ring; the ring goes when the wait ends.
+describe('Pressed-Ring', () => {
+  it('rings the tapped word during the wait, and not after', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const at = screenOf(m.el, 'flame')
+    tapAt(m.stage, at.x, at.y)
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame!.nodes.filter(n => n.pressed).map(n => n.id)).toEqual(['flame'])
+    vi.advanceTimersByTime(300)
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame!.nodes.some(n => n.pressed)).toBe(false)
+  })
+})
+
+// Rule: a fingertip may miss a word by 22 CSS pixels; a mouse may not miss it.
+describe('Touch-Slop', () => {
+  it('selects a word a tap lands beside, but not a click in the same place', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const seen = events(m.el, 'mf-node-select')
+    const at = screenOf(m.el, 'flame')
+    const r = m.el.__test_frame!.nodes.find(n => n.id === 'flame')!.radius
+    const beside = { x: at.x, y: at.y + r + 12 }
+    // Clear of any label too, so only the slop can reach the word.
+    expect(m.el.__test_frame!.nodes.every(n => !n.labelBox || beside.y < n.labelBox.y || beside.y > n.labelBox.y + n.labelBox.h || beside.x < n.labelBox.x || beside.x > n.labelBox.x + n.labelBox.w)).toBe(true)
+    tapAt(m.stage, beside.x, beside.y, 'mouse')
+    vi.advanceTimersByTime(300)
+    expect(seen).toEqual([])
+    tapAt(m.stage, beside.x, beside.y, 'touch')
+    vi.advanceTimersByTime(300)
+    expect(seen.map(([, d]) => (d as { id: string }).id)).toEqual(['flame'])
+  })
+
+  it('copies a word, not its id, on a long press', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
+    const graph: GraphData = {
+      nodes: fire.nodes.map(n => (n.id === 'ember' ? { ...n, id: 'syn:ember' } : n)),
+      links: fire.links.map(l => (l.target === 'ember' ? { ...l, target: 'syn:ember' } : l)),
+    }
+    m = await mountCanvasGraph({ graphData: graph })
+    const seen = events(m.el, 'mf-node-copy')
+    const at = screenOf(m.el, 'syn:ember')
+    pointer(m.stage, 'pointerdown', at.x, at.y, 'touch')
+    vi.advanceTimersByTime(600)
+    pointer(m.stage, 'pointerup', at.x, at.y, 'touch')
+    expect(seen).toEqual([['mf-node-copy', { word: 'ember' }]])
+    vi.unstubAllGlobals()
+  })
+})
+
+// Rule: the canvas takes the stage's size and the screen's pixel ratio, and the
+// view follows a resize.
+describe('Resize', () => {
+  it('sizes the canvas to the stage at the screen pixel ratio, and re-centres on a resize', async () => {
+    let fire_: (() => void) | null = null
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { fire_ = cb } observe() {} disconnect() {} })
+    m = await mountCanvasGraph({ graphData: fire }, { deps: { pixelRatio: () => 2 } })
+    const canvas = m.stage.querySelector('canvas')!
+    expect([canvas.width, canvas.height]).toEqual([1600, 1200])
+    Object.defineProperty(m.stage, 'clientWidth', { value: 400, configurable: true })
+    Object.defineProperty(m.stage, 'clientHeight', { value: 300, configurable: true })
+    fire_!()
+    m.frames.runUntilIdle()
+    expect([canvas.width, canvas.height, canvas.style.width]).toEqual([800, 600, '400px'])
+    const c = screenOf(m.el, 'fire')
+    expect([Math.round(c.x), Math.round(c.y)]).toEqual([200, 150])
+    vi.unstubAllGlobals()
+  })
+})
+
+// Rule: draw work per frame feeds the quality steps; slow drawing steps the
+// glow down. The frame-time report is silent unless the timing flag is on.
+describe('Quality-And-Timing', () => {
+  it('steps the glow down after a window of slow draws', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 80, onDraw: clock => { clock.t += 40 } })
+    expect(m.el.__test_frame!.glow).toBe('sprite')
+  })
+
+  // Rule: the canvas never rests blank. A rung that lowers the pixel ratio
+  // resizes the canvas, which clears it, so a picture is drawn after it.
+  it('draws again after a rung change resizes the canvas on the last frame before rest', async () => {
+    // Two slow windows of 60 step down twice; the second step caps the ratio at 2,
+    // on the 120th frame, which is the layout's last.
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 120, deps: { pixelRatio: () => 3 }, onDraw: clock => { clock.t += 40 } })
+    const canvas = m.stage.querySelector('canvas')!
+    expect(canvas.width).toBe(VIEW.width * 2)
+    expect(m.frames.pending).toBe(0)
+    expect(m.drawn.sinceWipe).toBeGreaterThan(0)
+  })
+
+  // Rule: the lowest rung drops the glow only while the picture moves; the
+  // picture left on screen at rest has its glow, drawn the cheaper way.
+  it('at the rung with no glow, draws the resting picture with sprite glow, and moving ones with none', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 200, onDraw: clock => { clock.t += 40 } })
+    expect(m.frames.pending).toBe(0)
+    expect(m.el.__test_frame!.glow).toBe('sprite')
+    m.stage.focus()
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.run(2)
+    expect(m.el.__test_frame!.glow).toBe('off')
+    m.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.settle()
+    expect(m.frames.pending).toBe(0)
+    expect(m.el.__test_frame!.glow).toBe('sprite')
+  })
+
+  it('keeps full glow while draws are quick', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 80 })
+    expect(m.el.__test_frame!.glow).toBe('full')
+  })
+
+  it('reports frame times only with the timing flag on', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 320 })
+    expect(debug.mock.calls.some(c => String(c[0]).startsWith('[timing]'))).toBe(false)
+    m.el.remove()
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 320, deps: { timing: true } })
+    expect(debug.mock.calls.some(c => String(c[0]).startsWith('[timing]'))).toBe(true)
+  })
+})
+
+/** Live listeners per target, from every add and remove while it is installed. */
+function listenerLedger() {
+  const ids = new WeakMap<object, number>()
+  let next = 0
+  const idOf = (f: object) => {
+    let i = ids.get(f)
+    if (i === undefined) ids.set(f, (i = next++))
+    return i
+  }
+  const capture = (o: unknown) => (typeof o === 'boolean' ? o : !!(o as AddEventListenerOptions | undefined)?.capture)
+  const live = new Map<EventTarget, Set<string>>()
+  // The test window carries its own copies of the methods, so it is wrapped apart.
+  const wrap = (owner: EventTarget, self: (t: EventTarget) => EventTarget) => {
+    const add = owner.addEventListener
+    const remove = owner.removeEventListener
+    vi.spyOn(owner, 'addEventListener').mockImplementation(function (this: EventTarget, type, l, o) {
+      const t = self(this)
+      if (l) {
+        const set = live.get(t) ?? new Set()
+        set.add(`${type}|${idOf(l)}|${capture(o)}`)
+        live.set(t, set)
+      }
+      return add.call(this, type, l, o)
+    })
+    vi.spyOn(owner, 'removeEventListener').mockImplementation(function (this: EventTarget, type, l, o) {
+      if (l) live.get(self(this))?.delete(`${type}|${idOf(l)}|${capture(o)}`)
+      return remove.call(this, type, l, o)
+    })
+  }
+  // Elements and plain targets may inherit the methods from different classes.
+  const owner = (t: object) => {
+    let p = Object.getPrototypeOf(t)
+    while (p && !Object.prototype.hasOwnProperty.call(p, 'addEventListener')) p = Object.getPrototypeOf(p)
+    return p as EventTarget
+  }
+  for (const o of new Set([owner(document.createElement('div')), owner(new EventTarget())])) wrap(o, t => t)
+  wrap(win(), () => win())
+  return { count: (t: EventTarget) => live.get(t)?.size ?? 0 }
+}
+
+/** The window the input listens on: the document's, which need not be the test global. */
+const win = () => document.defaultView!
+
+/** A ResizeObserver that counts what is observed and left. */
+function observerLedger() {
+  const seen = { made: 0, observing: 0 }
+  vi.stubGlobal('ResizeObserver', class {
+    constructor() { seen.made++ }
+    observe() { seen.observing++ }
+    disconnect() { seen.observing = 0 }
+  })
+  return seen
+}
+
+/** A forest snapshot that has landed: it schedules the framing flights. */
+const landedForest = () => ({
+  byNodeId: new Map(),
+  nodeIdByForestId: new Map(),
+  forest: { source: 'fire', endpoints: [], info: new Map(), nodes: [], links: [] },
+})
+
+// Rule: everything the element sets up when it is added (listeners, observer,
+// canvas, frames, timers, the layout) is undone when it is removed, and set up
+// again when it is added back; an element removed before it first renders sets
+// up nothing.
+describe('Setup-And-Teardown', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('undoes everything on removal mid-flight with a framing timer pending', async () => {
+    const listeners = listenerLedger()
+    const observer = observerLedger()
+    const fonts = new EventTarget()
+    m = await mountCanvasGraph({ graphData: fire }, { fonts })
+    // Set up as expected, so the counts below cannot pass on nothing.
+    expect(listeners.count(win())).toBeGreaterThan(0)
+    expect(listeners.count(m.stage)).toBeGreaterThan(0)
+    expect(listeners.count(fonts)).toBe(1)
+    expect(observer.observing).toBe(1)
+    m.el.forest = landedForest() as never
+    await m.el.updateComplete
+    m.el.focusNode('blaze')
+    m.frames.run(2)
+    expect(m.frames.pending).toBe(1)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    const seen = events(m.el, 'mf-node-select', 'mf-forest-select')
+    expect(m.el.__test_layout).toBe(m.layout)
+    m.el.remove()
+    expect(m.el.__test_layout).toBeNull()
+    expect(m.frames.pending).toBe(0)
+    expect(m.stage.querySelector('canvas')).toBeNull()
+    expect(listeners.count(win())).toBe(0)
+    expect(listeners.count(m.stage)).toBe(0)
+    expect(listeners.count(fonts)).toBe(0)
+    expect(observer.observing).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    // Input is gone: keys and taps do nothing.
+    const asked = m.frames.requested
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    tapAt(m.stage, 400, 300)
+    vi.advanceTimersByTime(1000)
+    expect(m.frames.requested).toBe(asked)
+    expect(seen).toEqual([])
+  })
+
+  it('drops a layout that arrives after removal, and logs a load that fails after removal', async () => {
+    let build: ((l: ReturnType<typeof fakeLayout>) => void) | null = null
+    const late = fakeLayout()
+    m = await mountCanvasGraph({ graphData: fire }, { waitForLayout: false, createLayout: () => new Promise(resolve => { build = resolve }) })
+    const asked = m.frames.requested
+    m.el.remove()
+    build!(late)
+    await m.el.__test_ready
+    expect(late.setGraphCalls).toBe(0)
+    expect(late.ticks).toBe(0)
+    expect(m.el.__test_layout).toBeNull()
+    expect(m.frames.pending).toBe(0)
+    expect(m.frames.requested).toBe(asked)
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failed: unknown[] = []
+    let refuse: ((e: Error) => void) | null = null
+    const m2 = await mountCanvasGraph({ graphData: fire }, { waitForLayout: false, createLayout: () => new Promise((_, reject) => { refuse = reject }) })
+    m2.el.addEventListener('mf-graph-error', e => failed.push(e))
+    m2.el.remove()
+    refuse!(new Error('wasm missing'))
+    await m2.el.__test_ready
+    expect(error).toHaveBeenCalled()
+    expect(failed).toEqual([])
+  })
+
+  it('works again when removed and added back, with one set of listeners', async () => {
+    const listeners = listenerLedger()
+    const observer = observerLedger()
+    m = await mountCanvasGraph({ graphData: fire })
+    const once = { window: listeners.count(win()), stage: listeners.count(m.stage) }
+    m.el.remove()
+    document.body.appendChild(m.el)
+    await m.el.__test_ready
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(m.stage.querySelectorAll('canvas').length).toBe(1)
+    expect({ window: listeners.count(win()), stage: listeners.count(m.stage) }).toEqual(once)
+    expect(observer.observing).toBe(1)
+    expect(m.frames.pending).toBe(0)
+    expect(atCentre(m.el, 'fire')).toBe(true)
+    expect(m.drawn.texts).toContain('blaze')
+    expect(m.el.shadowRoot!.querySelector('button.return')).not.toBeNull()
+    const seen = events(m.el, 'mf-node-select')
+    const at = screenOf(m.el, 'blaze')
+    tapAt(m.stage, at.x, at.y)
+    vi.advanceTimersByTime(300)
+    expect(seen.map(([, d]) => (d as { id: string }).id)).toEqual(['blaze'])
+  })
+
+  it('sets up nothing when removed before its first render', async () => {
+    const listeners = listenerLedger()
+    const observer = observerLedger()
+    const createLayout = vi.fn(async () => fakeLayout())
+    const el = document.createElement('mf-canvas-graph')
+    el.deps = { createLayout, context: () => recordingContext().ctx, requestFrame: () => 1, cancelFrame: () => {}, now: () => 0, pixelRatio: () => 1, timing: false, fonts: null }
+    el.graphData = fire
+    document.body.appendChild(el)
+    el.remove()
+    await el.updateComplete
+    await Promise.resolve()
+    expect(createLayout).not.toHaveBeenCalled()
+    expect(observer.made).toBe(0)
+    expect(el.shadowRoot?.querySelector('canvas') ?? null).toBeNull()
+    expect(listeners.count(win())).toBe(0)
+  })
+})
+
+// Rule: a failure while starting or drawing is logged and never leaves the
+// element stuck: a start that fails reaches the caller as mf-graph-error, and a
+// frame that throws is dropped, the next change drawing afresh.
+describe('Failures-Are-Contained', () => {
+  it('fails the start, and tells the caller, when the browser gives no 2D context', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const listeners = listenerLedger()
+    const seen: unknown[] = []
+    document.addEventListener('mf-graph-error', e => seen.push((e as CustomEvent).detail), { once: true })
+    m = await mountCanvasGraph({ graphData: fire }, { deps: { context: () => null } })
+    expect(error).toHaveBeenCalled()
+    expect(seen.length).toBe(1)
+    expect(m.el.focusNode('blaze')).toBe(false)
+    expect(m.el.shadowRoot!.querySelector('button.return')).toBeNull()
+    expect(m.frames.pending).toBe(0)
+    expect(listeners.count(win())).toBe(0)
+    // Nothing half set up is left running: a change asks for no frame.
+    const asked = m.frames.requested
+    m.el.forestSelectedId = 'x'
+    await m.el.updateComplete
+    expect(m.frames.requested).toBe(asked)
+  })
+
+  it('logs a frame that throws, then draws again on the next change', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let boom = false
+    m = await mountCanvasGraph({ graphData: fire }, {
+      onDraw: () => {
+        if (!boom) return
+        boom = false
+        throw new Error('draw failed')
+      },
+    })
+    boom = true
+    m.el.forestSelectedId = 'x'
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(error).toHaveBeenCalled()
+    expect(m.frames.pending).toBe(0)
+    const draws = m.drawn.draws
+    m.el.hiddenRarities = new Set(['rare'])
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    expect(m.el.__test_frame!.nodes.map(n => n.id)).not.toContain('flame')
+  })
+})
+
+/** fire with one forest link still being judged, to spark. */
+const judging = (stream: 'pending' | 'kept'): GraphData => ({
+  nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'metaphor', val: 2, order: 1 }],
+  links: [...fire.links, {
+    source: 'fire', target: 'spark', relationType: 'metaphor', order: 1,
+    metaphor: { grounds: ['heat'], pathKeys: [], forestSource: 'fire', forestTarget: 'spark', stream },
+  }],
+})
+const streamOnly = () => ({ byNodeId: new Map(), nodeIdByForestId: new Map(), forest: null })
+
+// Rule: a resting graph redraws only when what it shows changes. An unjudged
+// link's flicker changes at most once a stream tick, so it is drawn no more
+// often; a pointer moving over the graph is picked against the last frame and
+// draws only when the word or line under it changes.
+describe('Rest-Draws-Only-On-Change', () => {
+  /** A 60 Hz screen for `ms`: the clock and timers move 16 ms, then any frame asked for runs. */
+  function screen(mm: Mounted, clock: { t: number }, ms: number): void {
+    for (let t = 0; t < ms; t += 16) {
+      clock.t += 16
+      vi.advanceTimersByTime(16)
+      if (mm.frames.pending) mm.frames.run(1)
+    }
+  }
+
+  it('draws an unjudged link about once per stream tick, not every frame, and stops waking once the forest is hidden', async () => {
+    const clock = { t: 5000 }
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t } })
+    screen(m, clock, 500)
+    const draws = m.drawn.draws
+    screen(m, clock, 1000)
+    const flickers = m.drawn.draws - draws
+    expect(flickers).toBeGreaterThanOrEqual(3)
+    expect(flickers).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
+
+    // Judged, the link sparks every frame while the forest is open, as today; no
+    // flicker wake-up is left armed.
+    m.el.graphData = judging('kept')
+    await m.el.updateComplete
+    screen(m, clock, 200)
+    expect(vi.getTimerCount()).toBe(0)
+    m.el.graphData = judging('pending')
+    await m.el.updateComplete
+    screen(m, clock, 200)
+    m.el.forestVisible = false
+    await m.el.updateComplete
+    screen(m, clock, 1000)
+    expect(m.frames.pending).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    const still = m.drawn.draws
+    screen(m, clock, 1000)
+    expect(m.drawn.draws).toBe(still)
+  })
+
+  it('clears the flicker wake-up when removed', async () => {
+    const clock = { t: 5000 }
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t } })
+    screen(m, clock, 300)
+    m.el.remove()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('picks a resting graph against the last frame, and draws only when the hovered word changes', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const draws = m.drawn.draws
+    vi.mocked(pick).mockClear()
+    for (const [x, y] of [[20, 20], [30, 25], [40, 30]]) {
+      pointer(m.stage, 'pointermove', x, y)
+      m.frames.runUntilIdle()
+    }
+    expect(pick).toHaveBeenCalledTimes(3)
+    expect(m.drawn.draws).toBe(draws)
+
+    const at = screenOf(m.el, 'blaze')
+    pointer(m.stage, 'pointermove', at.x, at.y)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    pointer(m.stage, 'pointermove', at.x + 0.5, at.y)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    pointer(m.stage, 'pointermove', 20, 20)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 2)
+    expect(m.frames.pending).toBe(0)
+  })
+})
+
+// Rule: a ghost's fade follows its distance from the camera after every frame
+// that moved anything, the layout's last step included.
+describe('Ghost-Fades-Follow-The-Layout', () => {
+  it("re-reads the ghosts' fades on the frame where the layout stops", async () => {
+    const ghosted: GraphData = {
+      nodes: [...fire.nodes, { id: 'smoulder', word: 'smoulder', relationType: 'synonym', val: 2, order: 2, ghost: true }],
+      links: [...fire.links, { source: 'blaze', target: 'smoulder', relationType: 'synonym', order: 2, ghost: true }],
+    }
+    const layout = fakeLayout(3)
+    let moveTo: number | null = null
+    const tick = layout.tick
+    layout.tick = () => {
+      const more = tick()
+      if (!more && moveTo !== null) layout.positions().set([0, 0, moveTo], 3 * layout.indexOf('smoulder'))
+      return more
+    }
+    m = await mountCanvasGraph({ graphData: ghosted }, { settle: false, createLayout: async () => layout })
+    m.frames.run(2)
+    const ghost = () => m!.el.__test_frame!.nodes.find(n => n.id === 'smoulder')!
+    const before = ghost().opacity
+    // The camera looks down the z axis at the central word; the last step brings
+    // the ghost most of the way to the camera.
+    moveTo = 0.8 * m.el.__test_frame!.nodes.find(n => n.id === 'fire')!.depth
+    m.frames.runUntilIdle()
+    expect(layout.ticks).toBe(3)
+    expect(ghost().opacity).toBeGreaterThan(before)
+  })
+})
+
+// Rule: a frame in motion allocates no input of its own: buildFrame gets the same
+// input object every frame, and the ghost fades come from two maps used in turn.
+describe('Frames-Reuse-Their-Input', () => {
+  it('passes one input object, and at most two ghost maps, through many moving frames', async () => {
+    const ghosted: GraphData = {
+      nodes: [...fire.nodes, { id: 'smoulder', word: 'smoulder', relationType: 'synonym', val: 2, order: 2, ghost: true }],
+      links: [...fire.links, { source: 'blaze', target: 'smoulder', relationType: 'synonym', order: 2, ghost: true }],
+    }
+    m = await mountCanvasGraph({ graphData: ghosted })
+    built.length = 0
+    const opacities = new Set<number>()
+    m.stage.focus()
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    for (let i = 0; i < 60; i++) {
+      m.frames.run(1)
+      opacities.add(m.el.__test_frame!.nodes.find(n => n.id === 'smoulder')?.opacity ?? -1)
+    }
+    m.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    // The ghost crossed several fade steps, so the maps were swapped more than once.
+    expect(opacities.size).toBeGreaterThanOrEqual(3)
+    expect(built.length).toBe(60)
+    expect(new Set(built.map(b => b.input)).size).toBe(1)
+    expect(new Set(built.map(b => b.ghostFades)).size).toBeLessThanOrEqual(2)
+  })
+})
