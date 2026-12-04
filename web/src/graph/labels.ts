@@ -52,6 +52,8 @@ export const MARK_GAP = 5
 export const LABEL_GAP = 2
 /** Space between a word's mark and a label set beside it. */
 const BESIDE = 4
+/** Least space kept between a label and the viewport's edge. */
+const EDGE = 4
 const CELL = 64
 
 /** Rank order for placement; the first two never give way. */
@@ -66,9 +68,29 @@ function labelSize(n: DrawNode, measure: MeasureText): { w: number; h: number } 
   return { w: mark + measure(n.label, n.kind) + 2 * style.padX, h: style.height }
 }
 
+export interface Viewport {
+  width: number
+  height: number
+}
+
+export interface PlaceOptions {
+  /** CSS pixels. When given, labels that may give way stay on screen. */
+  viewport?: Viewport | null
+}
+
+const clamp = (v: number, lo: number, hi: number) => (hi < lo ? lo : Math.min(hi, Math.max(lo, v)))
+
+const onScreen = (b: LabelBox, v: Viewport) => b.x >= EDGE && b.y >= EDGE && b.x + b.w <= v.width - EDGE && b.y + b.h <= v.height - EDGE
+
 /** Spots to try, best first: pills sit on their word, other labels beside it. */
-function spots(n: DrawNode, w: number, h: number): LabelBox[] {
-  if (LABEL_STYLES[n.kind].pill) return [{ x: n.x - w / 2, y: n.y - h / 2, w, h }]
+function spots(n: DrawNode, w: number, h: number, v: Viewport | null): LabelBox[] {
+  if (LABEL_STYLES[n.kind].pill) {
+    // A pill on a word near the edge slides inward rather than being cut off.
+    const seen = v && n.x >= 0 && n.x <= v.width && n.y >= 0 && n.y <= v.height
+    const x = seen ? clamp(n.x - w / 2, EDGE, v.width - EDGE - w) : n.x - w / 2
+    const y = seen ? clamp(n.y - h / 2, EDGE, v.height - EDGE - h) : n.y - h / 2
+    return [{ x, y, w, h }]
+  }
   const off = Math.max(n.radius, 3) + BESIDE
   return [
     { x: n.x + off, y: n.y - h / 2, w, h },
@@ -146,7 +168,8 @@ function slide(box: LabelBox, placed: readonly LabelBox[]): LabelBox {
  * leave it null where the label gives way. A ghost is labelled only while it is
  * `hoverId`. Mutates the frame's nodes only.
  */
-export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null): void {
+export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): void {
+  const viewport = options.viewport ?? null
   const nodes = frame.nodes
   const order: number[] = []
   const tier = new Uint8Array(nodes.length)
@@ -167,9 +190,12 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
     const n = nodes[i]
     const must = tier[i] <= TIER.lit
     const { w, h } = labelSize(n, measure)
-    const tries = spots(n, w, h)
+    const all = spots(n, w, h, viewport)
+    // A label that may give way takes only on-screen spots; one that may not tries those first.
+    const seen = viewport ? all.filter(b => onScreen(b, viewport)) : all
+    const tries = must && viewport ? [...seen, ...all.filter(b => !onScreen(b, viewport))] : seen
     let box = tries.find(b => grid.clear(b)) ?? null
-    if (!box && must) box = slide(tries[0], placedMust)
+    if (!box && must) box = slide(all[0], placedMust)
     if (!box) continue
     n.labelBox = box
     grid.add(box)

@@ -180,3 +180,45 @@ describe('Labels-Never-Overlap: a ghost shows its label only while hovered, and 
     }
   })
 })
+
+describe('Labels-Never-Overlap: given the viewport, a label is kept on screen or gives way', () => {
+  const viewport = { width: 390, height: 700 }
+  const EDGE = 4
+  const inside = (b: LabelBox) => b.x >= EDGE && b.y >= EDGE && b.x + b.w <= viewport.width - EDGE && b.y + b.h <= viewport.height - EDGE
+
+  it('keeps every label that may give way inside the viewport', () => {
+    let drawn = 0
+    let wouldSpill = 0
+    for (let seed = 1; seed <= 150; seed++) {
+      const frame = randomFrame(seed, 10 + (seed % 70), viewport.width + 200, viewport.height + 200)
+      for (const n of frame.nodes) { n.x -= 100; n.y -= 100 }
+      for (const b of naiveBoxes(frame)) if (!inside(b)) wouldSpill++
+      placeLabels(frame, measure, null, { viewport })
+      expect(overlappingPairs(frame.nodes.flatMap(n => (n.labelBox ? [n.labelBox] : [])))).toBe(0)
+      for (const n of frame.nodes) {
+        if (!n.labelBox || n.kind === 'central' || n.kind === 'forest-source' || n.lit) continue
+        expect(inside(n.labelBox), `${n.id} at ${n.x}, ${n.y}`).toBe(true)
+        drawn++
+      }
+    }
+    expect(wouldSpill).toBeGreaterThan(1000)
+    expect(drawn).toBeGreaterThan(1000)
+  })
+
+  it('moves a label to the side of its word that fits, and slides a pill in from the edge', () => {
+    const word = node({ id: 'edgeword', label: 'longerword', x: viewport.width - 10, y: 300 })
+    const pill = node({ id: 'endpoint', kind: 'forest-endpoint', label: 'faraway', x: 8, y: 500 })
+    const off = node({ id: 'offscreen', x: -60, y: 200 })
+    const centre = node({ id: 'centre', kind: 'central', label: 'centre', x: -80, y: 100 })
+    const frame = frameOf([word, pill, off, centre])
+    placeLabels(frame, measure, null, { viewport })
+    expect(word.labelBox).not.toBeNull()
+    expect(word.labelBox!.x + word.labelBox!.w).toBeLessThan(word.x)
+    expect(pill.labelBox).not.toBeNull()
+    expect(inside(pill.labelBox!)).toBe(true)
+    expect(pill.labelBox!.x).toBeLessThanOrEqual(pill.x)
+    expect(off.labelBox).toBeNull()
+    // The central word is always drawn, on screen or not.
+    expect(centre.labelBox).not.toBeNull()
+  })
+})
