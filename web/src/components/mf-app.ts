@@ -635,6 +635,8 @@ export class MfApp extends LitElement {
   // Hidden setting (lib/settings.ts), read once: draw the browse graph with the
   // canvas renderer. Grade mode's graphs stay on the old one, which they need.
   private readonly graphTag = canvasGraphEnabled() ? 'mf-canvas-graph' : 'mf-force-graph'
+  /** False once the graph's module has failed to load; the old renderer's is always there. */
+  private graphModule: Promise<boolean> = Promise.resolve(true)
 
   private currentWord = ''
   private lookupId = 0
@@ -754,7 +756,10 @@ export class MfApp extends LitElement {
     super.connectedCallback()
     // Its module and physics load only when the switch is on.
     if (this.graphTag === 'mf-canvas-graph') {
-      import('./mf-canvas-graph').catch(err => this.graphFailed(err))
+      this.graphModule = import('./mf-canvas-graph').then(() => true, err => {
+        this.graphFailed(err)
+        return false
+      })
     }
     await initStrings()
     this.requestUpdate() // re-render now that strings are loaded
@@ -896,7 +901,10 @@ export class MfApp extends LitElement {
     const source = this.thesaurusGraph.nodes.find(n => n.relationType === 'central')
     const graph = this.shadowRoot?.querySelector(this.graphTag) as Pick<MfForceGraph, 'focusNode' | 'updateComplete'> | null
     if (!source || !graph) return
-    await customElements.whenDefined(this.graphTag) // the canvas graph's module loads lazily
+    // The canvas graph's module loads lazily. If it failed, the element is never
+    // defined, so waiting for that alone would wait for ever.
+    const defined = await Promise.race([customElements.whenDefined(this.graphTag).then(() => true), this.graphModule])
+    if (!defined) return
     await graph.updateComplete // it feeds the library the new nodes in its own update
     graph.focusNode(source.id)
   }
