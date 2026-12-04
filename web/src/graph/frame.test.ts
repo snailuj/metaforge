@@ -120,3 +120,40 @@ describe('Frame-Holds-What-Is-Drawn: a word behind the viewer or without a posit
     for (const id of missing) expect(ids.has(id)).toBe(false)
   })
 })
+
+describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is shown and both of its words are in the frame', () => {
+  const metaphorInfo = { grounds: ['g'], pathKeys: [], forestSource: 'a', forestTarget: 'b' }
+
+  it('lists each such line once, indexed to its two words', () => {
+    let listed = 0
+    let dropped = 0
+    for (let trial = 0; trial < 60; trial++) {
+      const { nodes, links } = randomGraph(50)
+      // Extra shapes the browse graph really holds: forest links, a link to a word that is not there,
+      // and ends the library has already replaced by node objects.
+      links.push({ source: 'w1', target: 'w2', relationType: 'metaphor', order: 1, metaphor: metaphorInfo })
+      links.push({ source: 'w1', target: 'nowhere', relationType: 'synonym', order: 1 })
+      links.push({ source: nodes[3] as unknown as string, target: nodes[4] as unknown as string, relationType: 'synonym', order: 1 })
+      const filters: FrameFilters = {
+        hiddenRarities: new Set(RARITIES.filter(() => rand() < 0.3)),
+        hiddenRelations: new Set(RELATIONS.filter(() => rand() < 0.3)),
+        reach: null,
+      }
+      const camera = createCamera({ x: between(-50, 50), z: between(-50, 50), yaw: between(-6, 6), width: 800, height: 600 })
+      const layout = fakeLayout(nodes)
+      const frame = buildFrame({ nodes, links, layout, filters, camera, time: 0 })
+      const inFrame = new Set(frame.nodes.map(n => n.id))
+      const end = (e: unknown) => (typeof e === 'string' ? e : (e as GraphNode).id)
+      const want = links
+        .filter(l => !l.metaphor && !filters.hiddenRelations.has(l.relationType) && inFrame.has(end(l.source)) && inFrame.has(end(l.target)))
+        .map(l => `${end(l.source)}>${end(l.target)}`)
+        .sort()
+      const got = frame.edges.map(e => `${frame.nodes[e.a].id}>${frame.nodes[e.b].id}`).sort()
+      expect(got).toEqual(want)
+      listed += want.length
+      dropped += links.length - want.length
+    }
+    expect(listed).toBeGreaterThan(300)
+    expect(dropped).toBeGreaterThan(300)
+  })
+})

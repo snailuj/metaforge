@@ -1,5 +1,6 @@
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { projector, type Camera, type Projected } from './camera'
+import { resolveEndpoint } from './transform'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR } from './colours'
 
 export type GlowMethod = 'full' | 'sprite' | 'off'
@@ -86,7 +87,7 @@ function isVisible(node: GraphNode, filters: FrameFilters): boolean {
 }
 
 export function buildFrame(input: FrameInput): Frame {
-  const { nodes, layout, filters, camera, time } = input
+  const { nodes, links, layout, filters, camera, time } = input
   const project = projector(camera)
   const pos = layout.positions()
   const scratch: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
@@ -111,5 +112,17 @@ export function buildFrame(input: FrameInput): Frame {
     })
   }
   drawn.sort((p, q) => q.depth - p.depth)
-  return { time, nodes: drawn, edges: [], glow: input.glow ?? 'full' }
+
+  // Layout index to frame index, so a line finds its two words without a map lookup by name.
+  const slot = new Int32Array(layout.size).fill(-1)
+  for (let k = 0; k < drawn.length; k++) slot[drawn[k].index] = k
+  const edges: DrawEdge[] = []
+  for (const link of links) {
+    if (link.metaphor || filters.hiddenRelations.has(link.relationType)) continue
+    const a = layout.indexOf(resolveEndpoint(link.source))
+    const b = layout.indexOf(resolveEndpoint(link.target))
+    if (a < 0 || b < 0 || slot[a] < 0 || slot[b] < 0) continue
+    edges.push({ a: slot[a], b: slot[b], colour: DEFAULT_NODE_COLOUR, opacity: 0.09, width: 1 })
+  }
+  return { time, nodes: drawn, edges, glow: input.glow ?? 'full' }
 }
