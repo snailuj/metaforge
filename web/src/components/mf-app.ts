@@ -40,7 +40,17 @@ import type { MfForceGraph } from './mf-force-graph'
 
 // Import components so they register
 import './mf-search-bar'
-import './mf-force-graph'
+// The graph pulls in three.js and 3d-force-graph (most of the JS we ship), so
+// it loads as its own chunk; the search bar and results render without waiting.
+// Lit keeps properties set on <mf-force-graph> before the element upgrades.
+// A failed load is logged and leaves the graph blank; the thesaurus still works.
+const graphLoaded: Promise<boolean> = import('./mf-force-graph').then(
+  () => true,
+  err => {
+    console.error('[mf-app] failed to load the graph component', err)
+    return false
+  },
+)
 import './mf-results-panel'
 import './mf-forest-panel'
 import './mf-progress-panel'
@@ -635,8 +645,8 @@ export class MfApp extends LitElement {
   // Hidden setting (lib/settings.ts), read once: draw the browse graph with the
   // canvas renderer. Grade mode's graphs stay on the old one, which they need.
   private readonly graphTag = canvasGraphEnabled() ? 'mf-canvas-graph' : 'mf-force-graph'
-  /** False once the graph's module has failed to load; the old renderer's is always there. */
-  private graphModule: Promise<boolean> = Promise.resolve(true)
+  /** False once the browse graph's lazily loaded module has failed; connectedCallback swaps in the canvas one when the switch is on. */
+  private graphModule: Promise<boolean> = graphLoaded
 
   private currentWord = ''
   private lookupId = 0
