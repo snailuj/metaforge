@@ -1,7 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GraphData } from '@/graph/types'
 import { FOREST_RING } from '@/graph/forest'
-import { mountCanvasGraph, screenOf, VIEW, type Mounted } from './testing/canvas-graph-harness'
+import { mountCanvasGraph, pointer, screenOf, VIEW, type Mounted } from './testing/canvas-graph-harness'
+import { pick } from '@/graph/pick'
+
+// The real pick, counted, so the hover tests can see how often it runs.
+vi.mock('@/graph/pick', async importOriginal => {
+  const real = await importOriginal<typeof import('@/graph/pick')>()
+  return { ...real, pick: vi.fn(real.pick) }
+})
 
 const fire: GraphData = {
   nodes: [
@@ -97,5 +104,35 @@ describe('Rest-When-Settled', () => {
     expect(m.frames.pending).toBe(0)
     // Moving forward spreads the words away from the centre.
     expect(Math.abs(screenOf(m.el, 'blaze').x - VIEW.width / 2)).toBeGreaterThanOrEqual(Math.abs(before.x - VIEW.width / 2))
+  })
+})
+
+// Rule: however many times the pointer moves between two frames, hover is
+// picked once, at the latest point, in the next frame.
+describe('Hover-Once-A-Frame', () => {
+  it('picks once per frame for a burst of moves, at the last point', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const target = screenOf(m.el, 'blaze')
+    vi.mocked(pick).mockClear()
+    for (let i = 0; i < 12; i++) pointer(m.stage, 'pointermove', 10 + i, 10 + i)
+    pointer(m.stage, 'pointermove', target.x, target.y)
+    expect(pick).not.toHaveBeenCalled()
+    expect(m.frames.pending).toBe(1)
+    m.frames.runUntilIdle()
+    expect(pick).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(pick).mock.calls[0].slice(1, 3)).toEqual([target.x, target.y])
+    expect(m.stage.style.cursor).toBe('pointer')
+  })
+
+  it('picks once when the graph changes under a still pointer, not once per frame of the layout settling', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 8 })
+    pointer(m.stage, 'pointermove', 5, 5)
+    m.frames.runUntilIdle()
+    vi.mocked(pick).mockClear()
+    m.el.graphData = { nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'synonym', val: 2, order: 1 }], links: fire.links }
+    await m.el.updateComplete
+    expect(m.frames.runUntilIdle()).toBeGreaterThan(5)
+    expect(pick).toHaveBeenCalledTimes(1)
+    expect(m.stage.style.cursor).toBe('')
   })
 })
