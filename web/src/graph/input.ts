@@ -515,8 +515,10 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     }
     const forward = axes[0] - axes[1]
     const right = axes[2] - axes[3]
-    if (forward !== 0 || right !== 0) {
-      const step = (o.moveSpeed * Math.min(Math.max(dtMs, 0), MAX_TICK_MS)) / 1000 / Math.hypot(forward, right)
+    // A negative or non-finite dt (a clock step back) moves nothing.
+    const dt = Number.isFinite(dtMs) ? Math.min(Math.max(dtMs, 0), MAX_TICK_MS) : 0
+    if ((forward !== 0 || right !== 0) && dt > 0) {
+      const step = (o.moveSpeed * dt) / 1000 / Math.hypot(forward, right)
       handlers.move(forward * step, right * step, 0)
     }
     if (held.size === 0) announce(false)

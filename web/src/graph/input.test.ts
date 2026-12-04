@@ -451,12 +451,15 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
     expect(names()).toEqual(['select'])
   })
 
-  it('a mouse leaving while a button is held does not end the gesture', () => {
+  it('a mouse leaving while a button is held does not end the gesture, or the hover that was showing', () => {
     attach({ dragSlop: 4 })
+    moveTo({ x: 100, y: 100 })
     down({ x: 100, y: 100 })
     el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 }))
+    // A leave that ended the hover would show here, before the drag has begun.
+    expect(names()).toEqual(['hover'])
     moveTo({ x: 200, y: 100, buttons: 1 })
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['hover', 'hoverEnd', 'look'])
   })
 })
 
@@ -1109,5 +1112,77 @@ describe('Meta-Frees-The-Keys: macOS sends no keyup for a key while Cmd is held,
     expect(key('keyup', 'MetaLeft').defaultPrevented).toBe(false)
     expect(keysHeld.mock.calls).toEqual([[true], [false]])
     expect(key('keydown', 'MetaRight', { metaKey: true }).defaultPrevented).toBe(false)
+  })
+})
+
+describe('Guards: each behaviour a mutation of the code once left unwatched', () => {
+  const touch = (x: number, y: number) => ({ id: 1, type: 'touch' as const, x, y, buttons: 1 })
+
+  it('a pointercancel stops the long press, so it cannot copy early in the next press', () => {
+    attach({ longPressMs: 500 })
+    down(touch(100, 100))
+    vi.advanceTimersByTime(100)
+    cancel({ id: 1, type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(100)
+    down(touch(300, 300))
+    // The first press would copy now, at its own point, half a second after it began.
+    vi.advanceTimersByTime(300)
+    expect(calls).toEqual([])
+    vi.advanceTimersByTime(200)
+    expect(calls).toEqual([['copy', 300, 300]])
+  })
+
+  it('a long press copies at the point the finger has reached, not where it first landed', () => {
+    attach({ longPressMs: 500, touchSlop: 10 })
+    down(touch(100, 100))
+    moveTo(touch(104, 103))
+    vi.advanceTimersByTime(500)
+    expect(calls).toEqual([['copy', 104, 103]])
+  })
+
+  it('detach removes every listener it added, on the element and on the window', () => {
+    const added: Array<[EventTarget, string, unknown]> = []
+    const removed: Array<[EventTarget, string, unknown]> = []
+    const patch = (target: EventTarget) => {
+      const add = target.addEventListener.bind(target)
+      const remove = target.removeEventListener.bind(target)
+      vi.spyOn(target, 'addEventListener').mockImplementation((t: string, l: unknown, o?: unknown) => { added.push([target, t, l]); add(t, l as EventListener, o as AddEventListenerOptions) })
+      vi.spyOn(target, 'removeEventListener').mockImplementation((t: string, l: unknown, o?: unknown) => { removed.push([target, t, l]); remove(t, l as EventListener, o as EventListenerOptions) })
+    }
+    patch(el)
+    patch(window)
+    const detach = attach()
+    expect(added.length).toBeGreaterThan(8)
+    expect(added.some(([target]) => target === window)).toBe(true)
+    detach()
+    for (const a of added) expect(removed.some(r => r[0] === a[0] && r[1] === a[1] && r[2] === a[2]), `${a[1]} left attached`).toBe(true)
+    vi.restoreAllMocks()
+  })
+
+  it('reports no hover for another pointer while a press is being tracked', () => {
+    recordHover = true
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    moveTo({ id: 9, type: 'pen', x: 300, y: 300 })
+    expect(names()).toEqual([])
+  })
+
+  it('a mouse lift does not open the window in which a menu is taken for a touch long press', () => {
+    const context = vi.fn(() => true)
+    attach({ doubleTapMs: 300 }, { context })
+    tap(100, 100)
+    vi.advanceTimersByTime(100)
+    el.dispatchEvent(new MouseEvent('contextmenu', { clientX: 100, clientY: 100, bubbles: true, cancelable: true }))
+    expect(context).toHaveBeenCalledTimes(1)
+  })
+
+  it('a negative or non-finite tick moves nothing', () => {
+    const detach = attach({ moveSpeed: 100 })
+    el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
+    detach.tick(-50)
+    detach.tick(NaN)
+    expect(calls).toEqual([])
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
   })
 })
