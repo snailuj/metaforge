@@ -26,7 +26,7 @@
 // younger than a frame.
 
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
-import { projector, type Camera, type Projected } from './camera'
+import { projector, segmentProjector, type Camera, type Projected, type Segment } from './camera'
 import { resolveEndpoint } from './transform'
 import { ghostAlphas } from './ghost-fade'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
@@ -83,9 +83,18 @@ export interface LabelBox {
 }
 
 export interface DrawEdge {
-  /** Indexes into `Frame.nodes`. */
+  /** Indexes into `Frame.nodes`, or -1 when that end is not a drawn word (it is behind the near plane). At least one is 0 or more. */
   a: number
   b: number
+  /**
+   * The line's two ends in CSS pixels from the viewport's top left, already
+   * cut at the near plane. Draw from these, not from the nodes: an end behind
+   * the viewer has no node but the line still reaches the edge of the view.
+   */
+  x1: number
+  y1: number
+  x2: number
+  y2: number
   /** A hex colour; the transparency is in `opacity`. */
   colour: string
   opacity: number
@@ -193,11 +202,14 @@ export function buildFrame(input: FrameInput): Frame {
   const pos = layout.positions()
   const scratch: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
   const drawn: DrawNode[] = []
+  // Words the filters allow, by layout index, drawn or not: a line to a word behind the viewer still counts.
+  const allowed = new Uint8Array(layout.size)
   for (const node of nodes) {
     const info = forest?.get(node.id)
     if (!isVisible(node, info, forest !== null, filters)) continue
     const i = layout.indexOf(node.id)
     if (i < 0) continue
+    allowed[i] = 1
     const role = info?.role
     const val = role === 'endpoint' || role === 'hop' ? FOREST_NODE_VAL[role] : node.val
     if (!project(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], NODE_REL_SIZE * Math.cbrt(val), scratch)) continue
@@ -254,6 +266,8 @@ export function buildFrame(input: FrameInput): Frame {
   const slot = new Int32Array(layout.size).fill(-1)
   for (let k = 0; k < drawn.length; k++) slot[drawn[k].index] = k
   const edges: DrawEdge[] = []
+  const cut = segmentProjector(camera)
+  const seg: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
   for (const link of links) {
     const m = link.metaphor
     if (m ? forest === null : filters.hiddenRelations.has(link.relationType)) continue
@@ -261,7 +275,8 @@ export function buildFrame(input: FrameInput): Frame {
     const targetId = resolveEndpoint(link.target)
     const a = layout.indexOf(sourceId)
     const b = layout.indexOf(targetId)
-    if (a < 0 || b < 0 || slot[a] < 0 || slot[b] < 0) continue
+    if (a < 0 || b < 0 || !allowed[a] || !allowed[b]) continue
+    if (!cut(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2], pos[3 * b], pos[3 * b + 1], pos[3 * b + 2], seg)) continue
 
     let colour = DEFAULT_NODE_COLOUR
     let alpha = 0.15
@@ -298,6 +313,10 @@ export function buildFrame(input: FrameInput): Frame {
     edges.push({
       a: slot[a],
       b: slot[b],
+      x1: seg.x1,
+      y1: seg.y1,
+      x2: seg.x2,
+      y2: seg.y2,
       colour,
       opacity: alpha * LINK_OPACITY,
       width,

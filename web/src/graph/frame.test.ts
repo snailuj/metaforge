@@ -45,12 +45,14 @@ const noFilters: FrameFilters = { hiddenRarities: new Set(), hiddenRelations: ne
 // Everything in the test cloud lies in front of this camera.
 const facingAll = () => createCamera({ x: 0, y: 0, z: 2000, width: 1000, height: 800 })
 
+// The oracle restates the browse rules plainly (no forest), without the code's helpers.
+const allowedByFilters = (n: GraphNode, f: FrameFilters) =>
+  n.relationType === 'metaphor' ? false
+    : n.relationType === 'central' ? true
+      : !(f.reach && !f.reach.has(n.id)) && !f.hiddenRarities.has(n.rarity ?? 'unusual')
+
 describe('Frame-Holds-What-Is-Drawn: the frame lists every word the filters allow and no other, each with a screen position', () => {
-  // The oracle restates the browse rules plainly, without the code's helpers.
-  const allowed = (n: GraphNode, f: FrameFilters) =>
-    n.relationType === 'metaphor' ? false
-      : n.relationType === 'central' ? true
-        : !(f.reach && !f.reach.has(n.id)) && !f.hiddenRarities.has(n.rarity ?? 'unusual')
+  const allowed = allowedByFilters
 
   it('holds exactly the allowed words under many random filters', () => {
     let kept = 0
@@ -124,11 +126,13 @@ describe('Frame-Holds-What-Is-Drawn: a word behind the viewer or without a posit
   })
 })
 
-describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is shown and both of its words are in the frame', () => {
+describe('Frame-Holds-What-Is-Drawn: a line is listed when its relation is shown, both of its words are allowed and at least one end is in front of the viewer', () => {
   const metaphorInfo = { grounds: ['g'], pathKeys: [], forestSource: 'a', forestTarget: 'b' }
+  const end = (e: unknown) => (typeof e === 'string' ? e : (e as GraphNode).id)
 
-  it('lists each such line once, indexed to its two words', () => {
-    let listed = 0
+  it('lists each such line once, indexed to its drawn words, with -1 for an end that is not drawn', () => {
+    let both = 0
+    let oneEnd = 0
     let dropped = 0
     for (let trial = 0; trial < 60; trial++) {
       const { nodes, links } = randomGraph(50)
@@ -145,18 +149,27 @@ describe('Frame-Holds-What-Is-Drawn: a line is listed only when its relation is 
       const camera = createCamera({ x: between(-50, 50), z: between(-50, 50), yaw: between(-6, 6), width: 800, height: 600 })
       const layout = fakeLayout(nodes)
       const frame = buildFrame({ nodes, links, layout, filters, camera, time: 0 })
-      const inFrame = new Set(frame.nodes.map(n => n.id))
-      const end = (e: unknown) => (typeof e === 'string' ? e : (e as GraphNode).id)
+      const drawn = new Set(frame.nodes.map(n => n.id))
+      const allowedIds = new Set(nodes.filter(n => allowedByFilters(n, filters)).map(n => n.id))
+      const front = (id: string) => drawn.has(id)
+      const name = (id: string) => (front(id) ? id : '-')
       const want = links
-        .filter(l => !l.metaphor && !filters.hiddenRelations.has(l.relationType) && inFrame.has(end(l.source)) && inFrame.has(end(l.target)))
-        .map(l => `${end(l.source)}>${end(l.target)}`)
+        .filter(l => !l.metaphor && !filters.hiddenRelations.has(l.relationType)
+          && allowedIds.has(end(l.source)) && allowedIds.has(end(l.target))
+          && (front(end(l.source)) || front(end(l.target))))
+        .map(l => `${name(end(l.source))}>${name(end(l.target))}`)
         .sort()
-      const got = frame.edges.map(e => `${frame.nodes[e.a].id}>${frame.nodes[e.b].id}`).sort()
+      const got = frame.edges.map(e => `${e.a < 0 ? '-' : frame.nodes[e.a].id}>${e.b < 0 ? '-' : frame.nodes[e.b].id}`).sort()
       expect(got).toEqual(want)
-      listed += want.length
+      for (const e of frame.edges) {
+        expect(e.a >= 0 || e.b >= 0).toBe(true)
+        if (e.a >= 0 && e.b >= 0) both++
+        else oneEnd++
+      }
       dropped += links.length - want.length
     }
-    expect(listed).toBeGreaterThan(300)
+    expect(both).toBeGreaterThan(200)
+    expect(oneEnd).toBeGreaterThan(100)
     expect(dropped).toBeGreaterThan(300)
   })
 })
@@ -374,5 +387,56 @@ describe('Frame-Holds-What-Is-Drawn: building a frame changes nothing it was giv
     expect(one.edges.length).toBeGreaterThan(30)
     expect(two).toEqual(one)
     expect(JSON.stringify([nodes, links, Array.from(layout.positions())])).toBe(before)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: flying past a word keeps its lines, cut at the near plane', () => {
+  it('keeps every spoke of a word behind the camera, with its behind end on the near plane', () => {
+    const centre: GraphNode = { id: 'c', word: 'c', relationType: 'central', val: 4, order: 0 }
+    const rim: GraphNode[] = Array.from({ length: 40 }, (_, i) => ({ id: `r${i}`, word: `r${i}`, relationType: 'synonym', val: 1, order: 1, rarity: 'common' }))
+    const nodes = [centre, ...rim]
+    const links: GraphLink[] = rim.map(r => ({ source: 'c', target: r.id, relationType: 'synonym', order: 1 }))
+    // The centre sits at the origin; the rim lies ahead of a camera that has flown past it.
+    const positions = new Float32Array(3 * nodes.length)
+    rim.forEach((_, i) => positions.set([between(-150, 150), between(-100, 100), between(-300, -100)], 3 * (i + 1)))
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: nodes.length }
+    const camera = createCamera({ x: 0, y: 0, z: -60, near: 2, width: 800, height: 600 })
+
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0 })
+    expect(frame.nodes.some(n => n.id === 'c')).toBe(false) // the word itself is behind, so not drawn
+    expect(frame.nodes.length).toBe(40)
+    expect(frame.edges.length).toBe(40) // but all its spokes stay
+    const loose = { ...camera, near: camera.near - 1e-6 }
+    for (const e of frame.edges) {
+      expect(e.a).toBe(-1)
+      const b = frame.nodes[e.b]
+      const i = layout.indexOf(b.id)
+      // The centre is 60 behind the camera's plane, the rim word is d ahead; the near plane is 2 ahead.
+      const d = -positions[3 * i + 2] - 60 // rim depth below the camera
+      const t = (60 + camera.near) / (60 + d)
+      const cut = { x: t * positions[3 * i], y: t * positions[3 * i + 1], z: t * positions[3 * i + 2] }
+      const p = project(loose, cut.x, cut.y, cut.z, 1)!
+      expect(p.depth).toBeCloseTo(camera.near, 4)
+      expect(e.x1).toBeCloseTo(p.x, 3)
+      expect(e.y1).toBeCloseTo(p.y, 3)
+      expect(e.x2).toBe(b.x)
+      expect(e.y2).toBe(b.y)
+    }
+  })
+
+  it('draws a line between two drawn words from one word to the other, and none with both ends behind', () => {
+    const nodes: GraphNode[] = ['p', 'q', 'r', 's'].map(id => ({ id, word: id, relationType: 'synonym', val: 1, order: 1, rarity: 'common' }))
+    const links: GraphLink[] = [
+      { source: 'p', target: 'q', relationType: 'synonym', order: 1 },
+      { source: 'r', target: 's', relationType: 'synonym', order: 1 },
+    ]
+    const positions = Float32Array.from([10, 0, -100, -10, 5, -150, 0, 0, 100, 5, 5, 120])
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: 4 }
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0 }), time: 0 })
+    expect(frame.edges.length).toBe(1) // r to s is wholly behind
+    const e = frame.edges[0]
+    const [a, b] = [frame.nodes[e.a], frame.nodes[e.b]]
+    expect([a.id, b.id]).toEqual(['p', 'q'])
+    expect([e.x1, e.y1, e.x2, e.y2]).toEqual([a.x, a.y, b.x, b.y])
   })
 })
