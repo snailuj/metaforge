@@ -153,6 +153,13 @@ The fourth pull request also records the decision in `docs/decisions/log.md`, wh
 
 The second pull request builds the layout on a Rust engine (`web/physics-wasm`) instead of d3-force-3d. This was decided on 19 November, after the phone tests. The JavaScript engine leaves with the library in the fourth pull request.
 
+The third pull request changed four things from the rows above, decided while it was built.
+
+- Label priority is: the central word, lit path endpoints, other lit words, the selected word, the hovered word, then nearer words before farther ones. The central word's label never gives way. When the screen has no room left, a lit label may give way, hops before endpoints.
+- A click on a label picks that label's word even where a nearer word's circle lies under it, because labels are painted above every word.
+- Flight controls gained Shift with the arrow keys to look around, and the two-finger slide moves up and down as well as sideways (decided 4 December).
+- A line with one end behind the viewer is still drawn, cut at the edge of view, as the old renderer did.
+
 ## Risks
 
 - The 122 component tests are rewritten, not ported. While that happens a behaviour could lose its test. The contract tests in the third pull request run against both renderers to catch this.
