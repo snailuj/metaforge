@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, project } from './camera'
+import { createCamera, look, project, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -48,5 +48,50 @@ describe('Camera-Projects-Once: a nearer word never draws smaller than a farther
       expect(near.radius).toBeGreaterThan(far.radius)
     }
     expect(pairs).toBeGreaterThan(500)
+  })
+})
+
+describe('Camera-Projects-Once: turning by an angle and back returns every word to the same screen point', () => {
+  const start = createCamera({ x: 10, y: 20, z: 40, yaw: 0.3, pitch: -0.2, width: 390, height: 844 })
+
+  it('returns each of many words to its screen point after a turn and the opposite turn', () => {
+    let compared = 0
+    let moved = 0
+    for (let i = 0; i < 200; i++) {
+      const dYaw = between(-3, 3)
+      const dPitch = between(-0.5, 0.5) // stays inside the pitch limit from -0.2
+      const turned = look(start, dYaw, dPitch)
+      const back = look(turned, -dYaw, -dPitch)
+      for (let k = 0; k < 10; k++) {
+        const pt = randomPoint(200)
+        const before = project(start, pt.x, pt.y, pt.z, 3)
+        const after = project(back, pt.x, pt.y, pt.z, 3)
+        const mid = project(turned, pt.x, pt.y, pt.z, 3)
+        if (before && mid && Math.abs(before.x - mid.x) + Math.abs(before.y - mid.y) > 1) moved++
+        expect(after === null).toBe(before === null)
+        if (!before || !after) continue
+        compared++
+        expect(after.x).toBeCloseTo(before.x, 3)
+        expect(after.y).toBeCloseTo(before.y, 3)
+        expect(after.depth).toBeCloseTo(before.depth, 3)
+      }
+    }
+    expect(compared).toBeGreaterThan(300)
+    expect(moved).toBeGreaterThan(100) // the turn really changed the picture
+  })
+
+  it('keeps pitch just inside straight up and straight down, however far it is pushed', () => {
+    const up = look(start, 0, 10)
+    const down = look(start, 0, -10)
+    expect(up.pitch).toBe(MAX_PITCH)
+    expect(down.pitch).toBe(-MAX_PITCH)
+    expect(MAX_PITCH).toBeLessThan(Math.PI / 2)
+    expect(MAX_PITCH).toBeGreaterThan(Math.PI / 2 - 0.05)
+  })
+
+  it('does not change the camera it was given', () => {
+    const copy = { ...start }
+    look(start, 1, 0.1)
+    expect(start).toEqual(copy)
   })
 })

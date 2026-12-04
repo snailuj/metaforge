@@ -106,3 +106,13 @@ export function project(cam: Camera, x: number, y: number, z: number, worldRadiu
   const out: Projected = { x: 0, y: 0, depth: 0, radius: 0 }
   return projector(cam)(x, y, z, worldRadius, out) ? out : null
 }
+
+/** Just inside straight up and down, where yaw and pitch stop being independent. */
+export const MAX_PITCH = Math.PI / 2 - 0.01
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+/** Turn by the given angles. A turn by the player takes over from any guided move. */
+export function look(cam: Camera, dYaw: number, dPitch: number): Camera {
+  return { ...cam, yaw: cam.yaw + dYaw, pitch: clamp(cam.pitch + dPitch, -MAX_PITCH, MAX_PITCH), flight: null }
+}
