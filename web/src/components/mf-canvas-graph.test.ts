@@ -14,6 +14,19 @@ vi.mock('@/graph/pick', async importOriginal => {
   return { ...real, pick: vi.fn(real.pick) }
 })
 
+// The real buildFrame, with what each call was given, as it was at the call.
+const built = vi.hoisted(() => [] as Array<{ input: object; ghostFades: unknown }>)
+vi.mock('@/graph/frame', async importOriginal => {
+  const real = await importOriginal<typeof import('@/graph/frame')>()
+  return {
+    ...real,
+    buildFrame: (input: Parameters<typeof real.buildFrame>[0]) => {
+      built.push({ input, ghostFades: input.ghostFades })
+      return real.buildFrame(input)
+    },
+  }
+})
+
 const fire: GraphData = {
   nodes: [
     { id: 'fire', word: 'fire', relationType: 'central', val: 8, order: 0 },
@@ -750,5 +763,31 @@ describe('Ghost-Fades-Follow-The-Layout', () => {
     m.frames.runUntilIdle()
     expect(layout.ticks).toBe(3)
     expect(ghost().opacity).toBeGreaterThan(before)
+  })
+})
+
+// Rule: a frame in motion allocates no input of its own: buildFrame gets the same
+// input object every frame, and the ghost fades come from two maps used in turn.
+describe('Frames-Reuse-Their-Input', () => {
+  it('passes one input object, and at most two ghost maps, through many moving frames', async () => {
+    const ghosted: GraphData = {
+      nodes: [...fire.nodes, { id: 'smoulder', word: 'smoulder', relationType: 'synonym', val: 2, order: 2, ghost: true }],
+      links: [...fire.links, { source: 'blaze', target: 'smoulder', relationType: 'synonym', order: 2, ghost: true }],
+    }
+    m = await mountCanvasGraph({ graphData: ghosted })
+    built.length = 0
+    const opacities = new Set<number>()
+    m.stage.focus()
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    for (let i = 0; i < 60; i++) {
+      m.frames.run(1)
+      opacities.add(m.el.__test_frame!.nodes.find(n => n.id === 'smoulder')?.opacity ?? -1)
+    }
+    m.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    // The ghost crossed several fade steps, so the maps were swapped more than once.
+    expect(opacities.size).toBeGreaterThanOrEqual(3)
+    expect(built.length).toBe(60)
+    expect(new Set(built.map(b => b.input)).size).toBe(1)
+    expect(new Set(built.map(b => b.ghostFades)).size).toBeLessThanOrEqual(2)
   })
 })

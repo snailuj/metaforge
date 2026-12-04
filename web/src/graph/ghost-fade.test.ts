@@ -81,6 +81,18 @@ describe('ghostFadesFor', () => {
     expect(nearer.get('g')).toBeGreaterThan(first.get('g')!)
   })
 
+  // Rule: a caller can hand in a spare map to fill, so a moving camera need not
+  // allocate a map a frame; the spare holds only this call's ghosts.
+  it('fills and returns the spare map it is given, emptied of anything stale', () => {
+    const nodes: P[] = [{ id: 'g', ghost: true, at: [0, 0, ref * 0.6] }]
+    const first = ghostFadesFor(nodes, at, eye, ref, new Map())!
+    const spare = new Map([['stale', 0.5]])
+    const nearer = ghostFadesFor(nodes, at, { x: 0, y: 0, z: ref * 0.25 }, ref, first, spare)
+    expect(nearer).toBe(spare)
+    expect([...spare.keys()]).toEqual(['g'])
+    expect(() => ghostFadesFor(nodes, at, eye, ref, first, first)).toThrow()
+  })
+
   it('answers a new map when a ghost leaves', () => {
     const before = new Map([['gone', 0.5]])
     expect(ghostFadesFor([], at, eye, ref, before)).toEqual(new Map())

@@ -83,7 +83,7 @@ import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
 import { createCamera, fitDistance, flyTo, look, move, resize, step, type Camera, type Vec3 } from '@/graph/camera'
-import { buildFrame, isVisible, type Frame, type FrameFilters } from '@/graph/frame'
+import { buildFrame, isVisible, type Frame, type FrameFilters, type FrameInput, type GlowMethod } from '@/graph/frame'
 import { placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
 import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/render/quality'
@@ -269,7 +269,11 @@ export class MfCanvasGraph extends LitElement {
   private focusDepth = 150
   /** The first framing distance: where ghosts are faintest (ghost-fade.ts). */
   private ghostRef: number | null = null
-  private ghostFades: ReadonlyMap<string, number> = new Map()
+  // Two maps used in turn, so a moving camera allocates none (ghostFadesFor).
+  private ghostFades = new Map<string, number>()
+  private ghostSpare = new Map<string, number>()
+  /** Refilled each frame, so a moving graph allocates no input. */
+  private frameInput: FrameInput | null = null
   private fadeCamera: Camera | null = null
 
   private frame: Frame | null = null
@@ -431,6 +435,7 @@ export class MfCanvasGraph extends LitElement {
     this.layer = null
     // Dropped, not kept for a return: the next setup builds a fresh one.
     this.layout = null
+    this.frameInput = null
     this.frame = null
     this.keysHeld = false
     this.pressedId = null
@@ -778,24 +783,7 @@ export class MfCanvasGraph extends LitElement {
     // The lowest rung drops the glow only while the picture moves: a still
     // picture is drawn once, so it can afford sprite glow.
     const glow = !moving && this.quality.glow === 'off' ? 'sprite' : this.quality.glow
-    const frame = this.layout
-      ? buildFrame({
-        nodes: this.graphData.nodes,
-        links: this.graphData.links,
-        layout: this.layout,
-        filters: this.filters,
-        camera: this.camera,
-        time: now,
-        glow,
-        forest: this.activeForest?.byNodeId ?? null,
-        lit: this.forestLit,
-        selectedForestId: this.forestSelectedId,
-        ghostFades: this.ghostFades,
-        flicker: this.flickerAlpha,
-        reducedMotion: this.reducedMotion,
-        pressedId: this.pressedId,
-      })
-      : { time: now, nodes: [], edges: [], glow }
+    const frame = this.layout ? buildFrame(this.fillFrameInput(this.layout, now, glow)) : { time: now, nodes: [], edges: [], glow }
     placeLabels(frame, layer.measure, this.hoverId, { viewport: { width: this.camera.width, height: this.camera.height } })
     const t1 = this.d.now()
     layer.draw(frame)
@@ -854,13 +842,42 @@ export class MfCanvasGraph extends LitElement {
     this.streamTimer = null
   }
 
+  private fillFrameInput(layout: GraphLayout, time: number, glow: GlowMethod): FrameInput {
+    const input = (this.frameInput ??= {
+      nodes: [], links: [], layout, time,
+      camera: this.camera,
+      filters: { hiddenRarities: this.hiddenRarities, hiddenRelations: this.hiddenRelations, reach: this.reach },
+    })
+    const filters = input.filters
+    filters.hiddenRarities = this.hiddenRarities
+    filters.hiddenRelations = this.hiddenRelations
+    filters.reach = this.reach
+    input.nodes = this.graphData.nodes
+    input.links = this.graphData.links
+    input.layout = layout
+    input.camera = this.camera
+    input.time = time
+    input.glow = glow
+    input.forest = this.activeForest?.byNodeId ?? null
+    input.lit = this.forestLit
+    input.selectedForestId = this.forestSelectedId
+    input.ghostFades = this.ghostFades
+    input.flicker = this.flickerAlpha
+    input.reducedMotion = this.reducedMotion
+    input.pressedId = this.pressedId
+    return input
+  }
+
   /** Re-read the ghosts' fades only when the camera or the layout moved. */
   private updateGhostFades(layoutStepped: boolean): void {
     if (this.ghostRef === null || !this.layout) return
     if (this.camera === this.fadeCamera && !layoutStepped) return
     this.fadeCamera = this.camera
-    const fades = ghostFadesFor(this.graphData.nodes, this.positionOf, this.camera, this.ghostRef, this.ghostFades)
-    if (fades) this.ghostFades = fades
+    const fades = ghostFadesFor(this.graphData.nodes, this.positionOf, this.camera, this.ghostRef, this.ghostFades, this.ghostSpare)
+    if (fades) {
+      this.ghostSpare = this.ghostFades
+      this.ghostFades = fades
+    }
   }
 
   /** Draw work feeds the quality steps; with the timing flag on, both times are reported too. */
