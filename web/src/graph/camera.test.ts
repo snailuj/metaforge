@@ -390,3 +390,21 @@ describe('Camera-Projects-Once: a line with one end behind the viewer is cut at 
     expect(gone).toBeGreaterThan(300)
   })
 })
+
+describe('Camera-Projects-Once: a line with an end that is not a finite place is never drawn', () => {
+  it('returns false and leaves the output alone for a NaN or infinite end, whatever the other end is', () => {
+    const cam = createCamera({ x: 0, y: 0, z: 100, width: 800, height: 600 })
+    const ahead = { x: 5, y: 5, z: 0 }
+    const out: Segment = { x1: -7, y1: -7, x2: -7, y2: -7 }
+    const cut = segmentProjector(cam)
+    // Premise: the same line with a finite far end is drawn.
+    expect(cut(ahead.x, ahead.y, ahead.z, 0, 0, 500, { x1: 0, y1: 0, x2: 0, y2: 0 })).toBe(true)
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      for (const [bx, by, bz] of [[bad, 0, 0], [0, bad, 0], [0, 0, bad]]) {
+        expect(cut(ahead.x, ahead.y, ahead.z, bx, by, bz, out)).toBe(false)
+        expect(cut(bx, by, bz, ahead.x, ahead.y, ahead.z, out)).toBe(false)
+      }
+    }
+    expect(out).toEqual({ x1: -7, y1: -7, x2: -7, y2: -7 })
+  })
+})

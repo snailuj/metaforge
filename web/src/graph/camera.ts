@@ -141,6 +141,8 @@ export function segmentProjector(cam: Camera): (ax: number, ay: number, az: numb
     let bdx = bx - px, bdy = by - py, bdz = bz - pz
     let da = adx * fx + ady * fy + adz * fz
     let db = bdx * fx + bdy * fy + bdz * fz
+    // A NaN or infinite end would take the "behind" branch and put NaN into the line.
+    if (!Number.isFinite(da) || !Number.isFinite(db)) return false
     if (!(da >= near) && !(db >= near)) return false
     if (!(da >= near)) {
       const t = (near - da) / (db - da)
