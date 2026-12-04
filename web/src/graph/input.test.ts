@@ -667,3 +667,242 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     expect(release).toHaveBeenCalledWith(2)
   })
 })
+
+describe('Wheel-Moves-Forward-And-Back: scrolling up moves forward, scrolling down moves back, and the page never scrolls', () => {
+  const wheel = (deltaY: number, init: WheelEventInit = {}) => {
+    const e = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+
+  it('moves forward for a wheel up and back for a wheel down, by the delta in CSS pixels', () => {
+    attach({ wheelSpeed: 0.2 })
+    wheel(-100)
+    wheel(50)
+    expect(calls[0][0]).toBe('move')
+    expect(calls[0][1]).toBeCloseTo(20, 9)
+    expect(calls[0].slice(2)).toEqual([0, 0])
+    expect(calls[1][1]).toBeCloseTo(-10, 9)
+  })
+
+  it('stops the page scrolling or zooming under the element', () => {
+    attach()
+    expect(wheel(100).defaultPrevented).toBe(true)
+    expect(wheel(100, { ctrlKey: true }).defaultPrevented).toBe(true)
+  })
+
+  it('reads a line delta as 16 px and a page delta as the element height, so the notch size does not depend on the mouse driver', () => {
+    attach({ wheelSpeed: 1 })
+    Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true })
+    wheel(-3, { deltaMode: 1 })
+    wheel(-1, { deltaMode: 2 })
+    expect(calls[0][1]).toBeCloseTo(48, 9)
+    expect(calls[1][1]).toBeCloseTo(500, 9)
+  })
+
+  it('ignores a sideways delta', () => {
+    attach()
+    wheel(0, { deltaX: 80 })
+    expect(calls).toEqual([])
+  })
+
+  it('adds to a drag in progress without ending it', () => {
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    wheel(-100)
+    moveTo({ x: 160, y: 100, buttons: 1 })
+    expect(names()).toEqual(['look', 'move', 'look'])
+  })
+})
+
+describe('Keys-Move-While-Held: direction keys move the camera each tick while the graph has focus, and never while typing', () => {
+  const key = (type: 'keydown' | 'keyup', code: string, init: KeyboardEventInit = {}, target: EventTarget = el) => {
+    const e = new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(e)
+    return e
+  }
+  const press = (code: string, init: KeyboardEventInit = {}, target: EventTarget = el) => key('keydown', code, init, target)
+  const lift = (code: string) => key('keyup', code)
+
+  it('moves by speed times the tick, forward on W and the up arrow, back on S and the down arrow', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyW')
+    expect(detach.tick(100)).toBe(true)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+    lift('KeyW')
+    calls = []
+    press('ArrowDown')
+    detach.tick(50)
+    expect(calls).toEqual([['move', -5, 0, 0]])
+    lift('ArrowDown')
+    calls = []
+    press('ArrowUp')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('A and the left arrow move left, D and the right arrow move right', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyA')
+    detach.tick(100)
+    lift('KeyA')
+    press('KeyD')
+    detach.tick(100)
+    lift('KeyD')
+    press('ArrowLeft')
+    detach.tick(100)
+    lift('ArrowLeft')
+    press('ArrowRight')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 0, -10, 0], ['move', 0, 10, 0], ['move', 0, -10, 0], ['move', 0, 10, 0]])
+  })
+
+  it('opposite keys cancel, and a diagonal is no faster than a straight line', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyW')
+    press('KeyS')
+    detach.tick(100)
+    expect(calls).toEqual([])
+    lift('KeyS')
+    press('KeyD')
+    detach.tick(100)
+    const [, f, r] = calls[0]
+    expect(Math.hypot(f, r)).toBeCloseTo(10, 9)
+    expect(f).toBeCloseTo(r, 9)
+  })
+
+  it('two keys for one direction count once', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyW')
+    press('ArrowUp')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('announces the first key down and the last key up, once each, and not on a repeat', () => {
+    const keysHeld = vi.fn()
+    attach({}, { keysHeld })
+    press('KeyW')
+    press('KeyW', { repeat: true })
+    press('KeyD')
+    expect(keysHeld.mock.calls).toEqual([[true]])
+    lift('KeyW')
+    expect(keysHeld.mock.calls).toEqual([[true]])
+    lift('KeyD')
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('tick returns false and emits nothing when no key is down', () => {
+    const detach = attach()
+    expect(detach.tick(16)).toBe(false)
+    press('KeyW')
+    lift('KeyW')
+    detach.tick(16)
+    calls = []
+    expect(detach.tick(16)).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('a key pressed and released between two ticks still moves for one tick', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyW')
+    lift('KeyW')
+    expect(detach.tick(16)).toBe(false)
+    expect(calls).toEqual([['move', 1.6, 0, 0]])
+  })
+
+  it('caps a long tick, so a stalled tab does not throw the camera across the graph', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyW')
+    detach.tick(5000)
+    expect(calls[0][1]).toBeCloseTo(10, 9)
+  })
+
+  it('does nothing for an event aimed at the page, where the graph does not have focus', () => {
+    const detach = attach()
+    press('KeyW', {}, document.body)
+    detach.tick(100)
+    expect(calls).toEqual([])
+  })
+
+  it.each(['input', 'textarea', 'select'])('does nothing while the target is a %s inside the element', tag => {
+    const detach = attach()
+    const field = document.createElement(tag)
+    el.appendChild(field)
+    const e = press('KeyW', {}, field)
+    detach.tick(100)
+    expect(calls).toEqual([])
+    expect(e.defaultPrevented).toBe(false)
+  })
+
+  it('does nothing while the target is editable text inside the element', () => {
+    const detach = attach()
+    const div = document.createElement('div')
+    div.setAttribute('contenteditable', 'true')
+    el.appendChild(div)
+    press('KeyD', {}, div)
+    detach.tick(100)
+    expect(calls).toEqual([])
+  })
+
+  it.each([{ ctrlKey: true }, { metaKey: true }, { altKey: true }])('leaves browser shortcuts alone (%o)', mod => {
+    const detach = attach()
+    const e = press('KeyW', mod)
+    detach.tick(100)
+    expect(calls).toEqual([])
+    expect(e.defaultPrevented).toBe(false)
+  })
+
+  it('stops the page scrolling on a handled key and leaves other keys alone', () => {
+    attach()
+    expect(press('ArrowDown').defaultPrevented).toBe(true)
+    expect(press('KeyX').defaultPrevented).toBe(false)
+    expect(press('Tab').defaultPrevented).toBe(false)
+  })
+
+  it('lets go of every key when the element loses focus, so none stays stuck', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({}, { keysHeld })
+    press('KeyW')
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('lets go of every key when the window loses focus', () => {
+    const detach = attach()
+    press('KeyW')
+    window.dispatchEvent(new Event('blur'))
+    expect(detach.tick(100)).toBe(false)
+  })
+
+  it('a focus move between things inside the element keeps the keys', () => {
+    const detach = attach({ moveSpeed: 100 })
+    const inner = document.createElement('button')
+    el.appendChild(inner)
+    press('KeyW')
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: inner }))
+    expect(detach.tick(100)).toBe(true)
+  })
+
+  it('a key released after the element lost focus changes nothing', () => {
+    const keysHeld = vi.fn()
+    attach({}, { keysHeld })
+    press('KeyW')
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    lift('KeyW')
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('detach clears the keys and stops listening', () => {
+    const detach = attach({ moveSpeed: 100 })
+    press('KeyW')
+    detach()
+    expect(detach.tick(100)).toBe(false)
+    press('KeyW')
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+})

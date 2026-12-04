@@ -109,24 +109,33 @@
 //   later frame. That is the same delay today's click has.
 //
 // 3. Keys machine
-//   states    KEYS_UP, KEYS_HELD (a set of the direction keys down)
+//   states    KEYS_UP, KEYS_HELD (the direction keys down, by physical key)
 //   keydown of W A S D or an arrow, with the element focused
-//                  -> KEYS_HELD. preventDefault (no page scroll). Repeats change nothing.
-//                     Ignored when the target is an input, textarea, select or
-//                     editable text, and when ctrl, meta or alt is down. `keysHeld(true)`
-//                     on the first key so the component keeps its frame loop awake.
-//   keyup          -> key removed; KEYS_UP when the set is empty, with keysHeld(false).
-//   element blur, window blur, detach -> KEYS_UP. A key released while the focus
+//                  -> KEYS_HELD. preventDefault (no page scroll). A repeat changes
+//                     nothing. Ignored, and not prevented, when the target is in an
+//                     input, textarea, select or editable text, when ctrl, meta or
+//                     alt is down, and for any other key. keysHeld(true) on the
+//                     first key, so the component keeps its frame loop awake.
+//   keyup          -> that key leaves the set; KEYS_UP with keysHeld(false) when it
+//                     is empty.
+//   focusout of the element (focus moving to something outside it), window blur
+//                  -> KEYS_UP with keysHeld(false). A key released while the focus
 //                     was elsewhere would otherwise stay down for ever.
-//   tick(dtMs)     -> in KEYS_HELD emits move(forward, right, 0) of speed times dt.
-//                     Opposite keys cancel; a diagonal is not faster. A key pressed
-//                     and released between two ticks still moves for one tick.
+//   detach         -> KEYS_UP, silently.
+//   tick(dtMs), called once per frame by the component
+//                  -> move(forward, right, 0), `moveSpeed` times dtMs (capped at
+//                     100 ms). Opposite keys cancel; two keys for one direction
+//                     count once; a diagonal is as fast as a straight line. A key
+//                     pressed and released between two ticks still moves for the
+//                     next one. Returns true while a key is down: the next frame is needed.
 //   Keys use `event.code`, so they sit on the same physical keys on every layout.
+//   "Up" and "down" in space are not bound: no approved key exists for them.
 //
 // 4. Wheel (stateless)
 //   wheel          -> move(forward, 0, 0), preventDefault always, in any pointer
 //                     state (so a wheel during a drag adds to it). Scrolling up
-//                     moves forward. deltaX is ignored.
+//                     moves forward. deltaX is ignored. A line delta counts 16 px and
+//                     a page delta the element's height.
 //
 // Right click and the browser's own long-press menu
 //   contextmenu from a mouse        -> context(x, y); preventDefault if it returns true.
@@ -218,11 +227,36 @@ interface Tracked {
 
 type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'spent'
 
+/** The detach function, which also carries `tick`. */
+export type InputHandle = (() => void) & {
+  /**
+   * Apply the held direction keys for `dtMs` of a frame. Call it once per frame
+   * while `keysHeld(true)` is the latest report. Returns whether a key is still
+   * down, which is whether the next frame is needed.
+   */
+  tick(dtMs: number): boolean
+}
+
+/** A stalled tab's first tick back is capped, so the camera does not leap. */
+const MAX_TICK_MS = 100
+/** Pixels a wheel line is worth, for browsers that report lines. */
+const WHEEL_LINE_PX = 16
+
+/** Each direction key and the axis it drives: [forward, right]. Keyed by physical key, not letter. */
+const KEY_AXES: Readonly<Record<string, readonly [number, number]>> = {
+  KeyW: [1, 0], ArrowUp: [1, 0],
+  KeyS: [-1, 0], ArrowDown: [-1, 0],
+  KeyA: [0, -1], ArrowLeft: [0, -1],
+  KeyD: [0, 1], ArrowRight: [0, 1],
+}
+
+const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+
 /** After a touch ends, how long a contextmenu event is still taken as its long press, ms. */
 const TOUCH_MENU_WINDOW_MS = 1000
 
 /** Wire the element's events to the handlers. Returns the detach function. */
-export function attachInput(el: HTMLElement, handlers: InputHandlers, options: InputOptions = {}): () => void {
+export function attachInput(el: HTMLElement, handlers: InputHandlers, options: InputOptions = {}): InputHandle {
   const o = { ...DEFAULTS, ...options }
   const pointers = new Map<number, Tracked>()
   let state: PointerState = 'idle'
@@ -409,6 +443,60 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (handlers.context?.(x, y)) e.preventDefault()
   }
 
+  const onWheel = (e: WheelEvent) => {
+    e.preventDefault()
+    const px = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? el.clientHeight || 600 : 1
+    const dy = e.deltaY * px
+    if (dy !== 0) handlers.move(-dy * o.wheelSpeed, 0, 0)
+  }
+
+  // Keys. `held` holds the keys down now; `tapped` those pressed since the
+  // last tick, so a key released within one frame still moves for that frame.
+  const held = new Set<string>()
+  const tapped = new Set<string>()
+  const clearKeys = () => {
+    tapped.clear()
+    if (held.size === 0) return
+    held.clear()
+    handlers.keysHeld?.(false)
+  }
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!(e.code in KEY_AXES) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
+    if ((e.target as Element | null)?.closest?.(EDITABLE)) return
+    e.preventDefault()
+    if (held.has(e.code)) return
+    held.add(e.code)
+    tapped.add(e.code)
+    if (held.size === 1) handlers.keysHeld?.(true)
+  }
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (!held.delete(e.code)) return
+    if (held.size === 0) handlers.keysHeld?.(false)
+  }
+  const onFocusOut = (e: FocusEvent) => {
+    if (!(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) clearKeys()
+  }
+  const tick = (dtMs: number): boolean => {
+    const live = new Set([...held, ...tapped])
+    tapped.clear()
+    // One step per direction, however many keys name it.
+    const axes = [0, 0, 0, 0]
+    for (const code of live) {
+      const [f, r] = KEY_AXES[code]
+      if (f > 0) axes[0] = 1
+      if (f < 0) axes[1] = 1
+      if (r > 0) axes[2] = 1
+      if (r < 0) axes[3] = 1
+    }
+    const forward = axes[0] - axes[1]
+    const right = axes[2] - axes[3]
+    if (forward !== 0 || right !== 0) {
+      const step = (o.moveSpeed * Math.min(Math.max(dtMs, 0), MAX_TICK_MS)) / 1000 / Math.hypot(forward, right)
+      handlers.move(forward * step, right * step, 0)
+    }
+    return held.size > 0
+  }
+
   el.addEventListener('pointerdown', onDown)
   el.addEventListener('pointermove', onMove)
   el.addEventListener('pointerup', onUp)
@@ -416,14 +504,27 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   el.addEventListener('lostpointercapture', onCancel)
   el.addEventListener('pointerleave', onLeave)
   el.addEventListener('contextmenu', onContextMenu)
+  el.addEventListener('wheel', onWheel, { passive: false })
+  el.addEventListener('keydown', onKeyDown)
+  el.addEventListener('keyup', onKeyUp)
+  el.addEventListener('focusout', onFocusOut)
   // Where capture was refused, a release outside the element is heard only here.
   const win = el.ownerDocument.defaultView
-  const onBlur = () => dropAll()
+  const onBlur = () => {
+    dropAll()
+    clearKeys()
+  }
   win?.addEventListener('pointerup', onUp)
   win?.addEventListener('pointercancel', onCancel)
   win?.addEventListener('blur', onBlur)
 
-  return () => {
+  const detach = () => {
+    el.removeEventListener('wheel', onWheel)
+    el.removeEventListener('keydown', onKeyDown)
+    el.removeEventListener('keyup', onKeyUp)
+    el.removeEventListener('focusout', onFocusOut)
+    held.clear()
+    tapped.clear()
     el.removeEventListener('pointerdown', onDown)
     el.removeEventListener('pointermove', onMove)
     el.removeEventListener('pointerup', onUp)
@@ -438,4 +539,5 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (waiting) clearTimeout(waiting.timer)
     waiting = null
   }
+  return Object.assign(detach, { tick })
 }
