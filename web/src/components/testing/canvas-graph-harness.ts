@@ -18,7 +18,8 @@ export interface FakeLayout extends GraphLayout {
 
 /**
  * The central word sits at the origin; every other word on a ring round it in
- * the z = 0 plane, 30 units out per order, spread by its place in the list. Words
+ * the z = 0 plane, 30 units out per order (staggered over three rings), spread
+ * by its place in the list. Words
  * keep their place across setGraph, as the real layout keeps settled words. Each
  * change runs `ticks` steps, the last of which returns false.
  */
@@ -53,7 +54,8 @@ export function fakeLayout(ticks = 3): FakeLayout {
         } else if (n.relationType !== 'central') {
           const k = ring.indexOf(n)
           const angle = (2 * Math.PI * k) / Math.max(1, ring.length)
-          const r = 30 * Math.max(1, n.order)
+          // Three staggered rings per order, so neighbours on screen keep apart.
+          const r = 30 * Math.max(1, n.order) * (1 + 0.5 * (k % 3))
           pos.set([r * Math.cos(angle), r * Math.sin(angle), 0], 3 * i)
         }
       })
@@ -88,6 +90,9 @@ export interface Frames {
   run(count?: number): void
   /** Runs frames until none is asked for; fails past `limit`. Returns how many ran. */
   runUntilIdle(limit?: number): number
+  /** Runs frames until none is asked for or `max` have run, whichever is first: a
+   *  forest's sparks keep asking for ever. Returns how many ran. */
+  settle(max?: number): number
 }
 
 export function manualFrames(clock?: { t: number }, stepMs = 16): Frames {
@@ -117,6 +122,14 @@ export function manualFrames(clock?: { t: number }, stepMs = 16): Frames {
       while (queue.size > 0) {
         if (++ran > limit) throw new Error(`frames still asked for after ${limit}`)
         frames.run(1)
+      }
+      return ran
+    },
+    settle(max = 600) {
+      let ran = 0
+      while (queue.size > 0 && ran < max) {
+        frames.run(1)
+        ran++
       }
       return ran
     },
@@ -204,7 +217,7 @@ export async function mountCanvasGraph(
   if (opts.waitForLayout === false) return { el, layout, frames, clock, drawn, stage }
   await el.__test_ready
   await el.updateComplete
-  if (opts.settle !== false) frames.runUntilIdle()
+  if (opts.settle !== false) frames.settle()
   return { el, layout, frames, clock, drawn, stage }
 }
 

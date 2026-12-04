@@ -264,6 +264,7 @@ export class MfCanvasGraph extends LitElement {
   private hoverDirty = false
   private hoverId: string | null = null
   private hoverKey = ''
+  private hoverKind: ForestTarget['kind'] | null = null
   private pressedId: string | null = null
   private readonly forestHover = forestHoverGate(this)
 
@@ -609,7 +610,11 @@ export class MfCanvasGraph extends LitElement {
     if (this.stage) this.stage.style.cursor = node || target ? 'pointer' : ''
     const key = target ? JSON.stringify(target) : ''
     if (key === this.hoverKey) return
+    // The old renderer tracked word and line hovers apart, so going straight from
+    // one kind to the other first ended the old hover. Kept, so the panel sees the same.
+    if (target && this.hoverKind !== null && this.hoverKind !== target.kind) this.forestHover(null, this.pointerType)
     this.hoverKey = key
+    this.hoverKind = target ? target.kind : null
     if (this.activeForest || !target) this.forestHover(target, this.pointerType)
   }
 
