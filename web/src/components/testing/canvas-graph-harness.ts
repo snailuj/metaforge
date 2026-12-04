@@ -163,7 +163,7 @@ export const VIEW = { width: 800, height: 600 }
  */
 export async function mountCanvasGraph(
   props: Partial<MfCanvasGraph> = {},
-  opts: { ticks?: number; fonts?: EventTarget | null; createLayout?: CanvasGraphDeps['createLayout']; settle?: boolean } = {},
+  opts: { ticks?: number; fonts?: EventTarget | null; createLayout?: CanvasGraphDeps['createLayout']; settle?: boolean; waitForLayout?: boolean } = {},
 ): Promise<Mounted> {
   const layout = fakeLayout(opts.ticks ?? 3)
   const clock = { t: 1000 }
@@ -190,6 +190,7 @@ export async function mountCanvasGraph(
   await el.updateComplete
   const stage = el.shadowRoot!.querySelector('.stage') as HTMLElement
   stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: VIEW.width, height: VIEW.height, right: VIEW.width, bottom: VIEW.height, x: 0, y: 0, toJSON: () => ({}) })
+  if (opts.waitForLayout === false) return { el, layout, frames, clock, drawn, stage }
   await el.__test_ready
   await el.updateComplete
   if (opts.settle !== false) frames.runUntilIdle()

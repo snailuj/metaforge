@@ -1,8 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GraphData } from '@/graph/types'
 import { FOREST_RING } from '@/graph/forest'
-import { mountCanvasGraph, pointer, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
+import { fakeLayout, mountCanvasGraph, pointer, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
+
+vi.mock('@/lib/strings', () => ({
+  getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
+}))
 
 // The real pick, counted, so the hover tests can see how often it runs.
 vi.mock('@/graph/pick', async importOriginal => {
@@ -189,5 +193,50 @@ describe('Navigate-Then-Fly', () => {
     m.frames.run(1)
     expect(atCentre(m.el, 'blaze')).toBe(true)
     vi.unstubAllGlobals()
+  })
+})
+
+// Rule: a real button, named for the central word, flies the camera back to it
+// from anywhere; pressing it again ends in the same place.
+describe('Return-To-Word', () => {
+  const button = (el: Mounted['el']) => el.shadowRoot!.querySelector<HTMLButtonElement>('button.return')
+
+  it('is a named button in the tab order once the graph is ready, and not before', async () => {
+    let build: (() => void) | null = null
+    const built = new Promise<void>(resolve => { build = resolve })
+    const layout = fakeLayout()
+    m = await mountCanvasGraph({ graphData: fire }, { waitForLayout: false, createLayout: async () => { await built; return layout } })
+    expect(button(m.el)).toBeNull()
+    build!()
+    await m.el.__test_ready
+    await m.el.updateComplete
+    const b = button(m.el)!
+    expect(b.type).toBe('button')
+    expect(b.textContent!.trim()).toBe('Return to fire')
+    expect(b.disabled).toBe(false)
+    expect(b.tabIndex).toBe(0)
+  })
+
+  it('has no button while there is no central word', async () => {
+    m = await mountCanvasGraph({ graphData: { nodes: [], links: [] } })
+    expect(button(m.el)).toBeNull()
+  })
+
+  it('flies back to the central word after free flight, and a second press ends in the same place', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    pointer(m.stage, 'pointerdown', 400, 300)
+    pointer(m.stage, 'pointermove', 600, 380, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 600, 380)
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'fire')).toBe(false)
+    button(m.el)!.click()
+    m.frames.run(2)
+    button(m.el)!.click()
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'fire')).toBe(true)
+    const once = m.el.__test_frame!.nodes.map(n => [n.id, Math.round(n.x), Math.round(n.y)])
+    button(m.el)!.click()
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame!.nodes.map(n => [n.id, Math.round(n.x), Math.round(n.y)])).toEqual(once)
   })
 })
