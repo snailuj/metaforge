@@ -6,7 +6,7 @@ import type { ForceGraph3DInstance } from '3d-force-graph'
 import { guardOrbitPointerUp } from '@/graph/orbit-guard'
 import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/graph/types'
 import { relationReach, resolveEndpoint } from '@/graph/transform'
-import { ghostFade, ghostAlphas } from '@/graph/ghost-fade'
+import { ghostAlphas, ghostFadesFor } from '@/graph/ghost-fade'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS, withAlpha } from '@/graph/colours'
 import { makeLabelRenderer, makeLabelObject, makeGroundLabel, syncLabelVisibility, DEFAULT_LABEL_SIZE, type LabelSizeConfig, type LabelStyle, type BacklinkRow } from '@/graph/label-layer'
 import { forestDepthForce, FOREST_FADE_MS, FOREST_LINK_DISTANCE, FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
@@ -87,6 +87,15 @@ interface GradeNode {
 }
 
 interface Vec3 { x: number; y: number; z: number }
+
+/** Where the library has put a node, or false before it has. */
+const placedAt = (n: GraphNode, out: Vec3): boolean => {
+  if (n.x === undefined || n.y === undefined || n.z === undefined) return false
+  out.x = n.x
+  out.y = n.y
+  out.z = n.z
+  return true
+}
 
 // Grade-mode graph link — retains originating chain signature for colouring
 interface GradeLink {
@@ -530,15 +539,8 @@ export class MfForceGraph extends LitElement {
     if (!this.graph || this.mode !== 'browse') return
     const camera = (this.graph.camera() as { position: Vec3 }).position
     const nodes = (this.graph.graphData() as unknown as { nodes?: GraphNode[] }).nodes ?? []
-    const fades = new Map<string, number>()
-    let changed = false
-    for (const n of nodes) {
-      if (!n.ghost || n.x === undefined || n.y === undefined || n.z === undefined) continue
-      const fade = ghostFade(Math.hypot(n.x - camera.x, n.y - camera.y, n.z - camera.z), this.labelRefDist)
-      fades.set(n.id, fade)
-      if (this.ghostFades.get(n.id) !== fade) changed = true
-    }
-    if (!changed && fades.size === this.ghostFades.size) return
+    const fades = ghostFadesFor(nodes, placedAt, camera, this.labelRefDist, this.ghostFades)
+    if (!fades) return
     this.ghostFades = fades
     for (const n of nodes) {
       if (!n.ghost) continue
