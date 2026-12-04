@@ -1,0 +1,220 @@
+// Test support for mf-canvas-graph: a layout with known positions, frames run by
+// hand and a recording 2D context, so unit and contract tests need no Rust, no
+// real canvas and no real animation frames. Not imported by the app.
+
+import type { GraphLink, GraphNode } from '@/graph/types'
+import type { LayoutOptions } from '@/graph/layout'
+import { resolveEndpoint } from '@/graph/transform'
+import type { CanvasGraphDeps, GraphLayout, MfCanvasGraph } from '../mf-canvas-graph'
+import '../mf-canvas-graph'
+
+export interface FakeLayout extends GraphLayout {
+  options: LayoutOptions | null
+  setGraphCalls: number
+  ticks: number
+  heldCount: number
+  releases: string[]
+}
+
+/**
+ * The central word sits at the origin; every other word on a ring round it in
+ * the z = 0 plane, 30 units out per order, spread by its place in the list. Words
+ * keep their place across setGraph, as the real layout keeps settled words. Each
+ * change runs `ticks` steps, the last of which returns false.
+ */
+export function fakeLayout(ticks = 3): FakeLayout {
+  let ids: string[] = []
+  let index = new Map<string, number>()
+  let pos = new Float32Array(0)
+  let left = 0
+  let lastLinks = ''
+  const layout: FakeLayout = {
+    options: null,
+    setGraphCalls: 0,
+    ticks: 0,
+    heldCount: 0,
+    releases: [],
+    holdOnArrival: false,
+    setGraph(nodes: readonly GraphNode[], links: readonly GraphLink[]) {
+      const linkKey = JSON.stringify(links.map(l => [resolveEndpoint(l.source), resolveEndpoint(l.target)]))
+      const sameWords = nodes.length === ids.length && nodes.every(n => index.has(n.id))
+      if (sameWords && linkKey === lastLinks) return
+      layout.setGraphCalls++
+      const old = { index, pos }
+      const survivors = nodes.filter(n => old.index.has(n.id)).length
+      ids = nodes.map(n => n.id)
+      index = new Map(ids.map((id, i) => [id, i]))
+      pos = new Float32Array(3 * ids.length)
+      const ring = nodes.filter(n => n.relationType !== 'central')
+      nodes.forEach((n, i) => {
+        const o = old.index.get(n.id)
+        if (o !== undefined) {
+          pos.set(old.pos.subarray(3 * o, 3 * o + 3), 3 * i)
+        } else if (n.relationType !== 'central') {
+          const k = ring.indexOf(n)
+          const angle = (2 * Math.PI * k) / Math.max(1, ring.length)
+          const r = 30 * Math.max(1, n.order)
+          pos.set([r * Math.cos(angle), r * Math.sin(angle), 0], 3 * i)
+        }
+      })
+      if (layout.holdOnArrival && survivors > 0 && survivors < nodes.length) layout.heldCount = survivors
+      lastLinks = linkKey
+      left = ticks
+    },
+    tick() {
+      if (left <= 0) return false
+      left--
+      layout.ticks++
+      return left > 0
+    },
+    positions: () => pos,
+    indexOf: id => index.get(id) ?? -1,
+    releaseHeld(why = 'asked') {
+      layout.releases.push(why)
+      layout.heldCount = 0
+    },
+    get size() { return ids.length },
+  }
+  return layout
+}
+
+/** Animation frames run by hand: `run` calls the waiting callbacks, oldest first. */
+export interface Frames {
+  request(cb: FrameRequestCallback): number
+  cancel(id: number): void
+  /** Every requestFrame call so far. */
+  readonly requested: number
+  readonly pending: number
+  run(count?: number): void
+  /** Runs frames until none is asked for; fails past `limit`. Returns how many ran. */
+  runUntilIdle(limit?: number): number
+}
+
+export function manualFrames(clock?: { t: number }, stepMs = 16): Frames {
+  let next = 1
+  let requested = 0
+  const queue = new Map<number, FrameRequestCallback>()
+  const frames: Frames = {
+    request(cb) {
+      requested++
+      const id = next++
+      queue.set(id, cb)
+      return id
+    },
+    cancel: id => { queue.delete(id) },
+    get requested() { return requested },
+    get pending() { return queue.size },
+    run(count = 1) {
+      for (let i = 0; i < count && queue.size > 0; i++) {
+        const [id, cb] = queue.entries().next().value!
+        queue.delete(id)
+        if (clock) clock.t += stepMs
+        cb(clock?.t ?? 0)
+      }
+    },
+    runUntilIdle(limit = 2000) {
+      let ran = 0
+      while (queue.size > 0) {
+        if (++ran > limit) throw new Error(`frames still asked for after ${limit}`)
+        frames.run(1)
+      }
+      return ran
+    },
+  }
+  return frames
+}
+
+/** A 2D context that answers measureText and records the text drawn. */
+export function recordingContext(): { ctx: CanvasRenderingContext2D; texts: string[]; draws: number } {
+  const state: Record<string, unknown> = {}
+  const out = { ctx: null as unknown as CanvasRenderingContext2D, texts: [] as string[], draws: 0 }
+  out.ctx = new Proxy({}, {
+    get(_t, p: string) {
+      if (p === 'measureText') return (s: string) => ({ width: s.length * 7 })
+      if (p === 'createRadialGradient' || p === 'createLinearGradient') return () => ({ addColorStop() {} })
+      if (p === 'fillText') return (s: string) => { out.texts.push(s) }
+      if (p === 'clearRect') return () => { out.draws++; out.texts.length = 0 }
+      if (p in state) return state[p]
+      return () => {}
+    },
+    set(_t, p: string, v) {
+      state[p] = v
+      return true
+    },
+  }) as unknown as CanvasRenderingContext2D
+  return out
+}
+
+export interface Mounted {
+  el: MfCanvasGraph
+  layout: FakeLayout
+  frames: Frames
+  clock: { t: number }
+  drawn: ReturnType<typeof recordingContext>
+  stage: HTMLElement
+}
+
+export const VIEW = { width: 800, height: 600 }
+
+/**
+ * Mounts the element with the fakes, sets `props` before it connects, waits for
+ * the layout and runs frames until it rests. The stage reports an 800 by 600 box
+ * at the page's origin, so client and element coordinates agree.
+ */
+export async function mountCanvasGraph(
+  props: Partial<MfCanvasGraph> = {},
+  opts: { ticks?: number; fonts?: EventTarget | null; createLayout?: CanvasGraphDeps['createLayout']; settle?: boolean } = {},
+): Promise<Mounted> {
+  const layout = fakeLayout(opts.ticks ?? 3)
+  const clock = { t: 1000 }
+  const frames = manualFrames(clock)
+  const drawn = recordingContext()
+  const el = document.createElement('mf-canvas-graph') as MfCanvasGraph
+  el.deps = {
+    createLayout: opts.createLayout ?? (async (o: LayoutOptions) => {
+      layout.options = o
+      layout.holdOnArrival = o.holdOnArrival ?? false
+      return layout
+    }),
+    context: () => drawn.ctx,
+    makeCanvas: () => ({ canvas: {} as CanvasImageSource, ctx: recordingContext().ctx }),
+    fonts: opts.fonts ?? null,
+    requestFrame: frames.request,
+    cancelFrame: frames.cancel,
+    now: () => clock.t,
+    pixelRatio: () => 1,
+    timing: false,
+  }
+  Object.assign(el, props)
+  document.body.appendChild(el)
+  await el.updateComplete
+  const stage = el.shadowRoot!.querySelector('.stage') as HTMLElement
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: VIEW.width, height: VIEW.height, right: VIEW.width, bottom: VIEW.height, x: 0, y: 0, toJSON: () => ({}) })
+  await el.__test_ready
+  await el.updateComplete
+  if (opts.settle !== false) frames.runUntilIdle()
+  return { el, layout, frames, clock, drawn, stage }
+}
+
+/** Where a drawn word is on screen, from the last frame. */
+export function screenOf(el: MfCanvasGraph, id: string): { x: number; y: number } {
+  const n = el.__test_frame?.nodes.find(d => d.id === id)
+  if (!n) throw new Error(`"${id}" is not in the last frame`)
+  return { x: n.x, y: n.y }
+}
+
+type PointerKind = 'mouse' | 'touch' | 'pen'
+
+export function pointer(target: EventTarget, type: string, x: number, y: number, kind: PointerKind = 'mouse', extra: PointerEventInit = {}): PointerEvent {
+  const e = new PointerEvent(type, {
+    pointerId: kind === 'mouse' ? 1 : 7, pointerType: kind, clientX: x, clientY: y,
+    bubbles: true, cancelable: true, isPrimary: true, button: 0, buttons: type === 'pointerdown' ? 1 : 0, ...extra,
+  })
+  target.dispatchEvent(e)
+  return e
+}
+
+export function tapAt(stage: EventTarget, x: number, y: number, kind: PointerKind = 'mouse'): void {
+  pointer(stage, 'pointerdown', x, y, kind)
+  pointer(stage, 'pointerup', x, y, kind)
+}

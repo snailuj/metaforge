@@ -204,7 +204,8 @@ const ARROW_LENGTH = 3.5
 
 type Emphasis = 'lit' | 'dim' | 'normal'
 
-function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, forestOn: boolean, filters: FrameFilters): boolean {
+/** Whether the filters let a word into the frame. The component reads it too, to frame what is shown. */
+export function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, forestOn: boolean, filters: FrameFilters): boolean {
   if (node.relationType === 'metaphor') return forestOn
   if (node.relationType === 'central' || info) return true
   if (filters.reach && !filters.reach.has(node.id)) return false

@@ -1,0 +1,771 @@
+// The graph drawn on a 2D canvas: the same contract as mf-force-graph (the same
+// properties, focusNode and the six events) on the parts in web/src/graph. It
+// stands behind the hidden 'mf-canvas-graph' setting (lib/settings.ts) until the
+// fourth pull request of docs/plans/2026-11-19-canvas-graph-switch.md deletes the
+// old renderer and gives this one the mf-force-graph tag.
+//
+// Each frame: the layout steps, the keys move the camera, the camera advances its
+// flight, then buildFrame, placeLabels with the viewport, and layer.draw. Clicks
+// and hovers are answered by pick and pickEdge against the last frame drawn.
+//
+// Rest when settled: an animation frame is asked for only while something moves
+// (the layout ticks, the camera flies, a direction key is held, sparks or flicker
+// run, a fade runs). Otherwise a change asks for one frame and the canvas rests.
+//
+// Grade mode is retired. Its properties are accepted and ignored, with one warning.
+//
+// STATE MACHINE (input.ts holds the approved pointer, tap, key and wheel machines)
+//
+// Load
+//   LOADING  the layout is being built (the physics wasm is fetched). Presentation:
+//            an empty canvas and no Return button.
+//   READY    the layout runs. Presentation: the graph, and the Return button while
+//            there is a central word.
+//   FAILED   the layout could not be built. Presentation: the app's error banner
+//            (mf-app shows graph-load-failed), whose text names the recovery: reload.
+//   LOADING + layout built        -> READY. Feed the current graph; the first
+//                                    picture cuts to the central word.
+//   LOADING + layout refused      -> FAILED. Logged, and mf-graph-error goes to the
+//                                    caller. Nothing to retry in place: the bytes
+//                                    are the build's, so only a reload can help.
+//   LOADING + graphData changes   -> LOADING. Kept; fed on READY.
+//   LOADING + focusNode(id)       -> LOADING. True if the graph holds id; the flight
+//                                    runs on READY. False otherwise, as today.
+//   READY + graphData changes     -> READY. Fed; a new central word is flown to.
+//   FAILED + any property         -> FAILED. Stored, nothing drawn.
+//   any + disconnect              -> torn down; a layout that arrives later is dropped.
+//
+// Frame loop
+//   RESTING  no frame asked for.
+//   RUNNING  one frame asked for (never two).
+//   RESTING + any change          -> RUNNING.
+//   RUNNING + any change          -> RUNNING, no second request.
+//   RUNNING + frame, still moving -> RUNNING.
+//   RUNNING + frame, all still    -> RESTING.
+//
+// Return to word (a button)
+//   press    -> the camera flies back to the central word, framing the shown words.
+//   press again, mid-flight or after -> flies again from where it is to the same
+//               place: the end state is the same (idempotent). Undo: none needed,
+//               free flight moves away again. Reduced motion cuts instead of flying.
+//
+// Pressed ring: input's TAP_WAIT names a point; the word there carries the pressed
+// ring until the wait ends.
+
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
+import { customElement, property, state } from 'lit/decorators.js'
+import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
+import type { LabelSizeConfig } from '@/graph/label-layer'
+import type { ChainRecord, JudgementRecord } from '../types/grading'
+import { relationReach } from '@/graph/transform'
+import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
+import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
+import { createCamera, fitDistance, flyTo, look, move, resize, step, type Camera, type Vec3 } from '@/graph/camera'
+import { buildFrame, isVisible, type Frame, type FrameFilters } from '@/graph/frame'
+import { placeLabels } from '@/graph/labels'
+import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
+import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/render/quality'
+import { pick, pickEdge } from '@/graph/pick'
+import { attachInput, speedsFor, type InputHandle } from '@/graph/input'
+import { ghostFadesFor } from '@/graph/ghost-fade'
+import { stepFlicker, STREAM_TICK_MS, type FlickerSpell } from '@/graph/flicker'
+import { copyWord, emit, emitWordSelect, forestFramePadding, forestHoverGate, forestLanded, linkTarget, FOREST_FRAME_AT_MS } from '@/graph/events'
+import { createFrameTimer, summarise, type FrameTimer } from '@/lib/frame-timer'
+import { FRAME_BUDGET_MS } from '@/perf/verdict'
+import { loadWasmBytes } from '@/perf/wasm-source'
+import { timingOn } from '@/lib/timing'
+import { getString } from '@/lib/strings'
+
+/** What the element needs from the layout (graph/layout.ts). Tests pass a fake. */
+export type GraphLayout = Pick<Layout, 'setGraph' | 'tick' | 'positions' | 'indexOf' | 'releaseHeld' | 'size'> & { holdOnArrival: boolean }
+
+/** Everything the element takes from outside, so tests need no Rust, canvas or real frames. */
+export interface CanvasGraphDeps {
+  createLayout(options: LayoutOptions): Promise<GraphLayout>
+  context?: CanvasLayerOptions['context']
+  makeCanvas?: CanvasLayerOptions['makeCanvas']
+  /** Fires `loadingdone` when web fonts arrive. Undefined uses document.fonts. */
+  fonts?: EventTarget | null
+  requestFrame(cb: FrameRequestCallback): number
+  cancelFrame(id: number): void
+  now(): number
+  pixelRatio(): number
+  /** The timing flag (lib/timing.ts): with it off the frame timer does nothing. */
+  timing: boolean
+}
+
+/** The physics module Vite bundles beside this chunk; `npm run build:wasm` makes it. */
+async function wasmLayout(options: LayoutOptions): Promise<GraphLayout> {
+  const url = new URL('../perf/wasm/physics.wasm', import.meta.url).href
+  return createLayout(await loadWasmBytes(undefined, fetch, url), options)
+}
+
+const defaultDeps = (): CanvasGraphDeps => ({
+  createLayout: wasmLayout,
+  requestFrame: cb => requestAnimationFrame(cb),
+  cancelFrame: id => cancelAnimationFrame(id),
+  now: () => performance.now(),
+  pixelRatio: () => window.devicePixelRatio || 1,
+  timing: timingOn,
+})
+
+const TAG = 'mf-canvas-graph'
+// The old renderer's flight times: a re-centre and a zoomToFit.
+const FOCUS_FLY_MS = 900
+const FIT_FLY_MS = 800
+/** CSS pixels a fingertip may miss a word by. */
+const TOUCH_SLOP = 22
+/** CSS pixels a pointer may miss a line by. */
+const LINE_REACH = { mouse: 3, touch: 11 } as const
+/** Frames per timing report, about five seconds at 60 a second. */
+const REPORT_FRAMES = 300
+/** The camera's size until the stage has one (a test page or a hidden tab). */
+const FALLBACK_SIZE = { width: 800, height: 600 }
+
+type Phase = 'loading' | 'ready' | 'failed'
+
+@customElement('mf-canvas-graph')
+export class MfCanvasGraph extends LitElement {
+  static styles = css`
+    :host {
+      display: block;
+      position: absolute;
+      inset: 0;
+      inline-size: 100%;
+      block-size: 100%;
+    }
+    .stage {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: var(--colour-bg-primary);
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      outline: none;
+    }
+    .stage:focus-visible {
+      outline: 2px solid var(--colour-accent-gold);
+      outline-offset: -3px;
+    }
+    .hidden-text {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .return {
+      position: absolute;
+      inset-inline: 0;
+      inset-block-end: calc(var(--forest-sheet-height, 0px) + env(safe-area-inset-bottom, 0px) + var(--space-md, 1rem));
+      margin-inline: auto;
+      inline-size: max-content;
+      max-inline-size: calc(100% - 2 * var(--space-md, 1rem));
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
+      padding-block: 0.4rem;
+      padding-inline: 1rem;
+      border: 1px solid var(--colour-accent-gold-dim);
+      border-radius: 999px;
+      background: var(--colour-panel-deep);
+      color: var(--colour-accent-gold);
+      font-family: var(--font-heading, serif);
+      font-size: 0.85rem;
+      letter-spacing: 0.03em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .return:hover {
+      border-color: var(--colour-accent-gold);
+    }
+    .return:focus-visible {
+      outline: 2px solid var(--colour-accent-gold);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .return {
+        transition: border-color 160ms ease;
+      }
+    }
+  `
+
+  // --- The contract: the same properties as mf-force-graph ---
+
+  @property({ type: Object }) graphData: GraphData = { nodes: [], links: [] }
+  @property({ type: Object }) hiddenRarities: Set<Rarity> = new Set()
+  @property({ type: Object }) hiddenRelations: ReadonlySet<RelationType> = new Set()
+  @property({ type: Number }) viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024
+  @property({ attribute: false }) forest: ForestOverlay | null = null
+  @property({ attribute: false }) forestVisible = true
+  @property({ attribute: false }) forestLit: ReadonlySet<string> | null = null
+  @property({ attribute: false }) forestSelectedId: string | null = null
+  /** When it turns false, words held for an arrival go free at once. */
+  @property({ attribute: false }) loading = false
+  /** Hold words already on screen still while newcomers settle ('mf-hold-graph'). */
+  @property({ attribute: false }) holdOnArrival = false
+  /** Accepted for the contract; the canvas draws labels at fixed sizes (graph/labels.ts). */
+  @property({ attribute: false }) labelSize: LabelSizeConfig | null = null
+  /** @deprecated Grade mode is retired; the canvas graph ignores it and warns once. */
+  @property({ attribute: false }) mode: 'browse' | 'grade' = 'browse'
+  /** @deprecated Grade mode is retired; ignored. */
+  @property({ attribute: false }) gradeChains: ChainRecord[] = []
+  /** @deprecated Grade mode is retired; ignored. */
+  @property({ attribute: false }) judgements: JudgementRecord[] = []
+  /** @deprecated Grade mode is retired; ignored. */
+  @property({ attribute: false }) pathFilter: 'both' | 'ungraded' | 'graded' = 'both'
+
+  /** Set before the element connects; read once, when it first renders. */
+  deps: Partial<CanvasGraphDeps> = {}
+
+  @state() private phase: Phase = 'loading'
+
+  private d: CanvasGraphDeps = defaultDeps()
+  private stage: HTMLDivElement | null = null
+  private layer: CanvasLayer | null = null
+  private layout: GraphLayout | null = null
+  private input: InputHandle | null = null
+  private resizeObserver: ResizeObserver | null = null
+  private camera: Camera = createCamera(FALLBACK_SIZE)
+  private disposed = false
+  private reducedMotion = false
+  private resolveReady: () => void = () => {}
+  /** Test hook: settles once the layout is built or has failed. */
+  readonly __test_ready: Promise<void> = new Promise(resolve => { this.resolveReady = resolve })
+
+  private reach: Set<string> | null = null
+  private centralId: string | null = null
+  private pendingFocus: string | null = null
+  /** Distance of the last framing flight: how deep the player works, for drag speeds. */
+  private focusDepth = 150
+  /** The first framing distance: where ghosts are faintest (ghost-fade.ts). */
+  private ghostRef: number | null = null
+  private ghostFades: ReadonlyMap<string, number> = new Map()
+  private fadeCamera: Camera | null = null
+
+  private frame: Frame | null = null
+  private frameId: number | null = null
+  private lastFrameAt: number | null = null
+  private layoutRunning = false
+  private keysHeld = false
+
+  private spells: ReadonlyMap<string, FlickerSpell> = new Map()
+  private flickerAlpha: ReadonlyMap<string, number> = new Map()
+  private streamAt = -Infinity
+  private streamMore = false
+  private forestFrameTimers: ReturnType<typeof setTimeout>[] = []
+
+  private pointerType = 'mouse'
+  private hoverPoint: { x: number; y: number } | null = null
+  private hoverDirty = false
+  private hoverId: string | null = null
+  private hoverKey = ''
+  private pressedId: string | null = null
+  private readonly forestHover = forestHoverGate(this)
+
+  private quality: Quality = FULL_QUALITY
+  private qualityWindow: FrameTimer = createFrameTimer(MIN_SAMPLES)
+  private qualityCount = 0
+  private report: { physics: FrameTimer; draw: FrameTimer; count: number } | null = null
+  private gradeWarned = false
+
+  /** Test hook: the last frame drawn. */
+  get __test_frame(): Frame | null {
+    return this.frame
+  }
+
+  /** The forest in force: none while it is hidden. Grade mode has none either. */
+  private get activeForest(): ForestOverlay | null {
+    return this.forestVisible ? this.forest : null
+  }
+
+  private forestInfo(node: GraphNode): ForestNodeInfo | undefined {
+    return this.activeForest?.byNodeId.get(node.id)
+  }
+
+  private get filters(): FrameFilters {
+    return { hiddenRarities: this.hiddenRarities, hiddenRelations: this.hiddenRelations, reach: this.reach }
+  }
+
+  private central(): GraphNode | undefined {
+    return this.graphData.nodes.find(n => n.relationType === 'central')
+  }
+
+  private nodeById(id: string): GraphNode | undefined {
+    return this.graphData.nodes.find(n => n.id === id)
+  }
+
+  // --- Lifecycle ---
+
+  protected firstUpdated(): void {
+    this.d = { ...defaultDeps(), ...this.deps }
+    if (this.d.timing) this.report = { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 }
+    const stage = this.renderRoot.querySelector<HTMLDivElement>('.stage')!
+    this.stage = stage
+    this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+    const { width, height } = this.measure()
+    this.camera = createCamera({ width, height, reducedMotion: this.reducedMotion })
+    this.layer = createCanvasLayer({
+      context: this.d.context,
+      makeCanvas: this.d.makeCanvas,
+      fonts: this.d.fonts,
+      onMeasureChange: () => this.requestDraw(),
+    })
+    this.layer.mount(stage)
+    this.layer.resize(width, height, this.pixelRatio())
+    stage.addEventListener('pointerdown', this.notePointer, { capture: true })
+    stage.addEventListener('pointermove', this.notePointer, { capture: true })
+    this.input = attachInput(stage, {
+      look: (dYaw, dPitch) => this.setCamera(look(this.camera, dYaw, dPitch)),
+      move: (forward, right, up) => this.setCamera(move(this.camera, forward, right, up)),
+      hover: (x, y) => this.hoverAt({ x, y }),
+      hoverEnd: () => this.hoverAt(null),
+      select: (x, y) => this.onSelect(x, y),
+      activate: (x, y) => this.onActivate(x, y),
+      copy: (x, y) => this.onCopy(x, y),
+      context: (x, y) => this.onContext(x, y),
+      isTarget: (x, y) => this.wordAt(x, y) !== null,
+      keysHeld: held => {
+        this.keysHeld = held
+        if (held) this.requestDraw()
+      },
+      tapWait: at => this.setPressed(at ? this.wordAt(at.x, at.y)?.id ?? null : null),
+    }, speedsFor(height, this.camera.fov, this.focusDepth))
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.onResize())
+      this.resizeObserver.observe(stage)
+    }
+    void this.load()
+  }
+
+  private async load(): Promise<void> {
+    const options: LayoutOptions = {
+      depthOf: node => this.forestInfo(node)?.depth,
+      ring: FOREST_RING,
+      holdOnArrival: this.holdOnArrival,
+    }
+    try {
+      const layout = await this.d.createLayout(options)
+      if (this.disposed) return
+      layout.holdOnArrival = this.holdOnArrival
+      this.layout = layout
+      this.phase = 'ready'
+      console.debug(`[${TAG}] layout ready`)
+      this.feed()
+      if (this.pendingFocus !== null) {
+        this.flyToWord(this.pendingFocus, FOCUS_FLY_MS)
+        this.pendingFocus = null
+      }
+    } catch (err) {
+      if (this.disposed) return
+      this.phase = 'failed'
+      console.error(`[${TAG}] the graph could not start: its physics module did not load`, err)
+      this.dispatchEvent(new CustomEvent('mf-graph-error', { detail: { error: err }, bubbles: true, composed: true }))
+    } finally {
+      this.resolveReady()
+    }
+  }
+
+  willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('graphData') || changed.has('hiddenRelations')) {
+      this.reach = relationReach(this.graphData, this.hiddenRelations)
+    }
+  }
+
+  updated(changed: PropertyValues<this>): void {
+    this.warnIfGrade()
+    if (!this.stage) return
+    if (changed.has('holdOnArrival') && this.layout) this.layout.holdOnArrival = this.holdOnArrival
+    if (changed.has('graphData') || changed.has('forest') || changed.has('forestVisible')) this.streamAt = -Infinity
+    if (changed.has('graphData')) this.feed()
+    if (changed.has('forest') && forestLanded(changed.get('forest') as ForestOverlay | null | undefined, this.forest)) {
+      this.scheduleForestFraming()
+    }
+    // After the feed above, so the last arrival's warm-up still ran held.
+    if (changed.has('loading') && !this.loading) this.layout?.releaseHeld('loading finished')
+    this.hoverDirty = true
+    this.requestDraw()
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback()
+    this.disposed = true
+    if (this.frameId !== null) this.d.cancelFrame(this.frameId)
+    this.frameId = null
+    this.forestFrameTimers.forEach(clearTimeout)
+    this.forestFrameTimers = []
+    this.input?.()
+    this.input = null
+    this.resizeObserver?.disconnect()
+    this.resizeObserver = null
+    this.stage?.removeEventListener('pointerdown', this.notePointer, { capture: true })
+    this.stage?.removeEventListener('pointermove', this.notePointer, { capture: true })
+    this.layer?.destroy()
+    this.layer = null
+    this.layout = null
+  }
+
+  private warnIfGrade(): void {
+    if (this.gradeWarned) return
+    if (this.mode === 'browse' && this.gradeChains.length === 0 && this.judgements.length === 0 && this.pathFilter === 'both') return
+    this.gradeWarned = true
+    console.warn(`[${TAG}] grade mode is retired: mode, gradeChains, judgements and pathFilter are ignored`)
+  }
+
+  // --- Layout and camera ---
+
+  private feed(): void {
+    const layout = this.layout
+    if (!layout) return
+    const { nodes, links } = this.graphData
+    try {
+      layout.setGraph(nodes, links)
+    } catch (err) {
+      // Bad data from the caller: the last good graph stays on screen.
+      console.error(`[${TAG}] the layout refused the graph; the last one stays`, err)
+      return
+    }
+    this.layoutRunning = true
+    const central = this.central()
+    if (central && central.id !== this.centralId) {
+      const first = this.centralId === null
+      this.centralId = central.id
+      console.debug(`[${TAG}] central word`, { id: central.id, first })
+      this.flyHome(first ? 0 : FOCUS_FLY_MS)
+    }
+    this.requestDraw()
+  }
+
+  private positionOf = (node: { id: string }, out: Vec3): boolean => {
+    const layout = this.layout
+    const i = layout ? layout.indexOf(node.id) : -1
+    if (!layout || i < 0) return false
+    const p = layout.positions()
+    out.x = p[3 * i]
+    out.y = p[3 * i + 1]
+    out.z = p[3 * i + 2]
+    return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z)
+  }
+
+  /** How far the shown words reach from `centre`, ghosts aside. O(words). */
+  private reachFrom(centre: Vec3): number {
+    const forest = this.activeForest
+    const filters = this.filters
+    const at: Vec3 = { x: 0, y: 0, z: 0 }
+    let r = 0
+    for (const n of this.graphData.nodes) {
+      if (n.ghost || !isVisible(n, forest?.byNodeId.get(n.id), forest !== null, filters) || !this.positionOf(n, at)) continue
+      r = Math.max(r, Math.hypot(at.x - centre.x, at.y - centre.y, at.z - centre.z))
+    }
+    return r
+  }
+
+  private flyHome(durationMs: number): void {
+    if (this.centralId !== null) this.flyToWord(this.centralId, durationMs)
+  }
+
+  /** Fly to a word, far enough back to frame every shown word round it. A word
+   *  not placed yet is aimed at the origin, where a fresh layout centres. */
+  private flyToWord(id: string, durationMs: number): void {
+    if (!this.layout) return
+    const at: Vec3 = { x: 0, y: 0, z: 0 }
+    if (!this.positionOf({ id }, at)) at.x = at.y = at.z = 0
+    const distance = fitDistance(this.camera, this.reachFrom(at), forestFramePadding(this.viewportWidth))
+    this.focusDepth = distance
+    if (this.ghostRef === null) this.ghostRef = distance
+    this.input?.setOptions(speedsFor(this.camera.height, this.camera.fov, distance))
+    this.setCamera(flyTo(this.camera, at, this.d.now(), durationMs, distance))
+  }
+
+  /**
+   * Fly the camera to a node. Returns false when the graph does not hold it. While
+   * the layout is still loading the flight waits for it.
+   */
+  focusNode(id: string): boolean {
+    if (!this.nodeById(id)) {
+      console.debug(`[${TAG}] focusNode: no such node`, { id })
+      return false
+    }
+    if (!this.layout) {
+      this.pendingFocus = id
+      return true
+    }
+    this.flyToWord(id, FOCUS_FLY_MS)
+    return true
+  }
+
+  private onReturn = (): void => {
+    console.debug(`[${TAG}] return to word`, { id: this.centralId })
+    this.flyHome(FOCUS_FLY_MS)
+  }
+
+  private scheduleForestFraming(): void {
+    this.forestFrameTimers.forEach(clearTimeout)
+    this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => this.flyHome(FIT_FLY_MS), ms))
+  }
+
+  private setCamera(camera: Camera): void {
+    this.camera = camera
+    this.requestDraw()
+  }
+
+  private measure(): { width: number; height: number } {
+    const w = this.stage?.clientWidth ?? 0
+    const h = this.stage?.clientHeight ?? 0
+    return w > 0 && h > 0 ? { width: w, height: h } : { width: this.camera.width, height: this.camera.height }
+  }
+
+  private pixelRatio(): number {
+    return Math.min(this.d.pixelRatio(), this.quality.pixelRatioCap)
+  }
+
+  private onResize(): void {
+    if (!this.layer) return
+    const { width, height } = this.measure()
+    this.camera = resize(this.camera, width, height)
+    this.layer.resize(width, height, this.pixelRatio())
+    this.input?.setOptions(speedsFor(height, this.camera.fov, this.focusDepth))
+    this.requestDraw()
+  }
+
+  // --- Input ---
+
+  private notePointer = (e: Event): void => {
+    this.pointerType = (e as PointerEvent).pointerType || 'mouse'
+  }
+
+  private wordAt(x: number, y: number) {
+    return this.frame ? pick(this.frame, x, y, this.pointerType === 'touch' ? TOUCH_SLOP : 0) : null
+  }
+
+  /** The forest link under a point, when a forest is shown. Other lines are background. */
+  private forestLinkAt(x: number, y: number): ForestTarget | null {
+    const frame = this.frame
+    if (!frame || !this.activeForest) return null
+    const links = this.graphData.links
+    const reach = this.pointerType === 'touch' ? LINE_REACH.touch : LINE_REACH.mouse
+    const edge = pickEdge(frame, x, y, reach, e => !!links[e.link]?.metaphor)
+    return edge ? linkTarget(links[edge.link]) : null
+  }
+
+  private onSelect(x: number, y: number): void {
+    const hit = this.wordAt(x, y)
+    const node = hit && this.nodeById(hit.id)
+    if (node) {
+      emitWordSelect(this, node, this.forestInfo(node))
+      return
+    }
+    const link = this.forestLinkAt(x, y)
+    if (link) emit(this, 'mf-forest-select', { target: link })
+    else if (this.activeForest) emit(this, 'mf-forest-select', { target: null })
+  }
+
+  private onActivate(x: number, y: number): void {
+    const hit = this.wordAt(x, y)
+    const node = hit && this.nodeById(hit.id)
+    // The app looks the word up; feed() flies to it once it is the central word.
+    if (node) emit(this, 'mf-node-navigate', node)
+  }
+
+  private onCopy(x: number, y: number): void {
+    const hit = this.wordAt(x, y)
+    const node = hit && this.nodeById(hit.id)
+    if (node) copyWord(this, node.word)
+  }
+
+  private onContext(x: number, y: number): boolean {
+    const hit = this.frame ? pick(this.frame, x, y, 0) : null
+    const node = hit && this.nodeById(hit.id)
+    if (!node) return false
+    copyWord(this, node.word)
+    return true
+  }
+
+  /** Hover is picked at most once a frame, at the latest point. */
+  private hoverAt(point: { x: number; y: number } | null): void {
+    this.hoverPoint = point
+    this.hoverDirty = true
+    this.requestDraw()
+  }
+
+  private resolveHover(): void {
+    this.hoverDirty = false
+    const p = this.hoverPoint
+    const frame = this.frame
+    const hit = p && frame ? pick(frame, p.x, p.y, 0) : null
+    const node = hit && this.nodeById(hit.id)
+    let target: ForestTarget | null = null
+    if (node) {
+      const info = this.forestInfo(node)
+      if (info) target = { kind: 'node', id: info.forestId }
+    } else if (p) {
+      target = this.forestLinkAt(p.x, p.y)
+    }
+    this.hoverId = node ? node.id : null
+    if (this.stage) this.stage.style.cursor = node || target ? 'pointer' : ''
+    const key = target ? JSON.stringify(target) : ''
+    if (key === this.hoverKey) return
+    this.hoverKey = key
+    if (this.activeForest || !target) this.forestHover(target, this.pointerType)
+  }
+
+  private setPressed(id: string | null): void {
+    if (id === this.pressedId) return
+    this.pressedId = id
+    this.requestDraw()
+  }
+
+  // --- The frame loop ---
+
+  private requestDraw(): void {
+    if (this.frameId !== null || !this.layer || this.disposed) return
+    this.frameId = this.d.requestFrame(this.onFrame)
+  }
+
+  private onFrame = (): void => {
+    this.frameId = null
+    const layer = this.layer
+    if (!layer || this.disposed) return
+    const now = this.d.now()
+    const dt = this.lastFrameAt === null ? 16 : now - this.lastFrameAt
+    this.lastFrameAt = now
+    let moving = false
+
+    let physicsMs = 0
+    if (this.layout && this.layoutRunning) {
+      const t0 = this.report ? this.d.now() : 0
+      this.layoutRunning = this.layout.tick()
+      if (this.report) physicsMs = this.d.now() - t0
+      moving = this.layoutRunning
+    }
+    if (this.keysHeld && this.input) {
+      this.keysHeld = this.input.tick(dt)
+      moving ||= this.keysHeld
+    }
+    const flight = step(this.camera, now)
+    this.camera = flight.camera
+    moving ||= flight.moving
+    moving = this.stepStream(now) || moving
+    this.updateGhostFades()
+    if (this.hoverDirty) this.resolveHover()
+
+    const frame = this.layout
+      ? buildFrame({
+        nodes: this.graphData.nodes,
+        links: this.graphData.links,
+        layout: this.layout,
+        filters: this.filters,
+        camera: this.camera,
+        time: now,
+        glow: this.quality.glow,
+        forest: this.activeForest?.byNodeId ?? null,
+        lit: this.forestLit,
+        selectedForestId: this.forestSelectedId,
+        ghostFades: this.ghostFades,
+        flicker: this.flickerAlpha,
+        reducedMotion: this.reducedMotion,
+        pressedId: this.pressedId,
+      })
+      : { time: now, nodes: [], edges: [], glow: this.quality.glow }
+    placeLabels(frame, layer.measure, this.hoverId, { viewport: { width: this.camera.width, height: this.camera.height } })
+    const t1 = this.d.now()
+    layer.draw(frame)
+    const drawMs = this.d.now() - t1
+    this.frame = frame
+    this.recordTimes(physicsMs, drawMs)
+
+    if (frame.edges.some(e => e.particles > 0 && e.particleSpeed > 0)) moving = true
+    if (moving) this.requestDraw()
+    else this.lastFrameAt = null
+  }
+
+  /** Steps the flicker no more often than the old renderer did. True while
+   *  anything is unjudged or fading. Reduced motion flickers nothing. */
+  private stepStream(now: number): boolean {
+    if (!this.activeForest) {
+      if (this.spells.size > 0) {
+        this.spells = new Map()
+        this.flickerAlpha = new Map()
+      }
+      return false
+    }
+    const links = this.graphData.links
+    if (this.reducedMotion) return links.some(l => l.metaphor?.stream === 'fading' && (l.metaphor.fadeUntil ?? 0) > now)
+    if (now - this.streamAt >= STREAM_TICK_MS) {
+      const { spells, more } = stepFlicker(links, this.spells, now)
+      this.spells = spells
+      const alpha = new Map<string, number>()
+      for (const [key, spell] of spells) alpha.set(key, spell.alpha)
+      this.flickerAlpha = alpha
+      this.streamMore = more
+      this.streamAt = now
+    }
+    return this.streamMore
+  }
+
+  /** Re-read the ghosts' fades only when the camera or the layout moved. */
+  private updateGhostFades(): void {
+    if (this.ghostRef === null || !this.layout) return
+    if (this.camera === this.fadeCamera && !this.layoutRunning) return
+    this.fadeCamera = this.camera
+    const fades = ghostFadesFor(this.graphData.nodes, this.positionOf, this.camera, this.ghostRef, this.ghostFades)
+    if (fades) this.ghostFades = fades
+  }
+
+  /** Draw work feeds the quality steps; with the timing flag on, both times are reported too. */
+  private recordTimes(physicsMs: number, drawMs: number): void {
+    const report = this.report
+    if (report) {
+      report.physics.record(physicsMs)
+      report.draw.record(drawMs)
+      if (++report.count >= REPORT_FRAMES) {
+        console.debug(`[timing] ${TAG} frames`, {
+          physics: summarise(report.physics.samples(), FRAME_BUDGET_MS),
+          draw: summarise(report.draw.samples(), FRAME_BUDGET_MS),
+          rung: this.quality.rung,
+        })
+        report.physics.reset()
+        report.draw.reset()
+        report.count = 0
+      }
+    }
+    this.qualityWindow.record(drawMs)
+    if (++this.qualityCount < MIN_SAMPLES) return
+    const next = qualityStep(this.qualityWindow.samples(), this.quality)
+    this.qualityWindow.reset()
+    this.qualityCount = 0
+    const changed = next.rung !== this.quality.rung
+    const ratioBefore = this.pixelRatio()
+    this.quality = next
+    if (!changed) return
+    console.debug(`[${TAG}] quality rung`, { rung: next.rung, glow: next.glow, pixelRatioCap: next.pixelRatioCap })
+    // Older times were drawn the old way.
+    if (report) {
+      report.physics.reset()
+      report.draw.reset()
+      report.count = 0
+    }
+    if (this.pixelRatio() !== ratioBefore) this.layer?.resize(this.camera.width, this.camera.height, this.pixelRatio())
+  }
+
+  render() {
+    const central = this.phase === 'ready' ? this.central() : undefined
+    return html`
+      <div class="stage" tabindex="0" role="application" aria-label=${getString('graph-label')} aria-describedby="graph-keys"></div>
+      <span id="graph-keys" class="hidden-text">${getString('graph-keys')}</span>
+      ${central
+        ? html`<button class="return" type="button" @click=${this.onReturn}>${getString('graph-return', { word: central.word })}</button>`
+        : nothing}
+    `
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'mf-canvas-graph': MfCanvasGraph
+  }
+}
