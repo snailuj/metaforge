@@ -50,3 +50,52 @@ describe('mf-canvas-graph start', () => {
     expect(m.drawn.texts).toContain('fire')
   })
 })
+
+// Rule: a frame is asked for only while something moves; a resting graph asks
+// for none, and any number of changes before a frame ask for one.
+describe('Rest-When-Settled', () => {
+  it('asks for no frame once the layout has settled, however long it sits', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.frames.pending).toBe(0)
+    const asked = m.frames.requested
+    vi.advanceTimersByTime(5000)
+    expect(m.frames.requested).toBe(asked)
+  })
+
+  it('runs one frame per layout step, draws once after the last, then rests', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 6, settle: false })
+    const ran = m.frames.runUntilIdle()
+    expect(m.layout.ticks).toBe(6)
+    expect(ran).toBe(6)
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('answers a burst of changes with one frame, then rests again', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const asked = m.frames.requested
+    const draws = m.drawn.draws
+    m.el.hiddenRarities = new Set(['rare'])
+    m.el.forestSelectedId = 'x'
+    m.el.viewportWidth = 500
+    await m.el.updateComplete
+    expect(m.frames.requested).toBe(asked + 1)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    expect(m.el.__test_frame!.nodes.map(n => n.id)).not.toContain('flame')
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('keeps asking while a direction key is held, and rests once it is let go', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.stage.focus()
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.run(5)
+    expect(m.frames.pending).toBe(1)
+    const before = screenOf(m.el, 'blaze')
+    m.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.runUntilIdle()
+    expect(m.frames.pending).toBe(0)
+    // Moving forward spreads the words away from the centre.
+    expect(Math.abs(screenOf(m.el, 'blaze').x - VIEW.width / 2)).toBeGreaterThanOrEqual(Math.abs(before.x - VIEW.width / 2))
+  })
+})
