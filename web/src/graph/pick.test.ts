@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import type { DrawNode, Frame, LabelBox } from './frame'
-import { pick, pickDevicePixel, devicePixelToCss } from './pick'
+import type { DrawEdge, DrawNode, Frame, LabelBox } from './frame'
+import { pick, pickEdge, pickDevicePixel, devicePixelToCss } from './pick'
 
 const W = 800
 const H = 600
@@ -212,5 +212,138 @@ describe('Pick-Matches-The-Picture: a click on any pixel of a drawn word or its 
     const first = pick(frame, 400, 300)
     for (let i = 0; i < 5; i++) expect(pick(frame, 400, 300)).toBe(first)
     expect(JSON.stringify(frame)).toBe(before)
+  })
+})
+
+function line(x1: number, y1: number, x2: number, y2: number, over: Partial<DrawEdge> = {}): DrawEdge {
+  return { a: 0, b: 1, x1, y1, x2, y2, colour: '#fff', opacity: 1, width: 1, lit: false, arrow: 0, particles: 0, particleSpeed: 0, ...over }
+}
+const edgesFrame = (edges: DrawEdge[]): Frame => ({ time: 0, nodes: [], edges, glow: 'off' })
+
+/** Distance from a point to a segment, by the perpendicular where it lands inside and the nearer end where it does not. */
+function distanceToSegment(e: DrawEdge, x: number, y: number): number {
+  const dx = e.x2 - e.x1
+  const dy = e.y2 - e.y1
+  const len2 = dx * dx + dy * dy
+  const along = len2 === 0 ? 0 : ((x - e.x1) * dx + (y - e.y1) * dy) / len2
+  if (along > 0 && along < 1) return Math.abs((x - e.x1) * dy - (y - e.y1) * dx) / Math.sqrt(len2)
+  const end = along <= 0 ? [e.x1, e.y1] : [e.x2, e.y2]
+  return Math.hypot(x - end[0], y - end[1])
+}
+
+function randomEdges(seed: number, count: number): DrawEdge[] {
+  const rand = mulberry32(seed)
+  const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
+  const edges: DrawEdge[] = []
+  for (let i = 0; i < count; i++) {
+    // About one in four has an end cut at the near plane: no node there, but the line still has an end point.
+    const clipped = rand() < 0.25
+    edges.push(line(between(-100, W + 100), between(-100, H + 100), between(-100, W + 100), between(-100, H + 100), {
+      a: clipped && rand() < 0.5 ? -1 : i,
+      b: clipped ? (rand() < 0.5 ? -1 : i + 1) : i + 1,
+      width: between(0.3, 6),
+    }))
+    if (edges[i].a === -1 && edges[i].b === -1) edges[i].b = i + 1
+  }
+  return edges
+}
+
+describe('Pick-Line: a point on a drawn line within its tolerance picks that line, and a word under the point always wins over a line', () => {
+  it('picks a line from a point on it and from a point within the tolerance, not beyond', () => {
+    const f = edgesFrame([line(100, 100, 300, 100)])
+    expect(pickEdge(f, 200, 100, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 105.9, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 94.1, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 106.1, 6)).toBeNull()
+  })
+
+  it('measures to the segment, not the infinite line: past an end the reach is a circle round the end', () => {
+    const f = edgesFrame([line(100, 100, 300, 100)])
+    expect(pickEdge(f, 305, 100, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 307, 100, 6)).toBeNull()
+    expect(pickEdge(f, 304, 104, 6)).toBe(f.edges[0])
+    expect(pickEdge(f, 306, 106, 6)).toBeNull()
+  })
+
+  it('reaches half the line width when that is more than the tolerance', () => {
+    const f = edgesFrame([line(100, 100, 300, 100, { width: 20 })])
+    expect(pickEdge(f, 200, 109, 2)).toBe(f.edges[0])
+    expect(pickEdge(f, 200, 111, 2)).toBeNull()
+    expect(pickEdge(f, 200, 103, 0)).toBe(f.edges[0])
+  })
+
+  it('the nearest line wins, whatever the list order, and at equal distance the later one on top', () => {
+    const near = line(100, 100, 300, 100)
+    const far = line(100, 104, 300, 104)
+    expect(pickEdge(edgesFrame([near, far]), 200, 101, 8)).toBe(near)
+    expect(pickEdge(edgesFrame([far, near]), 200, 101, 8)).toBe(near)
+    const twin = line(100, 100, 300, 100)
+    expect(pickEdge(edgesFrame([near, twin]), 200, 100, 8)).toBe(twin)
+  })
+
+  it('handles a line whose ends coincide, and a vertical and a diagonal one', () => {
+    const dot = line(50, 50, 50, 50)
+    expect(pickEdge(edgesFrame([dot]), 53, 54, 6)).toBe(dot)
+    expect(pickEdge(edgesFrame([dot]), 53, 57, 6)).toBeNull()
+    const diag = line(0, 0, 100, 100)
+    expect(pickEdge(edgesFrame([diag]), 50, 54, 4)).toBe(diag)
+    expect(pickEdge(edgesFrame([diag]), 50, 58, 4)).toBeNull()
+  })
+
+  it('returns null for no lines and for a point that is not a number', () => {
+    expect(pickEdge(edgesFrame([]), 1, 1, 6)).toBeNull()
+    expect(pickEdge(edgesFrame([line(0, 0, 10, 10)]), NaN, 1, 6)).toBeNull()
+  })
+
+  it('picks a line cut at the near plane from its cut end, whether a or b is -1', () => {
+    const cutA = line(0, 300, 400, 300, { a: -1, b: 3 })
+    const cutB = line(0, 100, 400, 100, { a: 2, b: -1 })
+    const f = edgesFrame([cutA, cutB])
+    expect(pickEdge(f, 2, 300, 6)).toBe(cutA)
+    expect(pickEdge(f, 2, 100, 6)).toBe(cutB)
+    expect(pickEdge(f, 399, 100, 6)).toBe(cutB)
+  })
+
+  it.each([11, 22, 33, 44])('over seeded frames, every point sampled within reach picks the nearest line, and one beyond every reach picks none (seed %i)', seed => {
+    const edges = randomEdges(seed, 60)
+    const f = edgesFrame(edges)
+    const rand = mulberry32(seed + 5)
+    const tolerance = 6
+    let hit = 0
+    let miss = 0
+    for (let i = 0; i < 5000; i++) {
+      const x = rand() * W
+      const y = rand() * H
+      const reaching = edges.filter(e => distanceToSegment(e, x, y) <= Math.max(tolerance, e.width / 2))
+      const got = pickEdge(f, x, y, tolerance)
+      if (reaching.length === 0) {
+        // Keep a hair of margin so the oracle and the code cannot disagree at an exact edge.
+        if (edges.every(e => distanceToSegment(e, x, y) > Math.max(tolerance, e.width / 2) + 1e-6)) { expect(got).toBeNull(); miss++ }
+      } else if (reaching.every(e => Math.abs(distanceToSegment(e, x, y) - Math.max(tolerance, e.width / 2)) > 1e-6)) {
+        expect(got).not.toBeNull()
+        const best = Math.min(...reaching.map(e => distanceToSegment(e, x, y)))
+        expect(distanceToSegment(got!, x, y)).toBeCloseTo(best, 9)
+        hit++
+      }
+    }
+    expect(edges.some(e => e.a === -1 || e.b === -1)).toBe(true)
+    expect(hit).toBeGreaterThan(100)
+    expect(miss).toBeGreaterThan(100)
+  })
+
+  it('sampling along a clipped line itself always picks a line, and the line when nothing is nearer', () => {
+    const edges = randomEdges(808, 1)
+    const f = edgesFrame(edges)
+    for (let t = 0; t <= 1; t += 0.05) {
+      const e = edges[0]
+      expect(pickEdge(f, e.x1 + (e.x2 - e.x1) * t, e.y1 + (e.y2 - e.y1) * t, 2)).toBe(e)
+    }
+  })
+
+  it('does not change the frame', () => {
+    const f = edgesFrame(randomEdges(9, 20))
+    const before = JSON.stringify(f)
+    pickEdge(f, 100, 100, 6)
+    expect(JSON.stringify(f)).toBe(before)
   })
 })
