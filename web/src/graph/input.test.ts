@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { attachInput, type InputHandlers, type InputOptions } from './input'
+import { attachInput, speedsFor, type InputHandlers, type InputOptions } from './input'
 
 // Synthetic events for happy-dom. Coordinates are client coordinates; the element
 // sits at the origin unless a test moves it.
@@ -1184,5 +1184,94 @@ describe('Guards: each behaviour a mutation of the code once left unwatched', ()
     expect(calls).toEqual([])
     detach.tick(100)
     expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+})
+
+describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that depends on the pointer, and options the component can change on resize', () => {
+  const touchTap = (x: number, y: number) => tap(x, y, 'touch')
+
+  it('uses the tuned speeds when none are given', () => {
+    const detach = attach()
+    down({ x: 100, y: 100 })
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    expect(calls[0][1]).toBeCloseTo(-100 * 0.0018, 9)
+    up({ x: 200, y: 100 })
+    calls = []
+    el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
+    detach.tick(100)
+    expect(calls[0][1]).toBeCloseTo(6, 9)
+    calls = []
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }))
+    expect(calls[0][1]).toBeCloseTo(10, 9)
+    calls = []
+    down({ id: 1, type: 'touch', x: 100, y: 200, buttons: 1, primary: true })
+    down({ id: 2, type: 'touch', x: 200, y: 200, buttons: 1, primary: false })
+    moveTo({ id: 2, type: 'touch', x: 300, y: 200, buttons: 1, primary: false })
+    expect(calls[0][1]).toBeCloseTo(100 * 0.4, 9)
+  })
+
+  it('a finger double tap reaches 32 px, and no further', () => {
+    attach({ doubleTapMs: 300 })
+    touchTap(100, 100)
+    touchTap(100 + 31, 100)
+    expect(names()).toEqual(['activate'])
+    calls = []
+    touchTap(100, 300)
+    touchTap(100 + 34, 300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('a mouse or pen double click reaches only 8 px, and no further', () => {
+    attach({ doubleTapMs: 300 })
+    tap(100, 100)
+    tap(107, 100)
+    expect(names()).toEqual(['activate'])
+    calls = []
+    tap(100, 300, 'pen')
+    tap(110, 300, 'pen')
+    expect(names()).toEqual(['select'])
+  })
+
+  it('the reach for a mouse is its own option, apart from the finger one', () => {
+    attach({ doubleTapMs: 300, doubleClickSlop: 20, doubleTapSlop: 10 })
+    tap(100, 100)
+    tap(115, 100)
+    expect(names()).toEqual(['activate'])
+    calls = []
+    touchTap(100, 300)
+    touchTap(115, 300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('setOptions changes the speeds for the next event, and leaves what it does not name', () => {
+    const detach = attach({ lookSpeed: 0.01, dragSlop: 4 })
+    detach.setOptions({ lookSpeed: 0.02, moveSpeed: 200 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 110, y: 100, buttons: 1 })
+    expect(calls[0][1]).toBeCloseTo(-0.2, 9)
+    el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
+    detach.tick(100)
+    expect(calls[1][1]).toBeCloseTo(20, 9)
+    // dragSlop was not named, so it is still 4: the next press is a tap under 4 px.
+    detach.setOptions({ lookSpeed: undefined })
+    calls = []
+    up({ x: 110, y: 100 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 110, y: 100, buttons: 1 })
+    expect(calls[0][1]).toBeCloseTo(-0.2, 9)
+  })
+
+  it('speedsFor turns the camera into pixels-to-angle and pixels-to-distance', () => {
+    // 600 px tall at 60 degrees: focal = 300 / tan(30 degrees).
+    const focal = 300 / Math.tan(Math.PI / 6)
+    const s = speedsFor(600, 60, 150)
+    expect(s.lookSpeed).toBeCloseTo(1 / focal, 12)
+    expect(s.slideSpeed).toBeCloseTo(150 / focal, 12)
+  })
+
+  it('speedsFor falls back to fixed speeds when the camera gives nothing usable', () => {
+    for (const bad of [[0, 60, 150], [600, 0, 150], [600, 60, 0], [NaN, 60, 150], [600, 60, -3], [600, 180, 150]] as const) {
+      expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2 })
+    }
   })
 })

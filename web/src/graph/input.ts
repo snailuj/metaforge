@@ -211,23 +211,49 @@ export interface InputOptions {
   touchSlop?: number
   /** How long a first click waits for a second, ms. Today's value. */
   doubleTapMs?: number
-  /** How far the second tap may be from the first, CSS pixels. */
+  /** How far a second finger tap may be from the first, CSS pixels. */
   doubleTapSlop?: number
+  /** The same for a mouse or pen click: a pointer is steadier than a finger. */
+  doubleClickSlop?: number
   /** How long a touch press holds still before it copies, ms. */
   longPressMs?: number
 }
 
+/** Used when the camera gives nothing usable; see `speedsFor`. */
+const LOOK_FALLBACK = 0.0018
+const SLIDE_FALLBACK = 0.2
+
+/**
+ * The look and slide speeds that make a drag follow the picture one to one:
+ * `lookSpeed` is one pixel's angle at the centre of the view (1 / focal), and
+ * `slideSpeed` is the world distance one pixel spans at `depth` (depth / focal),
+ * where focal = (height / 2) / tan(fov / 2) in pixels. Pass the camera's height
+ * in CSS pixels, its vertical field of view in degrees and the depth of what the
+ * player is working with (the graph's centre, or the word under the fingers).
+ * Anything unusable gives the fixed fallbacks. Hand the result to `setOptions`
+ * whenever the viewport resizes.
+ */
+export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number } {
+  if (!(fovDeg > 0 && fovDeg < 180)) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
+  const focal = heightPx / 2 / Math.tan((fovDeg * Math.PI) / 360)
+  const lookSpeed = 1 / focal
+  const slideSpeed = depth / focal
+  if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
+  return { lookSpeed, slideSpeed }
+}
+
 // Defaults are first guesses: how the controls feel is for the player to judge.
 const DEFAULTS: Required<InputOptions> = {
-  lookSpeed: 0.004,
-  moveSpeed: 80,
-  wheelSpeed: 0.15,
-  pinchSpeed: 0.5,
-  slideSpeed: 0.3,
+  lookSpeed: LOOK_FALLBACK,
+  moveSpeed: 60,
+  wheelSpeed: 0.1,
+  pinchSpeed: 0.4,
+  slideSpeed: SLIDE_FALLBACK,
   dragSlop: 4,
   touchSlop: 10,
   doubleTapMs: 300,
-  doubleTapSlop: 24,
+  doubleTapSlop: 32,
+  doubleClickSlop: 8,
   longPressMs: 500,
 }
 
@@ -245,6 +271,8 @@ type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'spent'
 
 /** The detach function, which also carries `tick`. */
 export type InputHandle = (() => void) & {
+  /** Change speeds or slops from now on, for instance after a resize (see `speedsFor`). Unnamed or undefined options keep their value. */
+  setOptions(partial: InputOptions): void
   /**
    * Apply the held direction keys for `dtMs` of a frame. Call it once per frame
    * while `keysHeld(true)` is the latest report. Returns whether a key is still
@@ -273,7 +301,11 @@ const TOUCH_MENU_WINDOW_MS = 1000
 
 /** Wire the element's events to the handlers. Returns the detach function. */
 export function attachInput(el: HTMLElement, handlers: InputHandlers, options: InputOptions = {}): InputHandle {
-  const o = { ...DEFAULTS, ...options }
+  const o: Required<InputOptions> = { ...DEFAULTS }
+  const setOptions = (partial: InputOptions) => {
+    for (const [k, v] of Object.entries(partial)) if (v !== undefined) (o as unknown as Record<string, number>)[k] = v
+  }
+  setOptions(options)
   const pointers = new Map<number, Tracked>()
   let state: PointerState = 'idle'
   let longPress: ReturnType<typeof setTimeout> | null = null
@@ -321,13 +353,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   }
 
   // The tap machine: a tap waits `doubleTapMs` for a second before it selects.
-  const onTap = (x: number, y: number) => {
+  const onTap = (x: number, y: number, type: string) => {
     if (waiting) {
       const first = waiting
       clearTimeout(first.timer)
       waiting = null
       // A second tap on empty space is no double: it flushes the first select and selects the background.
-      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop && (!handlers.isTarget || handlers.isTarget(x, y))) {
+      if (Math.hypot(x - first.x, y - first.y) <= (type === 'touch' ? o.doubleTapSlop : o.doubleClickSlop) && (!handlers.isTarget || handlers.isTarget(x, y))) {
         handlers.activate(x, y)
         return
       }
@@ -441,7 +473,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (wasPressed) {
       const [x, y] = local(e.clientX, e.clientY)
       // Released off the element, the press was not a click on it.
-      if (within(x, y)) onTap(x, y)
+      if (within(x, y)) onTap(x, y, p.type)
     }
     if (pointers.size === 0 && hoverCapable(p.type)) hoverAt(e.clientX, e.clientY, true)
   }
@@ -583,5 +615,5 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (waiting) clearTimeout(waiting.timer)
     waiting = null
   }
-  return Object.assign(detach, { tick })
+  return Object.assign(detach, { tick, setOptions })
 }
