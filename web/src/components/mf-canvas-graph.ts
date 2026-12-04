@@ -9,8 +9,10 @@
 // and hovers are answered by pick and pickEdge against the last frame drawn.
 //
 // Rest when settled: an animation frame is asked for only while something moves
-// (the layout ticks, the camera flies, a direction key is held, sparks or flicker
-// run, a fade runs). Otherwise a change asks for one frame and the canvas rests.
+// (the layout ticks, the camera flies, a direction key is held, sparks or a fade
+// run). Otherwise a change asks for one frame and the canvas rests. An unjudged
+// link's flicker changes only when a spell ends, so a timer wakes the loop then;
+// a pointer move is picked against the last frame and draws only on a change.
 //
 // Grade mode is retired. Its properties are accepted and ignored, with one warning.
 //
@@ -50,6 +52,10 @@
 //   RESTING  no frame asked for.
 //   RUNNING  one frame asked for (never two).
 //   RESTING + any change          -> RUNNING.
+//   RESTING + pointer move        -> one frame that picks against the last one and
+//                                    draws only if the hovered word or line changed.
+//   RESTING + flicker spell ends  -> RUNNING for one frame (a timer, armed at rest
+//                                    while a link is unjudged, cleared on removal).
 //   RUNNING + any change          -> RUNNING, no second request.
 //   RUNNING + frame, still moving -> RUNNING.
 //   RUNNING + frame, all still    -> RESTING. At the rung with no glow, that last
@@ -275,7 +281,10 @@ export class MfCanvasGraph extends LitElement {
   private spells: ReadonlyMap<string, FlickerSpell> = new Map()
   private flickerAlpha: ReadonlyMap<string, number> = new Map()
   private streamAt = -Infinity
-  private streamMore = false
+  /** Wakes a resting loop when the next flicker spell ends. */
+  private streamTimer: ReturnType<typeof setTimeout> | null = null
+  /** Something asked for a draw, not only for a hover pick. */
+  private drawWanted = false
   private forestFrameTimers: ReturnType<typeof setTimeout>[] = []
 
   private pointerType = 'mouse'
@@ -410,6 +419,8 @@ export class MfCanvasGraph extends LitElement {
     this.lastFrameAt = null
     this.forestFrameTimers.forEach(clearTimeout)
     this.forestFrameTimers = []
+    this.clearStreamTimer()
+    this.drawWanted = false
     this.input?.()
     this.input = null
     this.resizeObserver?.disconnect()
@@ -665,14 +676,16 @@ export class MfCanvasGraph extends LitElement {
     return true
   }
 
-  /** Hover is picked at most once a frame, at the latest point. */
+  /** Hover is picked at most once a frame, at the latest point. It asks for a
+   *  frame, not a draw: the frame draws only if what is under the pointer changed. */
   private hoverAt(point: { x: number; y: number } | null): void {
     this.hoverPoint = point
     this.hoverDirty = true
-    this.requestDraw()
+    this.requestFrame()
   }
 
-  private resolveHover(): void {
+  /** Picks against the last frame drawn. True when the hovered word or line changed. */
+  private resolveHover(): boolean {
     this.hoverDirty = false
     const p = this.hoverPoint
     const frame = this.frame
@@ -685,16 +698,19 @@ export class MfCanvasGraph extends LitElement {
     } else if (p) {
       target = this.forestLinkAt(p.x, p.y)
     }
-    this.hoverId = node ? node.id : null
+    const id = node ? node.id : null
+    const wordChanged = id !== this.hoverId
+    this.hoverId = id
     if (this.stage) this.stage.style.cursor = node || target ? 'pointer' : ''
     const key = target ? JSON.stringify(target) : ''
-    if (key === this.hoverKey) return
+    if (key === this.hoverKey) return wordChanged
     // The old renderer tracked word and line hovers apart, so going straight from
     // one kind to the other first ended the old hover. Kept, so the panel sees the same.
     if (target && this.hoverKind !== null && this.hoverKind !== target.kind) this.forestHover(null, this.pointerType)
     this.hoverKey = key
     this.hoverKind = target ? target.kind : null
     if (this.activeForest || !target) this.forestHover(target, this.pointerType)
+    return true
   }
 
   private setPressed(id: string | null): void {
@@ -706,6 +722,11 @@ export class MfCanvasGraph extends LitElement {
   // --- The frame loop ---
 
   private requestDraw(): void {
+    this.drawWanted = true
+    this.requestFrame()
+  }
+
+  private requestFrame(): void {
     if (this.frameId !== null || !this.layer || !this.live) return
     this.frameId = this.d.requestFrame(this.onFrame)
   }
@@ -724,6 +745,11 @@ export class MfCanvasGraph extends LitElement {
   }
 
   private drawFrame(layer: CanvasLayer): void {
+    const wanted = this.drawWanted
+    this.drawWanted = false
+    // Only the pointer moved over a resting graph: draw only if what it is over changed.
+    if (!wanted && !(this.hoverDirty && this.resolveHover())) return
+    this.clearStreamTimer()
     const now = this.d.now()
     const dt = this.lastFrameAt === null ? 16 : now - this.lastFrameAt
     this.lastFrameAt = now
@@ -777,12 +803,16 @@ export class MfCanvasGraph extends LitElement {
     this.recordTimes(physicsMs, drawMs, glow === this.quality.glow)
 
     if (frame.edges.some(e => e.particles > 0 && e.particleSpeed > 0)) moving = true
-    if (moving) this.requestDraw()
-    else this.lastFrameAt = null
+    if (moving) {
+      this.requestDraw()
+    } else {
+      this.lastFrameAt = null
+      this.wakeForFlicker(now)
+    }
   }
 
-  /** Steps the flicker no more often than the old renderer did. True while
-   *  anything is unjudged or fading. Reduced motion flickers nothing. */
+  /** Steps the flicker no more often than the old renderer did. True while a
+   *  fade runs, which changes every frame. Reduced motion flickers nothing. */
   private stepStream(now: number): boolean {
     if (!this.activeForest) {
       if (this.spells.size > 0) {
@@ -792,17 +822,34 @@ export class MfCanvasGraph extends LitElement {
       return false
     }
     const links = this.graphData.links
-    if (this.reducedMotion) return links.some(l => l.metaphor?.stream === 'fading' && (l.metaphor.fadeUntil ?? 0) > now)
-    if (now - this.streamAt >= STREAM_TICK_MS) {
-      const { spells, more } = stepFlicker(links, this.spells, now)
-      this.spells = spells
+    if (!this.reducedMotion && now - this.streamAt >= STREAM_TICK_MS) {
+      this.spells = stepFlicker(links, this.spells, now).spells
       const alpha = new Map<string, number>()
-      for (const [key, spell] of spells) alpha.set(key, spell.alpha)
+      for (const [key, spell] of this.spells) alpha.set(key, spell.alpha)
       this.flickerAlpha = alpha
-      this.streamMore = more
       this.streamAt = now
     }
-    return this.streamMore
+    return links.some(l => l.metaphor?.stream === 'fading' && (l.metaphor.fadeUntil ?? 0) > now)
+  }
+
+  /** An unjudged link's flicker changes only when a spell ends, so a resting loop
+   *  is woken then, on the stream's tick, rather than run every frame. */
+  private wakeForFlicker(now: number): void {
+    if (!this.activeForest || this.reducedMotion) return
+    let next = Infinity
+    for (const spell of this.spells.values()) next = Math.min(next, spell.until)
+    if (next === Infinity) return
+    const at = Math.max(next, this.streamAt + STREAM_TICK_MS)
+    this.streamTimer = setTimeout(() => {
+      this.streamTimer = null
+      this.requestDraw()
+    }, Math.max(0, at - now))
+  }
+
+  private clearStreamTimer(): void {
+    if (this.streamTimer === null) return
+    clearTimeout(this.streamTimer)
+    this.streamTimer = null
   }
 
   /** Re-read the ghosts' fades only when the camera or the layout moved. */

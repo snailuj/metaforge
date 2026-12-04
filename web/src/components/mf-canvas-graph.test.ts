@@ -636,3 +636,90 @@ describe('Failures-Are-Contained', () => {
     expect(m.el.__test_frame!.nodes.map(n => n.id)).not.toContain('flame')
   })
 })
+
+/** fire with one forest link still being judged, to spark. */
+const judging = (stream: 'pending' | 'kept'): GraphData => ({
+  nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'metaphor', val: 2, order: 1 }],
+  links: [...fire.links, {
+    source: 'fire', target: 'spark', relationType: 'metaphor', order: 1,
+    metaphor: { grounds: ['heat'], pathKeys: [], forestSource: 'fire', forestTarget: 'spark', stream },
+  }],
+})
+const streamOnly = () => ({ byNodeId: new Map(), nodeIdByForestId: new Map(), forest: null })
+
+// Rule: a resting graph redraws only when what it shows changes. An unjudged
+// link's flicker changes at most once a stream tick, so it is drawn no more
+// often; a pointer moving over the graph is picked against the last frame and
+// draws only when the word or line under it changes.
+describe('Rest-Draws-Only-On-Change', () => {
+  /** A 60 Hz screen for `ms`: the clock and timers move 16 ms, then any frame asked for runs. */
+  function screen(mm: Mounted, clock: { t: number }, ms: number): void {
+    for (let t = 0; t < ms; t += 16) {
+      clock.t += 16
+      vi.advanceTimersByTime(16)
+      if (mm.frames.pending) mm.frames.run(1)
+    }
+  }
+
+  it('draws an unjudged link about once per stream tick, not every frame, and stops waking once the forest is hidden', async () => {
+    const clock = { t: 5000 }
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t } })
+    screen(m, clock, 500)
+    const draws = m.drawn.draws
+    screen(m, clock, 1000)
+    const flickers = m.drawn.draws - draws
+    expect(flickers).toBeGreaterThanOrEqual(3)
+    expect(flickers).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
+
+    // Judged, the link sparks every frame while the forest is open, as today; no
+    // flicker wake-up is left armed.
+    m.el.graphData = judging('kept')
+    await m.el.updateComplete
+    screen(m, clock, 200)
+    expect(vi.getTimerCount()).toBe(0)
+    m.el.graphData = judging('pending')
+    await m.el.updateComplete
+    screen(m, clock, 200)
+    m.el.forestVisible = false
+    await m.el.updateComplete
+    screen(m, clock, 1000)
+    expect(m.frames.pending).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    const still = m.drawn.draws
+    screen(m, clock, 1000)
+    expect(m.drawn.draws).toBe(still)
+  })
+
+  it('clears the flicker wake-up when removed', async () => {
+    const clock = { t: 5000 }
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t } })
+    screen(m, clock, 300)
+    m.el.remove()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('picks a resting graph against the last frame, and draws only when the hovered word changes', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const draws = m.drawn.draws
+    vi.mocked(pick).mockClear()
+    for (const [x, y] of [[20, 20], [30, 25], [40, 30]]) {
+      pointer(m.stage, 'pointermove', x, y)
+      m.frames.runUntilIdle()
+    }
+    expect(pick).toHaveBeenCalledTimes(3)
+    expect(m.drawn.draws).toBe(draws)
+
+    const at = screenOf(m.el, 'blaze')
+    pointer(m.stage, 'pointermove', at.x, at.y)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    pointer(m.stage, 'pointermove', at.x + 0.5, at.y)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    pointer(m.stage, 'pointermove', 20, 20)
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 2)
+    expect(m.frames.pending).toBe(0)
+  })
+})
