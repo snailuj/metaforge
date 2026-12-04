@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { DrawEdge, DrawNode, Frame, GlowMethod } from '../frame'
-import { placeLabels, type MeasureText } from '../labels'
+import { LABEL_STYLES, placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
 import { createCanvasLayer, type CanvasLayer } from './canvas2d'
 
@@ -9,16 +9,19 @@ import { createCanvasLayer, type CanvasLayer } from './canvas2d'
 interface Recorder {
   ctx: CanvasRenderingContext2D
   log: unknown[][]
+  /** Text measured, with the font set at the time. */
+  measured: string[]
 }
 
 function recorder(): Recorder {
   const log: unknown[][] = []
+  const measured: string[] = []
   const state: Record<string, unknown> = {}
   let made = 0
   const name = (v: unknown) => (v && typeof v === 'object' && '__tag' in v ? (v as { __tag: string }).__tag : v)
   const ctx = new Proxy({}, {
     get(_t, p: string) {
-      if (p === 'measureText') return (s: string) => ({ width: s.length * 7 })
+      if (p === 'measureText') return (s: string) => { measured.push(`${state.font}|${s}`); return { width: s.length * 7 } }
       if (p === 'createRadialGradient' || p === 'createLinearGradient') {
         return (...args: unknown[]) => {
           const tag = `gradient${made++}`
@@ -35,14 +38,15 @@ function recorder(): Recorder {
       return true
     },
   }) as unknown as CanvasRenderingContext2D
-  return { ctx, log }
+  return { ctx, log, measured }
 }
 
-function mounted(width = 800, height = 600, pixelRatio = 2) {
+function mounted(width = 800, height = 600, pixelRatio = 2, fonts: EventTarget | null = null) {
   const main = recorder()
   const sprites: Recorder[] = []
   const spriteSizes: number[][] = []
   const layer = createCanvasLayer({
+    fonts,
     context: () => main.ctx,
     makeCanvas: (w, h) => {
       const s = recorder()
@@ -295,5 +299,31 @@ describe('Canvas-Draws-The-Frame: the canvas has a device pixel per screen pixel
     // Recoverable, so logged rather than thrown.
     expect(warn).toHaveBeenCalledTimes(4)
     warn.mockRestore()
+  })
+})
+
+describe('Canvas-Draws-The-Frame: label widths come from the label font, and are measured again once web fonts load', () => {
+  it('measures each text once in its kind\'s font, until fonts finish loading', () => {
+    const fonts = new EventTarget()
+    const { layer, main } = mounted(800, 600, 2, fonts)
+    expect(layer.measure('meaning', 'common')).toBe(49)
+    expect(layer.measure('meaning', 'common')).toBe(49)
+    layer.measure('meaning', 'central')
+    expect(main.measured).toEqual([`${LABEL_STYLES.common.font}|meaning`, `${LABEL_STYLES.central.font}|meaning`])
+    fonts.dispatchEvent(new Event('loadingdone'))
+    layer.measure('meaning', 'common')
+    expect(main.measured.length).toBe(3)
+  })
+
+  it('cannot measure before mount or after destroy, and takes its canvas away on destroy', () => {
+    const fonts = new EventTarget()
+    const before = createCanvasLayer({ context: () => recorder().ctx })
+    expect(() => before.measure('word', 'common')).toThrow(/before mount/)
+    const { layer, host } = mounted(800, 600, 2, fonts)
+    expect(host.querySelector('canvas')).not.toBeNull()
+    layer.destroy()
+    expect(host.querySelector('canvas')).toBeNull()
+    expect(() => layer.measure('word', 'common')).toThrow(/before mount/)
+    fonts.dispatchEvent(new Event('loadingdone'))
   })
 })

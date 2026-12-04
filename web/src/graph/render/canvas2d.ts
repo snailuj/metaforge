@@ -29,6 +29,8 @@ export interface CanvasLayerOptions {
   context?: (canvas: HTMLCanvasElement) => CanvasRenderingContext2D | null
   /** Builds an offscreen surface for a glow sprite, in device pixels. Tests pass a stub. */
   makeCanvas?: (widthPx: number, heightPx: number) => SpriteTarget
+  /** Fires `loadingdone` when web fonts arrive, so widths are measured again. Defaults to document.fonts. */
+  fonts?: EventTarget | null
 }
 
 export interface CanvasLayer extends Layer {
@@ -169,6 +171,9 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   const getContext = options.context ?? defaultContext
   const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
   const sprites = new Map<string, SpriteTarget>()
+  const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
+  // A width measured in a fallback font is wrong once the web font arrives.
+  const forgetWidths = () => widths.clear()
   let canvas: HTMLCanvasElement | null = null
   let ctx: CanvasRenderingContext2D | null = null
   let width = 0
@@ -316,6 +321,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       ctx = getContext(canvas)
       if (!ctx) throw new Error('canvas layer: this browser gave no 2D canvas context')
       host.appendChild(canvas)
+      fonts?.addEventListener('loadingdone', forgetWidths)
     },
 
     resize(w, h, ratio) {
@@ -379,6 +385,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     },
 
     destroy() {
+      fonts?.removeEventListener('loadingdone', forgetWidths)
       canvas?.remove()
       canvas = null
       ctx = null
