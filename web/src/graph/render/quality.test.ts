@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import { PASS_LIMIT_MS } from '@/perf/verdict'
-import { FULL_QUALITY, QUALITY_LADDER, qualityStep, type Quality } from './quality'
+import { FULL_QUALITY, HEADROOM_MS, MIN_SAMPLES, QUALITY_LADDER, qualityStep, type Quality } from './quality'
 
 const rand = mulberry32(0x9a7e)
 /** A window of frame times around `ms`, within 10% either way. */
@@ -21,5 +21,36 @@ describe('Quality steps: slow frames step the picture down one rung at a time', 
     for (let i = 1; i < seen.length; i++) expect(seen[i].pixelRatioCap).toBeLessThanOrEqual(seen[i - 1].pixelRatioCap)
     expect(seen[0].pixelRatioCap).toBe(Infinity)
     expect(seen[seen.length - 1].pixelRatioCap).toBe(2)
+  })
+})
+
+describe('Quality steps: between the headroom line and the pass mark, or on too few frames, the rung holds', () => {
+  const rungs = (from: Quality) => {
+    const all: Quality[] = [from]
+    for (let i = 1; i < QUALITY_LADDER.length; i++) all.push(qualityStep(window(SLOW), all[i - 1]))
+    return all
+  }
+
+  it('holds every rung through windows in the band between the two limits', () => {
+    expect(HEADROOM_MS).toBeLessThan(PASS_LIMIT_MS / 1.5)
+    const middle = (HEADROOM_MS + PASS_LIMIT_MS) / 2
+    for (const start of rungs(FULL_QUALITY)) {
+      let q = start
+      for (let i = 0; i < 50; i++) {
+        const samples = window(middle)
+        q = qualityStep(samples, q)
+        expect(q.rung).toBe(start.rung)
+      }
+    }
+  })
+
+  it('holds every rung on a window too short to judge, however slow or fast', () => {
+    expect(MIN_SAMPLES).toBeGreaterThan(1)
+    for (const start of rungs(FULL_QUALITY)) {
+      for (const ms of [SLOW, 2, PASS_LIMIT_MS * 3]) {
+        expect(qualityStep(window(ms, MIN_SAMPLES - 1), start).rung).toBe(start.rung)
+        expect(qualityStep([], start).rung).toBe(start.rung)
+      }
+    }
   })
 })

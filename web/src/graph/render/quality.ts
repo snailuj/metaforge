@@ -28,12 +28,22 @@ export interface Quality extends Rung {
   rung: number
 }
 
+/** A window shorter than this, about a second at 60 frames a second, is too short to judge. */
+export const MIN_SAMPLES = 60
+/**
+ * Frames must have this much room before a step up. The gap up to the pass mark
+ * is the hysteresis: a window between the two leaves the rung alone, so a phone
+ * near the line does not flap between rungs.
+ */
+export const HEADROOM_MS = FRAME_BUDGET_MS * 0.5
+
 const atRung = (rung: number): Quality => ({ rung, ...QUALITY_LADDER[rung] })
 
 export const FULL_QUALITY: Quality = atRung(0)
 
 /** The rung for the next frames, given the frame times drawn at `current`. */
 export function qualityStep(samples: readonly number[], current: Quality): Quality {
+  if (samples.length < MIN_SAMPLES) return current
   const { p95 } = summarise(samples, FRAME_BUDGET_MS)
   const last = QUALITY_LADDER.length - 1
   if (p95 > PASS_LIMIT_MS && current.rung < last) return atRung(current.rung + 1)
