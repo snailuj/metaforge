@@ -17,12 +17,20 @@
 // STATE MACHINE (input.ts holds the approved pointer, tap, key and wheel machines)
 //
 // Load
+//   UNSET    created, or removed: nothing set up (no listeners, observer, canvas,
+//            frames, timers or layout).
 //   LOADING  the layout is being built (the physics wasm is fetched). Presentation:
 //            an empty canvas and no Return button.
 //   READY    the layout runs. Presentation: the graph, and the Return button while
 //            there is a central word.
-//   FAILED   the layout could not be built. Presentation: the app's error banner
-//            (mf-app shows graph-load-failed), whose text names the recovery: reload.
+//   FAILED   the graph cannot run. Presentation: the app's error banner (mf-app
+//            shows graph-load-failed), whose text names the recovery: reload.
+//   UNSET + first render, connected -> LOADING. Set up, and the layout is fetched.
+//   UNSET + first render, removed before it -> UNSET. Nothing set up, nothing to undo.
+//   UNSET + added back after removal -> LOADING. Set up afresh, a new layout; the
+//                                    first picture cuts to the central word again.
+//   UNSET + no 2D context at setup  -> FAILED. Logged, anything half set up undone,
+//                                    and mf-graph-error goes to the caller.
 //   LOADING + layout built        -> READY. Feed the current graph; the first
 //                                    picture cuts to the central word.
 //   LOADING + layout refused      -> FAILED. Logged, and mf-graph-error goes to the
@@ -32,8 +40,11 @@
 //   LOADING + focusNode(id)       -> LOADING. True if the graph holds id; the flight
 //                                    runs on READY. False otherwise, as today.
 //   READY + graphData changes     -> READY. Fed; a new central word is flown to.
-//   FAILED + any property         -> FAILED. Stored, nothing drawn.
-//   any + disconnect              -> torn down; a layout that arrives later is dropped.
+//   FAILED + any property         -> FAILED. Stored, nothing drawn, no frame asked for.
+//   FAILED + focusNode(id)        -> FAILED. False: there is nothing to fly.
+//   any + removal                 -> UNSET. Everything set up is undone. A layout
+//                                    that arrives later is dropped; a load that
+//                                    fails later is logged, and reaches no caller.
 //
 // Frame loop
 //   RESTING  no frame asked for.
@@ -41,7 +52,12 @@
 //   RESTING + any change          -> RUNNING.
 //   RUNNING + any change          -> RUNNING, no second request.
 //   RUNNING + frame, still moving -> RUNNING.
-//   RUNNING + frame, all still    -> RESTING.
+//   RUNNING + frame, all still    -> RESTING. At the rung with no glow, that last
+//                                    frame is drawn with sprite glow.
+//   RUNNING + frame that throws   -> RESTING. Logged; the next change draws again.
+//   RUNNING + rung change that resizes the canvas -> RUNNING: the resize clears the
+//                                    canvas, so one more frame is drawn.
+//   RESTING + rung change         -> cannot happen: rungs change only inside a frame.
 //
 // Return to word (a button)
 //   press    -> the camera flies back to the central word, framing the shown words.
@@ -231,11 +247,14 @@ export class MfCanvasGraph extends LitElement {
   private input: InputHandle | null = null
   private resizeObserver: ResizeObserver | null = null
   private camera: Camera = createCamera(FALLBACK_SIZE)
-  private disposed = false
+  /** Set up, and not torn down since. Nothing starts or draws otherwise. */
+  private live = false
+  /** Bumped by every setup and teardown, so work begun before either is dropped. */
+  private generation = 0
   private reducedMotion = false
   private resolveReady: () => void = () => {}
-  /** Test hook: settles once the layout is built or has failed. */
-  readonly __test_ready: Promise<void> = new Promise(resolve => { this.resolveReady = resolve })
+  /** Test hook: settles once the layout is built or has failed. Renewed at each setup. */
+  __test_ready: Promise<void> = new Promise(resolve => { this.resolveReady = resolve })
 
   private reach: Set<string> | null = null
   private centralId: string | null = null
@@ -279,6 +298,11 @@ export class MfCanvasGraph extends LitElement {
     return this.frame
   }
 
+  /** Test hook: the layout the element holds, if any. */
+  get __test_layout(): GraphLayout | null {
+    return this.layout
+  }
+
   /** The forest in force: none while it is hidden. Grade mode has none either. */
   private get activeForest(): ForestOverlay | null {
     return this.forestVisible ? this.forest : null
@@ -302,9 +326,45 @@ export class MfCanvasGraph extends LitElement {
 
   // --- Lifecycle ---
 
+  connectedCallback(): void {
+    super.connectedCallback()
+    // Added back after a removal: the first render's setup has been torn down.
+    if (this.hasUpdated) this.setUp()
+  }
+
   protected firstUpdated(): void {
+    // Removed before its first render: set up nothing, since nothing would tear it down.
+    if (this.isConnected) this.setUp()
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback()
+    this.tearDown()
+  }
+
+  /** Everything tearDown undoes. A start the browser cannot support fails the graph. */
+  private setUp(): void {
+    if (this.live) return
+    this.live = true
+    const generation = ++this.generation
+    this.__test_ready = new Promise(resolve => { this.resolveReady = resolve })
+    this.phase = 'loading'
+    // The first picture after any setup cuts to the central word.
+    this.centralId = null
     this.d = { ...defaultDeps(), ...this.deps }
-    if (this.d.timing) this.report = { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 }
+    this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
+    try {
+      this.attach()
+    } catch (err) {
+      console.error(`[${TAG}] the graph could not start: this browser cannot draw it`, err)
+      this.tearDown()
+      this.fail(err)
+      return
+    }
+    void this.load(generation)
+  }
+
+  private attach(): void {
     const stage = this.renderRoot.querySelector<HTMLDivElement>('.stage')!
     this.stage = stage
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
@@ -340,10 +400,41 @@ export class MfCanvasGraph extends LitElement {
       this.resizeObserver = new ResizeObserver(() => this.onResize())
       this.resizeObserver.observe(stage)
     }
-    void this.load()
   }
 
-  private async load(): Promise<void> {
+  private tearDown(): void {
+    this.live = false
+    this.generation++
+    if (this.frameId !== null) this.d.cancelFrame(this.frameId)
+    this.frameId = null
+    this.lastFrameAt = null
+    this.forestFrameTimers.forEach(clearTimeout)
+    this.forestFrameTimers = []
+    this.input?.()
+    this.input = null
+    this.resizeObserver?.disconnect()
+    this.resizeObserver = null
+    this.stage?.removeEventListener('pointerdown', this.notePointer, { capture: true })
+    this.stage?.removeEventListener('pointermove', this.notePointer, { capture: true })
+    this.layer?.destroy()
+    this.layer = null
+    // Dropped, not kept for a return: the next setup builds a fresh one.
+    this.layout = null
+    this.frame = null
+    this.keysHeld = false
+    this.pressedId = null
+    this.hoverPoint = null
+  }
+
+  /** The graph cannot run. The caller shows why; only a reload can help. */
+  private fail(err: unknown): void {
+    this.phase = 'failed'
+    this.dispatchEvent(new CustomEvent('mf-graph-error', { detail: { error: err }, bubbles: true, composed: true }))
+    this.resolveReady()
+  }
+
+  private async load(generation: number): Promise<void> {
+    const ready = this.resolveReady
     const options: LayoutOptions = {
       depthOf: node => this.forestInfo(node)?.depth,
       ring: FOREST_RING,
@@ -351,7 +442,10 @@ export class MfCanvasGraph extends LitElement {
     }
     try {
       const layout = await this.d.createLayout(options)
-      if (this.disposed) return
+      if (generation !== this.generation) {
+        console.debug(`[${TAG}] a layout arrived after the graph was removed; dropped`)
+        return
+      }
       layout.holdOnArrival = this.holdOnArrival
       this.layout = layout
       this.phase = 'ready'
@@ -362,12 +456,11 @@ export class MfCanvasGraph extends LitElement {
         this.pendingFocus = null
       }
     } catch (err) {
-      if (this.disposed) return
-      this.phase = 'failed'
+      // Logged even after removal, so a failed load is never silent.
       console.error(`[${TAG}] the graph could not start: its physics module did not load`, err)
-      this.dispatchEvent(new CustomEvent('mf-graph-error', { detail: { error: err }, bubbles: true, composed: true }))
+      if (generation === this.generation) this.fail(err)
     } finally {
-      this.resolveReady()
+      ready()
     }
   }
 
@@ -379,7 +472,7 @@ export class MfCanvasGraph extends LitElement {
 
   updated(changed: PropertyValues<this>): void {
     this.warnIfGrade()
-    if (!this.stage) return
+    if (!this.live) return
     if (changed.has('holdOnArrival') && this.layout) this.layout.holdOnArrival = this.holdOnArrival
     if (changed.has('graphData') || changed.has('forest') || changed.has('forestVisible')) this.streamAt = -Infinity
     if (changed.has('graphData')) this.feed()
@@ -390,24 +483,6 @@ export class MfCanvasGraph extends LitElement {
     if (changed.has('loading') && !this.loading) this.layout?.releaseHeld('loading finished')
     this.hoverDirty = true
     this.requestDraw()
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback()
-    this.disposed = true
-    if (this.frameId !== null) this.d.cancelFrame(this.frameId)
-    this.frameId = null
-    this.forestFrameTimers.forEach(clearTimeout)
-    this.forestFrameTimers = []
-    this.input?.()
-    this.input = null
-    this.resizeObserver?.disconnect()
-    this.resizeObserver = null
-    this.stage?.removeEventListener('pointerdown', this.notePointer, { capture: true })
-    this.stage?.removeEventListener('pointermove', this.notePointer, { capture: true })
-    this.layer?.destroy()
-    this.layer = null
-    this.layout = null
   }
 
   private warnIfGrade(): void {
@@ -489,6 +564,10 @@ export class MfCanvasGraph extends LitElement {
   focusNode(id: string): boolean {
     if (!this.nodeById(id)) {
       console.debug(`[${TAG}] focusNode: no such node`, { id })
+      return false
+    }
+    if (this.phase === 'failed') {
+      console.debug(`[${TAG}] focusNode: the graph failed to start`, { id })
       return false
     }
     if (!this.layout) {
@@ -627,14 +706,24 @@ export class MfCanvasGraph extends LitElement {
   // --- The frame loop ---
 
   private requestDraw(): void {
-    if (this.frameId !== null || !this.layer || this.disposed) return
+    if (this.frameId !== null || !this.layer || !this.live) return
     this.frameId = this.d.requestFrame(this.onFrame)
   }
 
   private onFrame = (): void => {
     this.frameId = null
     const layer = this.layer
-    if (!layer || this.disposed) return
+    if (!layer || !this.live) return
+    try {
+      this.drawFrame(layer)
+    } catch (err) {
+      // The frame is dropped; the next change asks for a fresh one.
+      console.error(`[${TAG}] a frame failed; the next change draws again`, err)
+      this.lastFrameAt = null
+    }
+  }
+
+  private drawFrame(layer: CanvasLayer): void {
     const now = this.d.now()
     const dt = this.lastFrameAt === null ? 16 : now - this.lastFrameAt
     this.lastFrameAt = now

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GraphData } from '@/graph/types'
 import { FOREST_RING } from '@/graph/forest'
-import { fakeLayout, mountCanvasGraph, pointer, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
+import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
 
 vi.mock('@/lib/strings', () => ({
@@ -413,5 +413,226 @@ describe('Quality-And-Timing', () => {
     m.el.remove()
     m = await mountCanvasGraph({ graphData: fire }, { ticks: 320, deps: { timing: true } })
     expect(debug.mock.calls.some(c => String(c[0]).startsWith('[timing]'))).toBe(true)
+  })
+})
+
+/** Live listeners per target, from every add and remove while it is installed. */
+function listenerLedger() {
+  const ids = new WeakMap<object, number>()
+  let next = 0
+  const idOf = (f: object) => {
+    let i = ids.get(f)
+    if (i === undefined) ids.set(f, (i = next++))
+    return i
+  }
+  const capture = (o: unknown) => (typeof o === 'boolean' ? o : !!(o as AddEventListenerOptions | undefined)?.capture)
+  const live = new Map<EventTarget, Set<string>>()
+  // The test window carries its own copies of the methods, so it is wrapped apart.
+  const wrap = (owner: EventTarget, self: (t: EventTarget) => EventTarget) => {
+    const add = owner.addEventListener
+    const remove = owner.removeEventListener
+    vi.spyOn(owner, 'addEventListener').mockImplementation(function (this: EventTarget, type, l, o) {
+      const t = self(this)
+      if (l) {
+        const set = live.get(t) ?? new Set()
+        set.add(`${type}|${idOf(l)}|${capture(o)}`)
+        live.set(t, set)
+      }
+      return add.call(this, type, l, o)
+    })
+    vi.spyOn(owner, 'removeEventListener').mockImplementation(function (this: EventTarget, type, l, o) {
+      if (l) live.get(self(this))?.delete(`${type}|${idOf(l)}|${capture(o)}`)
+      return remove.call(this, type, l, o)
+    })
+  }
+  // Elements and plain targets may inherit the methods from different classes.
+  const owner = (t: object) => {
+    let p = Object.getPrototypeOf(t)
+    while (p && !Object.prototype.hasOwnProperty.call(p, 'addEventListener')) p = Object.getPrototypeOf(p)
+    return p as EventTarget
+  }
+  for (const o of new Set([owner(document.createElement('div')), owner(new EventTarget())])) wrap(o, t => t)
+  wrap(win(), () => win())
+  return { count: (t: EventTarget) => live.get(t)?.size ?? 0 }
+}
+
+/** The window the input listens on: the document's, which need not be the test global. */
+const win = () => document.defaultView!
+
+/** A ResizeObserver that counts what is observed and left. */
+function observerLedger() {
+  const seen = { made: 0, observing: 0 }
+  vi.stubGlobal('ResizeObserver', class {
+    constructor() { seen.made++ }
+    observe() { seen.observing++ }
+    disconnect() { seen.observing = 0 }
+  })
+  return seen
+}
+
+/** A forest snapshot that has landed: it schedules the framing flights. */
+const landedForest = () => ({
+  byNodeId: new Map(),
+  nodeIdByForestId: new Map(),
+  forest: { source: 'fire', endpoints: [], info: new Map(), nodes: [], links: [] },
+})
+
+// Rule: everything the element sets up when it is added (listeners, observer,
+// canvas, frames, timers, the layout) is undone when it is removed, and set up
+// again when it is added back; an element removed before it first renders sets
+// up nothing.
+describe('Setup-And-Teardown', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('undoes everything on removal mid-flight with a framing timer pending', async () => {
+    const listeners = listenerLedger()
+    const observer = observerLedger()
+    const fonts = new EventTarget()
+    m = await mountCanvasGraph({ graphData: fire }, { fonts })
+    // Set up as expected, so the counts below cannot pass on nothing.
+    expect(listeners.count(win())).toBeGreaterThan(0)
+    expect(listeners.count(m.stage)).toBeGreaterThan(0)
+    expect(listeners.count(fonts)).toBe(1)
+    expect(observer.observing).toBe(1)
+    m.el.forest = landedForest() as never
+    await m.el.updateComplete
+    m.el.focusNode('blaze')
+    m.frames.run(2)
+    expect(m.frames.pending).toBe(1)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    const seen = events(m.el, 'mf-node-select', 'mf-forest-select')
+    expect(m.el.__test_layout).toBe(m.layout)
+    m.el.remove()
+    expect(m.el.__test_layout).toBeNull()
+    expect(m.frames.pending).toBe(0)
+    expect(m.stage.querySelector('canvas')).toBeNull()
+    expect(listeners.count(win())).toBe(0)
+    expect(listeners.count(m.stage)).toBe(0)
+    expect(listeners.count(fonts)).toBe(0)
+    expect(observer.observing).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    // Input is gone: keys and taps do nothing.
+    const asked = m.frames.requested
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    tapAt(m.stage, 400, 300)
+    vi.advanceTimersByTime(1000)
+    expect(m.frames.requested).toBe(asked)
+    expect(seen).toEqual([])
+  })
+
+  it('drops a layout that arrives after removal, and logs a load that fails after removal', async () => {
+    let build: ((l: ReturnType<typeof fakeLayout>) => void) | null = null
+    const late = fakeLayout()
+    m = await mountCanvasGraph({ graphData: fire }, { waitForLayout: false, createLayout: () => new Promise(resolve => { build = resolve }) })
+    const asked = m.frames.requested
+    m.el.remove()
+    build!(late)
+    await m.el.__test_ready
+    expect(late.setGraphCalls).toBe(0)
+    expect(late.ticks).toBe(0)
+    expect(m.el.__test_layout).toBeNull()
+    expect(m.frames.pending).toBe(0)
+    expect(m.frames.requested).toBe(asked)
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failed: unknown[] = []
+    let refuse: ((e: Error) => void) | null = null
+    const m2 = await mountCanvasGraph({ graphData: fire }, { waitForLayout: false, createLayout: () => new Promise((_, reject) => { refuse = reject }) })
+    m2.el.addEventListener('mf-graph-error', e => failed.push(e))
+    m2.el.remove()
+    refuse!(new Error('wasm missing'))
+    await m2.el.__test_ready
+    expect(error).toHaveBeenCalled()
+    expect(failed).toEqual([])
+  })
+
+  it('works again when removed and added back, with one set of listeners', async () => {
+    const listeners = listenerLedger()
+    const observer = observerLedger()
+    m = await mountCanvasGraph({ graphData: fire })
+    const once = { window: listeners.count(win()), stage: listeners.count(m.stage) }
+    m.el.remove()
+    document.body.appendChild(m.el)
+    await m.el.__test_ready
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(m.stage.querySelectorAll('canvas').length).toBe(1)
+    expect({ window: listeners.count(win()), stage: listeners.count(m.stage) }).toEqual(once)
+    expect(observer.observing).toBe(1)
+    expect(m.frames.pending).toBe(0)
+    expect(atCentre(m.el, 'fire')).toBe(true)
+    expect(m.drawn.texts).toContain('blaze')
+    expect(m.el.shadowRoot!.querySelector('button.return')).not.toBeNull()
+    const seen = events(m.el, 'mf-node-select')
+    const at = screenOf(m.el, 'blaze')
+    tapAt(m.stage, at.x, at.y)
+    vi.advanceTimersByTime(300)
+    expect(seen.map(([, d]) => (d as { id: string }).id)).toEqual(['blaze'])
+  })
+
+  it('sets up nothing when removed before its first render', async () => {
+    const listeners = listenerLedger()
+    const observer = observerLedger()
+    const createLayout = vi.fn(async () => fakeLayout())
+    const el = document.createElement('mf-canvas-graph')
+    el.deps = { createLayout, context: () => recordingContext().ctx, requestFrame: () => 1, cancelFrame: () => {}, now: () => 0, pixelRatio: () => 1, timing: false, fonts: null }
+    el.graphData = fire
+    document.body.appendChild(el)
+    el.remove()
+    await el.updateComplete
+    await Promise.resolve()
+    expect(createLayout).not.toHaveBeenCalled()
+    expect(observer.made).toBe(0)
+    expect(el.shadowRoot?.querySelector('canvas') ?? null).toBeNull()
+    expect(listeners.count(win())).toBe(0)
+  })
+})
+
+// Rule: a failure while starting or drawing is logged and never leaves the
+// element stuck: a start that fails reaches the caller as mf-graph-error, and a
+// frame that throws is dropped, the next change drawing afresh.
+describe('Failures-Are-Contained', () => {
+  it('fails the start, and tells the caller, when the browser gives no 2D context', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const listeners = listenerLedger()
+    const seen: unknown[] = []
+    document.addEventListener('mf-graph-error', e => seen.push((e as CustomEvent).detail), { once: true })
+    m = await mountCanvasGraph({ graphData: fire }, { deps: { context: () => null } })
+    expect(error).toHaveBeenCalled()
+    expect(seen.length).toBe(1)
+    expect(m.el.focusNode('blaze')).toBe(false)
+    expect(m.el.shadowRoot!.querySelector('button.return')).toBeNull()
+    expect(m.frames.pending).toBe(0)
+    expect(listeners.count(win())).toBe(0)
+    // Nothing half set up is left running: a change asks for no frame.
+    const asked = m.frames.requested
+    m.el.forestSelectedId = 'x'
+    await m.el.updateComplete
+    expect(m.frames.requested).toBe(asked)
+  })
+
+  it('logs a frame that throws, then draws again on the next change', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let boom = false
+    m = await mountCanvasGraph({ graphData: fire }, {
+      onDraw: () => {
+        if (!boom) return
+        boom = false
+        throw new Error('draw failed')
+      },
+    })
+    boom = true
+    m.el.forestSelectedId = 'x'
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(error).toHaveBeenCalled()
+    expect(m.frames.pending).toBe(0)
+    const draws = m.drawn.draws
+    m.el.hiddenRarities = new Set(['rare'])
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(m.drawn.draws).toBe(draws + 1)
+    expect(m.el.__test_frame!.nodes.map(n => n.id)).not.toContain('flame')
   })
 })
