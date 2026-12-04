@@ -576,3 +576,17 @@ describe('Frame-Holds-What-Is-Drawn: a frame does its naming work once, not on e
     }
   })
 })
+
+describe('Frame-Holds-What-Is-Drawn: a word with no real position brings no line and no NaN into the frame', () => {
+  it('leaves out the lines of a word placed at NaN or infinity, and every number in the frame is finite', () => {
+    const nodes: GraphNode[] = ['hub', 'ok', 'nan', 'inf', 'ninf'].map(id => ({ id, word: id, relationType: 'synonym', val: 1, order: 1, rarity: 'common' }))
+    const links: GraphLink[] = ['ok', 'nan', 'inf', 'ninf'].map(t => ({ source: 'hub', target: t, relationType: 'synonym', order: 1 }))
+    const positions = Float32Array.from([0, 0, -100, 20, 0, -100, NaN, 0, -100, 0, Infinity, -100, 0, 0, -Infinity])
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: nodes.length }
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0 }), time: 0 })
+    expect(frame.edges.length).toBe(1) // premise: the finite spoke is still drawn
+    expect(frame.nodes.map(n => n.id).sort()).toEqual(['hub', 'ok'])
+    for (const n of frame.nodes) expect([n.x, n.y, n.depth, n.radius].every(Number.isFinite)).toBe(true)
+    for (const e of frame.edges) expect([e.x1, e.y1, e.x2, e.y2].every(Number.isFinite)).toBe(true)
+  })
+})
