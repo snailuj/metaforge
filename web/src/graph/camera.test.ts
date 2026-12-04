@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, segmentProjector, type Segment, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
+import { createCamera, segmentProjector, type Segment, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -432,5 +432,32 @@ describe('Camera-Projects-Once: a camera is never built at a place or facing tha
       expect(bad({ pitch: v }).pitch).toBe(0)
     }
     expect(bad({ x: 7, y: -2, z: 9, yaw: 1.5, pitch: 0.2 })).toMatchObject({ x: 7, y: -2, z: 9, yaw: 1.5, pitch: 0.2 })
+  })
+})
+
+// Rule: a ball of words fitted by fitDistance sits inside the view, clear of
+// the padding, on the view's narrower side.
+describe('fitDistance', () => {
+  it('puts the edge of the ball the padding inside the narrower side of the view', () => {
+    for (const [width, height] of [[1200, 800], [390, 844]]) {
+      const cam = createCamera({ x: 0, y: 0, z: 0, width, height })
+      const d = fitDistance(cam, 50, 30)
+      // The ball sits ahead of the camera; its edge across the view is 50 to the right.
+      const edge = project(cam, 50, 0, -d, 0)!
+      const centre = project(cam, 0, 0, -d, 0)!
+      expect(edge.x - centre.x).toBeCloseTo(Math.min(width, height) / 2 - 30, 6)
+    }
+  })
+
+  it('never comes nearer than a guided move does, so a lone word is not flown into', () => {
+    expect(fitDistance(createCamera(), 0, 0)).toBe(FLY_DISTANCE)
+    expect(fitDistance(createCamera(), Number.NaN, 0)).toBe(FLY_DISTANCE)
+  })
+
+  it('keeps a quarter of the half view when the padding would eat it all', () => {
+    const cam = createCamera({ width: 200, height: 200 })
+    const d = fitDistance(cam, 100, 500)
+    const focal = 100 / Math.tan((cam.fov * Math.PI) / 360)
+    expect(d).toBeCloseTo((100 * focal) / 25, 6)
   })
 })

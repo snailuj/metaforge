@@ -263,3 +263,18 @@ export function step(cam: Camera, now: number): { camera: Camera; moving: boolea
     moving: true,
   }
 }
+
+/**
+ * How far from the centre of a ball of words, `radius` across in world units,
+ * the camera stands to show all of it with `paddingPx` CSS pixels to spare on
+ * the view's narrower side. Hand it to `flyTo` as the distance. Never nearer than
+ * FLY_DISTANCE, so a lone word is not flown into; padding never leaves less than
+ * a quarter of the half view.
+ */
+export function fitDistance(cam: Camera, radius: number, paddingPx: number): number {
+  const focal = cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360)
+  const half = Math.min(cam.width, cam.height) / 2
+  const room = Math.max(half - paddingPx, half / 4)
+  const d = (radius * focal) / room
+  return d > FLY_DISTANCE ? d : FLY_DISTANCE
+}
