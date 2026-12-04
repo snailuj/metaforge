@@ -797,9 +797,9 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
     expect(calls).toEqual([['move', 10, 0, 0]])
   })
 
-  it('announces the first key down and the last key up, once each, and not on a repeat', () => {
+  it('announces the first key down and, once a tick has used the last key, that none is held; not on a repeat', () => {
     const keysHeld = vi.fn()
-    attach({}, { keysHeld })
+    const detach = attach({}, { keysHeld })
     press('KeyW')
     press('KeyW', { repeat: true })
     press('KeyD')
@@ -807,6 +807,9 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
     lift('KeyW')
     expect(keysHeld.mock.calls).toEqual([[true]])
     lift('KeyD')
+    // Both were pressed since the last tick, so the tick that uses them is the one that reports.
+    expect(keysHeld.mock.calls).toEqual([[true]])
+    detach.tick(16)
     expect(keysHeld.mock.calls).toEqual([[true], [false]])
   })
 
@@ -1036,5 +1039,75 @@ describe('Release-Outside-Is-Not-A-Tap, and a second tap on nothing is not a dou
     expect(calls).toEqual([['select', 100, 100], ['select', 110, 108]])
     vi.advanceTimersByTime(2000)
     expect(calls).toHaveLength(2)
+  })
+})
+
+describe('Tick-Contract: a component that ticks while keys are held never sees movement from a key it was not told about', () => {
+  const key = (type: 'keydown' | 'keyup', code: string) => el.dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true }))
+
+  it('W down, W up, D down, then a tick moves right only', () => {
+    const detach = attach({ moveSpeed: 100 })
+    key('keydown', 'KeyW')
+    key('keyup', 'KeyW')
+    key('keydown', 'KeyD')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 0, 10, 0]])
+  })
+
+  it('keeps reporting held until a tick has used a key that was pressed and released between ticks', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({ moveSpeed: 100 }, { keysHeld })
+    key('keydown', 'KeyW')
+    key('keyup', 'KeyW')
+    expect(keysHeld.mock.calls).toEqual([[true]])
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('reports not held at once when the key was already used by a tick before it came up', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({}, { keysHeld })
+    key('keydown', 'KeyW')
+    detach.tick(16)
+    key('keyup', 'KeyW')
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('does not report held a second time when a key goes down while the first report is still standing', () => {
+    const keysHeld = vi.fn()
+    attach({}, { keysHeld })
+    key('keydown', 'KeyW')
+    key('keyup', 'KeyW')
+    key('keydown', 'KeyD')
+    expect(keysHeld.mock.calls).toEqual([[true]])
+  })
+})
+
+describe('Meta-Frees-The-Keys: macOS sends no keyup for a key while Cmd is held, so a Cmd press clears them', () => {
+  const key = (type: 'keydown' | 'keyup', code: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+
+  it.each(['MetaLeft', 'MetaRight'])('%s going down lets go of every held key', code => {
+    const keysHeld = vi.fn()
+    const detach = attach({ moveSpeed: 100 }, { keysHeld })
+    key('keydown', 'KeyW')
+    key('keydown', 'KeyD')
+    key('keydown', code, { metaKey: true })
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('Meta coming up clears them too, and neither Meta event is kept from the browser', () => {
+    const keysHeld = vi.fn()
+    attach({}, { keysHeld })
+    key('keydown', 'KeyW')
+    expect(key('keyup', 'MetaLeft').defaultPrevented).toBe(false)
+    expect(keysHeld.mock.calls).toEqual([[true], [false]])
+    expect(key('keydown', 'MetaRight', { metaKey: true }).defaultPrevented).toBe(false)
   })
 })

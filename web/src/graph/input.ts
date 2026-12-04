@@ -465,26 +465,38 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
 
   // Keys. `held` holds the keys down now; `tapped` those pressed since the
   // last tick, so a key released within one frame still moves for that frame.
+  // `announced` is the last keysHeld report: it stays true until a tick has used
+  // any pending tap, so a component that ticks only while keys are held still
+  // makes the tick that consumes it.
   const held = new Set<string>()
   const tapped = new Set<string>()
+  let announced = false
+  const announce = (now: boolean) => {
+    if (announced === now) return
+    announced = now
+    handlers.keysHeld?.(now)
+  }
   const clearKeys = () => {
     tapped.clear()
-    if (held.size === 0) return
     held.clear()
-    handlers.keysHeld?.(false)
+    announce(false)
   }
   const onKeyDown = (e: KeyboardEvent) => {
+    // macOS sends no keyup for a key pressed while Cmd is down, so Cmd frees every key.
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
     if (!(e.code in KEY_AXES) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
     if ((e.target as Element | null)?.closest?.(EDITABLE)) return
     e.preventDefault()
     if (held.has(e.code)) return
+    // Taps left from an earlier burst are not this press's.
+    if (held.size === 0) tapped.clear()
     held.add(e.code)
     tapped.add(e.code)
-    if (held.size === 1) handlers.keysHeld?.(true)
+    announce(true)
   }
   const onKeyUp = (e: KeyboardEvent) => {
-    if (!held.delete(e.code)) return
-    if (held.size === 0) handlers.keysHeld?.(false)
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
+    if (held.delete(e.code) && held.size === 0 && tapped.size === 0) announce(false)
   }
   const onFocusOut = (e: FocusEvent) => {
     if (!(e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) clearKeys()
@@ -507,6 +519,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       const step = (o.moveSpeed * Math.min(Math.max(dtMs, 0), MAX_TICK_MS)) / 1000 / Math.hypot(forward, right)
       handlers.move(forward * step, right * step, 0)
     }
+    if (held.size === 0) announce(false)
     return held.size > 0
   }
 
