@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
@@ -547,5 +547,32 @@ describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors kee
   it.each(cases)('%s', (_name, actual, want) => {
     if (typeof want === 'number') expect(actual() as number).toBeCloseTo(want, 6)
     else expect(actual()).toEqual(want)
+  })
+})
+
+describe('Frame-Holds-What-Is-Drawn: a frame does its naming work once, not on every build', () => {
+  it('names an unjudged link once however many frames are built', () => {
+    const nodes: GraphNode[] = [
+      { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+      ...['a', 'b', 'c'].map((id): GraphNode => ({ id, word: id, relationType: 'metaphor', val: 1, order: 1 })),
+    ]
+    const links: GraphLink[] = ['a', 'b', 'c'].map(t => ({
+      source: 'src', target: t, relationType: 'metaphor', order: 1,
+      metaphor: { grounds: [], pathKeys: [], forestSource: 'src', forestTarget: t, stream: 'pending' },
+    }))
+    const forest = new Map<string, ForestNodeInfo>([
+      ['src', { role: 'source', forestId: 's', depth: 0, pathKeys: [], live: false }],
+      ...['a', 'b', 'c'].map((id): [string, ForestNodeInfo] => [id, { role: 'hop', forestId: id, depth: 1, pathKeys: [], live: false, stream: 'pending' }]),
+    ])
+    const input = { nodes, links, layout: fakeLayout(nodes), filters: noFilters, camera: facingAll(), time: 0, forest, flicker: new Map<string, number>() }
+    const first = buildFrame(input)
+    expect(first.edges.filter(e => e.flicker !== undefined).length).toBe(3) // premise: three unjudged lines
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      for (let i = 0; i < 5; i++) buildFrame(input)
+      expect(stringify).not.toHaveBeenCalled()
+    } finally {
+      stringify.mockRestore()
+    }
   })
 })

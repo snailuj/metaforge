@@ -165,8 +165,17 @@ export interface FrameInput {
   reducedMotion?: boolean
 }
 
-/** Names a forest link in `FrameInput.flicker`. */
-export const flickerKey = (link: GraphLink): string => JSON.stringify([link.metaphor!.forestSource, link.metaphor!.forestTarget])
+const flickerKeys = new WeakMap<GraphLink, string>()
+
+/** Names a forest link in `FrameInput.flicker`. Worked out once per link, then remembered. */
+export function flickerKey(link: GraphLink): string {
+  let key = flickerKeys.get(link)
+  if (key === undefined) {
+    key = JSON.stringify([link.metaphor!.forestSource, link.metaphor!.forestTarget])
+    flickerKeys.set(link, key)
+  }
+  return key
+}
 
 // The old renderer's constants, so the picture does not change in the switch.
 const NODE_REL_SIZE = 0.5
