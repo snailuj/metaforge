@@ -32,8 +32,12 @@ const moveTo = (init: PointerInit, target: EventTarget = el) => pointer('pointer
 const up = (init: PointerInit, target: EventTarget = el) => pointer('pointerup', target, { buttons: 0, ...init })
 const cancel = (init: PointerInit, target: EventTarget = el) => pointer('pointercancel', target, { buttons: 0, ...init })
 
-function attach(options: InputOptions = {}, extra: Partial<InputHandlers> = {}) {
-  return attachInput(el, recorder(extra), options)
+// Inputs also listen on the window, so a test that leaves one attached would hear the next test's events.
+let detachers: Array<() => void> = []
+function attach(options: InputOptions = {}, extra: Partial<InputHandlers> = {}, target: HTMLElement = el) {
+  const detach = attachInput(target, recorder(extra), options)
+  detachers.push(detach)
+  return detach
 }
 
 beforeEach(() => {
@@ -44,7 +48,11 @@ beforeEach(() => {
   document.body.appendChild(el)
   calls = []
 })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => {
+  for (const d of detachers) d()
+  detachers = []
+  vi.useRealTimers()
+})
 
 describe('Drag-Looks-Around: a press that moves past the slop turns the camera by the distance travelled, and never selects', () => {
   it('turns by the distance dragged, in radians per CSS pixel', () => {
@@ -327,7 +335,7 @@ describe('Right-Click-Copies: a right click asks the component, and the browser 
     expect(contextmenu(5, 5).defaultPrevented).toBe(false)
     const bare = document.createElement('div')
     document.body.appendChild(bare)
-    attachInput(bare, recorder())
+    attach({}, {}, bare)
     const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true })
     bare.dispatchEvent(e)
     expect(e.defaultPrevented).toBe(false)
@@ -433,5 +441,229 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
     el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 }))
     moveTo({ x: 200, y: 100, buttons: 1 })
     expect(names()).toEqual(['look'])
+  })
+})
+
+const finger = (id: number, x: number, y: number, buttons = 1) => ({ id, type: 'touch' as const, x, y, buttons })
+const sum = (name: string, col: number) => only(name).reduce((t, c) => t + c[col], 0)
+
+describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides, and a gesture never mixes with a look or a tap', () => {
+  it('spreading the fingers moves forward by the change in spread', () => {
+    attach({ pinchSpeed: 0.5, slideSpeed: 0.3 })
+    down(finger(1, 100, 200))
+    down(finger(2, 200, 200))
+    moveTo(finger(2, 260, 200))
+    expect(only('move')).toHaveLength(1)
+    const [, forward, right, up] = only('move')[0]
+    expect(forward).toBeCloseTo(60 * 0.5, 9)
+    // The midpoint moved 30 px right: the world follows, so the camera slides left.
+    expect(right).toBeCloseTo(-30 * 0.3, 9)
+    expect(up).toBeCloseTo(0, 9)
+  })
+
+  it('pinching in moves back', () => {
+    attach({ pinchSpeed: 1 })
+    down(finger(1, 100, 200))
+    down(finger(2, 300, 200))
+    moveTo(finger(2, 250, 200))
+    expect(sum('move', 1)).toBeCloseTo(-50, 9)
+  })
+
+  it('moving both fingers together slides without moving forward', () => {
+    attach({ pinchSpeed: 0.5, slideSpeed: 0.3 })
+    down(finger(1, 100, 200))
+    down(finger(2, 200, 200))
+    moveTo(finger(1, 100, 240))
+    moveTo(finger(2, 200, 240))
+    // Both fingers moved 40 px down in two events; the spread is the same at the end.
+    expect(sum('move', 1)).toBeCloseTo(0, 9)
+    expect(sum('move', 3)).toBeCloseTo(40 * 0.3, 9)
+    expect(names().every(n => n === 'move')).toBe(true)
+  })
+
+  it('a second finger landing mid-drag stops the look, and the first move after it does not jump', () => {
+    attach({ lookSpeed: 0.01, pinchSpeed: 1, slideSpeed: 1, touchSlop: 10 })
+    down(finger(1, 100, 100))
+    moveTo(finger(1, 150, 100))
+    expect(only('look')).toHaveLength(1)
+    down(finger(2, 300, 300))
+    moveTo(finger(2, 300, 310))
+    // One look before the second finger, none after. The move is the 10 px travelled, not the fingers' distance apart.
+    expect(only('look')).toHaveLength(1)
+    expect(Math.abs(sum('move', 1))).toBeLessThan(11)
+    expect(Math.abs(sum('move', 3))).toBeLessThan(11)
+    expect(only('move').length).toBeGreaterThan(0)
+  })
+
+  it('a second finger on a still press cancels the long press and the tap', () => {
+    attach({ longPressMs: 500, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    vi.advanceTimersByTime(1000)
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    up({ id: 1, type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+
+  it('after one finger lifts, the other does nothing until every finger is up, then a new press works', () => {
+    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    moveTo(finger(1, 160, 100))
+    up({ id: 1, type: 'touch', x: 160, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual([])
+    down(finger(1, 100, 100))
+    moveTo(finger(1, 130, 100))
+    expect(names()).toEqual(['look'])
+  })
+
+  it('a finger that lands again while the first of a pinch is still down is ignored', () => {
+    attach({ pinchSpeed: 1 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    down(finger(3, 400, 100))
+    moveTo(finger(3, 500, 100))
+    expect(calls).toEqual([])
+  })
+
+  it('a third finger changes nothing in a pinch', () => {
+    attach({ pinchSpeed: 1, slideSpeed: 0 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    down(finger(3, 400, 400))
+    moveTo(finger(3, 500, 500))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 230, 100))
+    expect(sum('move', 1)).toBeCloseTo(30, 9)
+  })
+
+  it('a mouse or pen cannot join a finger in a pinch, and a finger cannot join a mouse drag', () => {
+    attach({ pinchSpeed: 1, dragSlop: 4 })
+    down(finger(1, 100, 100))
+    down({ id: 5, type: 'pen', x: 300, y: 100 })
+    moveTo({ id: 5, type: 'pen', x: 400, y: 100, buttons: 1 })
+    expect(calls).toEqual([])
+    up({ id: 1, type: 'touch', x: 100, y: 100 })
+    calls = []
+    down({ id: 1, type: 'mouse', x: 100, y: 100 })
+    down(finger(2, 300, 100))
+    moveTo(finger(2, 400, 100))
+    moveTo({ id: 1, type: 'mouse', x: 120, y: 100, buttons: 1 })
+    expect(names()).toEqual(['look'])
+  })
+})
+
+describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a blur ends the gesture without selecting', () => {
+  it('pointercancel mid-drag ends the look and selects nothing, and the next press works', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    cancel({ x: 150, y: 100 })
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    vi.advanceTimersByTime(1000)
+    expect(only('look')).toHaveLength(1)
+    expect(names()).not.toContain('select')
+    calls = []
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    expect(only('look')).toHaveLength(1)
+  })
+
+  it('pointercancel on a still press is not a tap and not a copy', () => {
+    attach({ longPressMs: 500, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    cancel({ id: 1, type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(2000)
+    expect(calls).toEqual([])
+  })
+
+  it('pointercancel of one finger of a pinch leaves the other spent', () => {
+    attach({ pinchSpeed: 1 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    cancel({ id: 2, type: 'touch', x: 200, y: 100 })
+    moveTo(finger(1, 150, 100))
+    up({ id: 1, type: 'touch', x: 150, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+
+  it('a drag released outside the element, where only the window hears it, still ends', () => {
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    up({ x: 900, y: 900 }, document.body)
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    vi.advanceTimersByTime(1000)
+    expect(only('look')).toHaveLength(1)
+    expect(names()).not.toContain('select')
+  })
+
+  it('a cancel heard only by the window also ends it', () => {
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    cancel({ x: 150, y: 100 }, document.body)
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    expect(calls).toEqual([])
+  })
+
+  it('a release outside is not a tap even when it never moved', () => {
+    attach({ doubleTapMs: 300 })
+    down({ x: 100, y: 100 })
+    cancel({ x: 100, y: 100 }, document.body)
+    up({ x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+
+  it('a lost pointer capture while the pointer is down ends the gesture; after a normal release it changes nothing', () => {
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, pointerType: 'mouse', bubbles: false }))
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    expect(only('look')).toHaveLength(1)
+    calls = []
+    tap(100, 100, 'touch')
+    el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, pointerType: 'touch' }))
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('a window blur mid-drag drops the gesture, and a late move does nothing', () => {
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    window.dispatchEvent(new Event('blur'))
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    up({ x: 200, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(only('look')).toHaveLength(1)
+    expect(names()).not.toContain('select')
+  })
+
+  it('a pointerdown for a pointer still tracked (its up was lost) starts over instead of sticking', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    down({ x: 300, y: 300 })
+    up({ x: 300, y: 300 })
+    vi.advanceTimersByTime(300)
+    expect(calls[calls.length - 1]).toEqual(['select', 300, 300])
+  })
+
+  it('releases the pointer capture when the gesture ends, and on detach', () => {
+    const detach = attach()
+    const release = vi.spyOn(el, 'releasePointerCapture')
+    tap(5, 5)
+    expect(release).toHaveBeenCalledWith(1)
+    release.mockClear()
+    down({ id: 2, x: 9, y: 9 })
+    detach()
+    expect(release).toHaveBeenCalledWith(2)
   })
 })

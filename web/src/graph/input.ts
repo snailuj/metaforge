@@ -293,14 +293,34 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     waiting = { x, y, timer }
   }
 
-  const onDown = (e: PointerEvent) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return
-    if (pointers.has(e.pointerId)) dropAll()
-    if (state !== 'idle') return
-    if (el.tabIndex >= 0 && el.ownerDocument.activeElement !== el) el.focus({ preventScroll: true })
+  /** Spread and midpoint of the two fingers, in client pixels. */
+  let pinch = { d: 0, cx: 0, cy: 0 }
+  const measure = () => {
+    const [a, b] = pointers.values()
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }
+  }
+
+  const track = (e: PointerEvent): Tracked => {
     const p: Tracked = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY }
     pointers.set(p.id, p)
     try { el.setPointerCapture?.(p.id) } catch { /* the pointer is gone already */ }
+    return p
+  }
+
+  const onDown = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (pointers.has(e.pointerId)) dropAll()
+    if ((state === 'pressed' || state === 'looking') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
+      track(e)
+      stopLongPress()
+      state = 'pinching'
+      // Fresh baselines: the fingers' distance apart is not a movement.
+      pinch = measure()
+      return
+    }
+    if (state !== 'idle') return
+    if (el.tabIndex >= 0 && el.ownerDocument.activeElement !== el) el.focus({ preventScroll: true })
+    const p = track(e)
     state = 'pressed'
     if (p.type !== 'mouse' && o.longPressMs > 0) {
       longPress = setTimeout(() => {
@@ -333,7 +353,23 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       handlers.look(-(e.clientX - p.startX) * o.lookSpeed, (e.clientY - p.startY) * o.lookSpeed)
     } else if (state === 'looking') {
       handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
+    } else if (state === 'pinching') {
+      const now = measure()
+      const forward = (now.d - pinch.d) * o.pinchSpeed
+      // The world follows the fingers, so the camera slides the other way.
+      const right = -(now.cx - pinch.cx) * o.slideSpeed
+      const up = (now.cy - pinch.cy) * o.slideSpeed
+      pinch = now
+      if (forward !== 0 || right !== 0 || up !== 0) handlers.move(forward, right, up)
     }
+  }
+
+  /** A pointer is over for good. What the gesture becomes depends on who is left down. */
+  const finish = (p: Tracked) => {
+    pointers.delete(p.id)
+    release(p)
+    if (pointers.size === 0) state = 'idle'
+    else state = 'spent'
   }
 
   const onUp = (e: PointerEvent) => {
@@ -341,15 +377,21 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (!p) return
     const wasPressed = state === 'pressed'
     stopLongPress()
-    release(p)
-    pointers.delete(p.id)
-    if (pointers.size === 0) state = 'idle'
+    finish(p)
     if (p.type !== 'mouse') lastTouchAt = Date.now()
     if (wasPressed) {
       const [x, y] = local(e.clientX, e.clientY)
       onTap(x, y)
     }
     if (pointers.size === 0 && hoverCapable(p.type)) hoverAt(e.clientX, e.clientY, true)
+  }
+
+  /** Cancel, lost capture: the gesture ends and nothing it was building toward happens. */
+  const onCancel = (e: PointerEvent) => {
+    const p = pointers.get(e.pointerId)
+    if (!p) return
+    stopLongPress()
+    finish(p)
   }
 
   const onLeave = (e: PointerEvent) => {
@@ -370,15 +412,28 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   el.addEventListener('pointerdown', onDown)
   el.addEventListener('pointermove', onMove)
   el.addEventListener('pointerup', onUp)
+  el.addEventListener('pointercancel', onCancel)
+  el.addEventListener('lostpointercapture', onCancel)
   el.addEventListener('pointerleave', onLeave)
   el.addEventListener('contextmenu', onContextMenu)
+  // Where capture was refused, a release outside the element is heard only here.
+  const win = el.ownerDocument.defaultView
+  const onBlur = () => dropAll()
+  win?.addEventListener('pointerup', onUp)
+  win?.addEventListener('pointercancel', onCancel)
+  win?.addEventListener('blur', onBlur)
 
   return () => {
     el.removeEventListener('pointerdown', onDown)
     el.removeEventListener('pointermove', onMove)
     el.removeEventListener('pointerup', onUp)
+    el.removeEventListener('pointercancel', onCancel)
+    el.removeEventListener('lostpointercapture', onCancel)
     el.removeEventListener('pointerleave', onLeave)
     el.removeEventListener('contextmenu', onContextMenu)
+    win?.removeEventListener('pointerup', onUp)
+    win?.removeEventListener('pointercancel', onCancel)
+    win?.removeEventListener('blur', onBlur)
     dropAll()
     if (waiting) clearTimeout(waiting.timer)
     waiting = null
