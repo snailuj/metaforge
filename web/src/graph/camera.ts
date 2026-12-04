@@ -189,7 +189,12 @@ export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number
   return { ...cam, flight: { from, to, start: now, duration: durationMs } }
 }
 
-/** Advance a guided move to `now`. `moving` is false once there is nothing left to advance. */
+/**
+ * The camera as it is at `now`; keep the one returned, not the one passed in.
+ * `moving` is true until the flight's end time, including before its start
+ * (the camera then holds the start pose), and false once the camera has arrived
+ * or was never flying.
+ */
 export function step(cam: Camera, now: number): { camera: Camera; moving: boolean } {
   const fl = cam.flight
   if (!fl) return { camera: cam, moving: false }

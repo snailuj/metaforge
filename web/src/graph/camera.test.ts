@@ -308,3 +308,38 @@ describe('Camera-Projects-Once: a camera is never built that cannot project', ()
     expect([c.near, c.fov, c.width, c.height, c.pitch]).toEqual([0.5, 90, 100, 50, 0.4])
   })
 })
+
+describe('Camera-Projects-Once: a guided move holds its start pose before it begins and eases in and out', () => {
+  const dist3 = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+
+  it('shows the start pose, still moving, when asked before the flight starts', () => {
+    const start = createCamera({ x: 5, y: 6, z: 300, yaw: 0.4, pitch: -0.2 })
+    const flying = flyTo(start, { x: 90, y: 0, z: -40 }, 1000, 800)
+    const early = step(flying, 400)
+    expect(early.moving).toBe(true)
+    expect(early.camera).toMatchObject({ x: 5, y: 6, z: 300, yaw: 0.4, pitch: -0.2 })
+    expect(early.camera.flight).not.toBeNull()
+  })
+
+  it('covers the smoothstep share of the way at a quarter, half and three quarters of the time', () => {
+    const start = createCamera({ x: 0, y: 0, z: 300 })
+    const flying = flyTo(start, { x: 120, y: 60, z: -40 }, 0, 1000)
+    const end = step(flying, 1000).camera
+    const total = dist3(start, end)
+    expect(total).toBeGreaterThan(100)
+    const share = (t: number) => dist3(start, step(flying, t).camera) / total
+    expect(share(250)).toBeCloseTo(0.15625, 6)
+    expect(share(500)).toBeCloseTo(0.5, 6)
+    expect(share(750)).toBeCloseTo(0.84375, 6)
+  })
+})
+
+describe('Camera-Projects-Once: looking at a word straight above or below stops at the pitch limit', () => {
+  it('keeps the yaw and clamps the pitch', () => {
+    const cam = createCamera({ x: 1, y: 2, z: 3, yaw: 0.7, pitch: 0.1 })
+    const up = lookAt(cam, { x: 1, y: 50, z: 3 })
+    const down = lookAt(cam, { x: 1, y: -50, z: 3 })
+    expect([up.pitch, up.yaw]).toEqual([MAX_PITCH, 0.7])
+    expect([down.pitch, down.yaw]).toEqual([-MAX_PITCH, 0.7])
+  })
+})
