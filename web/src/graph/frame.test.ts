@@ -479,3 +479,73 @@ describe('Frame-Holds-What-Is-Drawn: flying past a word keeps its lines, cut at 
     expect([e.x1, e.y1, e.x2, e.y2]).toEqual([a.x, a.y, b.x, b.y])
   })
 })
+
+describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors keeps its value (mf-force-graph.ts nodeColorFn 390-405, linkColorFn 407-433, nodeVal 1014-1017)', () => {
+  const word = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({ id, word: id, relationType: 'metaphor', val: 3, order: 1, ...extra })
+  const nodes: GraphNode[] = [
+    word('src', { relationType: 'central', val: 8 }),
+    word('ep'), word('epCold'), word('hop'), word('hopLive'), word('pend'),
+    word('thes', { relationType: 'synonym', rarity: 'common', val: 27 }),
+    word('gA', { relationType: 'synonym', rarity: 'rare', ghost: true }),
+    word('gB', { relationType: 'synonym', rarity: 'rare', ghost: true }),
+  ]
+  const info = (role: 'source' | 'endpoint' | 'hop', forestId: string, extra: Partial<ForestNodeInfo> = {}): ForestNodeInfo =>
+    ({ role, forestId, depth: 1, pathKeys: [], live: false, ...extra })
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', info('source', 'f-src')],
+    ['ep', info('endpoint', 'f-ep', { live: true })],
+    ['epCold', info('endpoint', 'f-cold', { live: false })],
+    ['hop', info('hop', 'f-hop')],
+    ['hopLive', info('hop', 'f-hopLive', { live: true })],
+    ['pend', info('endpoint', 'f-pend', { stream: 'pending' })],
+  ])
+  const links: GraphLink[] = [
+    { source: 'src', target: 'thes', relationType: 'synonym', order: 1 },
+    { source: 'src', target: 'gA', relationType: 'synonym', order: 1, ghost: true },
+    { source: 'gB', target: 'thes', relationType: 'synonym', order: 1, ghost: true },
+  ]
+  // Every word straight ahead at the same depth, so size differences are the size rule alone.
+  const DEPTH = 100
+  const camera = createCamera({ x: 0, y: 0, z: 0, width: 800, height: 600 })
+  const positions = Float32Array.from(nodes.flatMap((_, i) => [i * 4 - 16, 0, -DEPTH]))
+  const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: nodes.length }
+  const focal = 600 / 2 / Math.tan((camera.fov * Math.PI) / 360)
+  const build = (extra: Partial<Parameters<typeof buildFrame>[0]> = {}) =>
+    buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0, ...extra })
+  const node = (f: ReturnType<typeof build>, id: string) => f.nodes.find(n => n.id === id)!
+  const edge = (f: ReturnType<typeof build>, from: string, to: string) =>
+    f.edges.find(e => [e.a, e.b].map(k => f.nodes[k].id).join('>') === `${from}>${to}`)!
+  const radiusFor = (val: number) => 0.5 * Math.cbrt(val) * focal / DEPTH
+
+  // The literals below are read off the component, not off frame.ts.
+  const cases: Array<[string, () => unknown, unknown]> = [
+    ['thesaurus line under a forest: 0.05 of 0.6', () => edge(build({ forest }), 'src', 'thes').opacity, 0.05 * 0.6],
+    ['thesaurus ghost line under a forest: 0.03 of 0.6', () => edge(build({ forest }), 'src', 'gA').opacity, 0.03 * 0.6],
+    ['thesaurus line while a path is lit: 0.03 of 0.6', () => edge(build({ forest, lit: new Set(['x']) }), 'src', 'thes').opacity, 0.03 * 0.6],
+    ['thesaurus line colour under a forest is the pale edge colour', () => edge(build({ forest }), 'src', 'thes').colour, '#e8e0d4'],
+    ['endpoint size: value 18', () => node(build({ forest }), 'ep').radius, radiusFor(18)],
+    ['hop size: value 1.5', () => node(build({ forest }), 'hop').radius, radiusFor(1.5)],
+    ['source keeps its own value', () => node(build({ forest }), 'src').radius, radiusFor(8)],
+    ['a thesaurus word keeps its own value under a forest', () => node(build({ forest }), 'thes').radius, radiusFor(27)],
+    ['an unjudged mark draws at 0.7 of 0.9', () => node(build({ forest }), 'pend').opacity, 0.7 * 0.9],
+    ['a hop is teal', () => node(build({ forest }), 'hop').colour, '#3e9db3'],
+    ['an endpoint is white-hot', () => node(build({ forest }), 'ep').colour, '#dff9ff'],
+    ['the source stays gold', () => node(build({ forest }), 'src').colour, '#d4af37'],
+    ['a live endpoint carries the star', () => node(build({ forest }), 'ep').mark, '✦'],
+    ['a cold endpoint carries none', () => node(build({ forest }), 'epCold').mark, undefined],
+    ['a live hop carries none', () => node(build({ forest }), 'hopLive').mark, undefined],
+    ['the source carries none', () => node(build({ forest }), 'src').mark, undefined],
+    ['a ghost line fades from its source end (0.8 -> 0.04 + 0.11 * 0.8)', () => edge(build({ ghostFades: new Map([['gB', 0.8]]) }), 'gB', 'thes').opacity, (0.04 + 0.11 * 0.8) * 0.6],
+    ['a ghost line fades from its target end (0.5 -> 0.04 + 0.11 * 0.5)', () => edge(build({ ghostFades: new Map([['gA', 0.5]]) }), 'src', 'gA').opacity, (0.04 + 0.11 * 0.5) * 0.6],
+    ['a ghost line with no fade yet is at its faintest', () => edge(build(), 'gB', 'thes').opacity, 0.04 * 0.6],
+    ['the selected forest id lights only its own word', () => build({ forest, selectedForestId: 'f-hop' }).nodes.filter(n => n.selected).map(n => n.id), ['hop']],
+    ['a second forest id selects the other word', () => build({ forest, selectedForestId: 'f-cold' }).nodes.filter(n => n.selected).map(n => n.id), ['epCold']],
+    ['no selected id selects nothing', () => build({ forest, selectedForestId: null }).nodes.filter(n => n.selected).map(n => n.id), []],
+    ['an id that is a graph id but not a forest id selects nothing', () => build({ forest, selectedForestId: 'hop' }).nodes.filter(n => n.selected).map(n => n.id), []],
+  ]
+
+  it.each(cases)('%s', (_name, actual, want) => {
+    if (typeof want === 'number') expect(actual() as number).toBeCloseTo(want, 6)
+    else expect(actual()).toEqual(want)
+  })
+})
