@@ -343,7 +343,9 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
 
   const onDown = (e: PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
-    if (pointers.has(e.pointerId)) dropAll()
+    // A new primary pointer means the gesture before it is over, whatever id it had: Chromium
+    // gives every touch a new id, so a lost up is never met again by id.
+    if (pointers.has(e.pointerId) || (e.isPrimary && [...pointers.values()].some(p => p.type === e.pointerType))) dropAll()
     if ((state === 'pressed' || state === 'looking') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
       track(e)
       stopLongPress()
@@ -368,7 +370,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   }
 
   const onMove = (e: PointerEvent) => {
-    const p = pointers.get(e.pointerId)
+    let p = pointers.get(e.pointerId)
+    // A mouse or pen moving with no button down has lost its up: end the press, with no tap.
+    if (p && p.type !== 'touch' && e.buttons === 0) {
+      stopLongPress()
+      finish(p)
+      p = undefined
+    }
     if (!p) {
       if (hoverCapable(e.pointerType) && e.buttons === 0 && pointers.size === 0) hoverAt(e.clientX, e.clientY, false)
       return
@@ -440,6 +448,8 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       e.preventDefault()
       return
     }
+    // A ctrl-click on macOS is a press and a menu: the menu wins, so the press must not tap.
+    if (state === 'pressed' || state === 'looking') dropAll()
     const [x, y] = local(e.clientX, e.clientY)
     if (handlers.context?.(x, y)) e.preventDefault()
   }

@@ -6,10 +6,13 @@ import { attachInput, type InputHandlers, type InputOptions } from './input'
 let el: HTMLElement
 let calls: Array<[string, ...number[]]>
 
+// A mouse release inside the element hovers again. Only the hover tests care to see it.
+let recordHover = false
 function recorder(extra: Partial<InputHandlers> = {}): InputHandlers {
   const log = (name: string) => (...args: number[]) => { calls.push([name, ...args]) }
+  const hoverLog = (name: string) => (...args: number[]) => { if (recordHover) calls.push([name, ...args]) }
   return {
-    look: log('look'), move: log('move'), hover: log('hover'), hoverEnd: log('hoverEnd'),
+    look: log('look'), move: log('move'), hover: hoverLog('hover'), hoverEnd: hoverLog('hoverEnd'),
     select: log('select'), activate: log('activate'), copy: log('copy'),
     ...extra,
   }
@@ -17,12 +20,12 @@ function recorder(extra: Partial<InputHandlers> = {}): InputHandlers {
 const names = () => calls.map(c => c[0])
 const only = (name: string) => calls.filter(c => c[0] === name)
 
-type PointerInit = { id?: number; type?: 'mouse' | 'touch' | 'pen'; x: number; y: number; button?: number; buttons?: number }
+type PointerInit = { id?: number; primary?: boolean; type?: 'mouse' | 'touch' | 'pen'; x: number; y: number; button?: number; buttons?: number }
 function pointer(type: string, target: EventTarget, init: PointerInit) {
   const pointerType = init.type ?? 'mouse'
   const e = new PointerEvent(type, {
     pointerId: init.id ?? 1, pointerType, clientX: init.x, clientY: init.y, bubbles: true, cancelable: true,
-    button: init.button ?? 0, buttons: init.buttons ?? 0, isPrimary: true,
+    button: init.button ?? 0, buttons: init.buttons ?? 0, isPrimary: init.primary ?? true,
   })
   target.dispatchEvent(e)
   return e
@@ -46,6 +49,8 @@ beforeEach(() => {
   el = document.createElement('div')
   el.tabIndex = 0
   document.body.appendChild(el)
+  placeAt(0, 0)
+  recordHover = false
   calls = []
 })
 afterEach(() => {
@@ -387,6 +392,8 @@ describe('Right-Click-Copies: a right click asks the component, and the browser 
 })
 
 describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the element; touch never does', () => {
+  beforeEach(() => { recordHover = true })
+
   it('reports a moving mouse in element coordinates', () => {
     placeAt(10, 20)
     attach()
@@ -453,7 +460,8 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
   })
 })
 
-const finger = (id: number, x: number, y: number, buttons = 1) => ({ id, type: 'touch' as const, x, y, buttons })
+// As a browser reports them: the first finger of a touch is primary, the rest are not.
+const finger = (id: number, x: number, y: number, buttons = 1) => ({ id, type: 'touch' as const, x, y, buttons, primary: id === 1 })
 const sum = (name: string, col: number) => only(name).reduce((t, c) => t + c[col], 0)
 
 describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides, and a gesture never mixes with a look or a tap', () => {
@@ -620,7 +628,7 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     expect(calls).toEqual([])
   })
 
-  it('a release outside is not a tap even when it never moved', () => {
+  it('a cancel heard only by the window is not a tap even when the pointer never moved', () => {
     attach({ doubleTapMs: 300 })
     down({ x: 100, y: 100 })
     cancel({ x: 100, y: 100 }, document.body)
@@ -912,6 +920,85 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
     expect(detach.tick(100)).toBe(false)
     press('KeyW')
     expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is dropped by the next press, move or menu, and cannot hold the element hostage', () => {
+  const touch = (id: number, x: number, y: number, primary = true) => ({ id, type: 'touch' as const, x, y, buttons: 1, primary })
+
+  it('a new primary finger with a new id drops a finger whose up was lost, so a one-finger drag looks instead of pinching', () => {
+    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300, longPressMs: 500 })
+    down(touch(2, 100, 100))
+    // Chromium gives the next touch a new id, so the id was never reused and its up never came.
+    down(touch(3, 200, 200))
+    moveTo(touch(3, 260, 200))
+    expect(names()).toEqual(['look'])
+    up({ id: 3, type: 'touch', x: 260, y: 200 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look'])
+    tap(300, 300, 'touch', 4)
+    vi.advanceTimersByTime(300)
+    expect(calls[calls.length - 1]).toEqual(['select', 300, 300])
+  })
+
+  it('drops the lost finger long press too, so it cannot copy later', () => {
+    attach({ longPressMs: 500 })
+    down(touch(2, 100, 100))
+    down(touch(3, 300, 300))
+    up({ id: 3, type: 'touch', x: 300, y: 300 })
+    vi.advanceTimersByTime(2000)
+    expect(names()).not.toContain('copy')
+  })
+
+  it('a finger that is not primary still joins the one before it', () => {
+    attach({ pinchSpeed: 1 })
+    down(touch(5, 100, 100))
+    down(touch(6, 200, 100, false))
+    moveTo(touch(6, 250, 100, false))
+    expect(names()).toEqual(['move'])
+  })
+
+  it('a mouse that lost its up and then moves with no button down ends the press with no tap, and hovers again', () => {
+    recordHover = true
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ x: 100, y: 100, buttons: 1 })
+    moveTo({ x: 150, y: 100, buttons: 1 })
+    moveTo({ x: 200, y: 100, buttons: 0 })
+    moveTo({ x: 250, y: 100, buttons: 0 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look', 'hover', 'hover'])
+    expect(names()).not.toContain('select')
+  })
+
+  it('a still press whose up was lost is not a tap either, for a pen as for a mouse', () => {
+    attach({ dragSlop: 4, doubleTapMs: 300 })
+    down({ type: 'pen', x: 100, y: 100, buttons: 1 })
+    moveTo({ type: 'pen', x: 101, y: 100, buttons: 0 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+    // The element is free again.
+    down({ type: 'pen', x: 100, y: 100, buttons: 1 })
+    moveTo({ type: 'pen', x: 150, y: 100, buttons: 1 })
+    expect(names()).toEqual(['look'])
+  })
+
+  it('a finger moving with a zero buttons field does not end its gesture', () => {
+    attach({ touchSlop: 10 })
+    down(touch(1, 100, 100))
+    moveTo({ id: 1, type: 'touch', x: 150, y: 100, buttons: 0 })
+    moveTo({ id: 1, type: 'touch', x: 170, y: 100, buttons: 0 })
+    expect(names()).toEqual(['look', 'look'])
+  })
+
+  it('a macOS ctrl-click gives the context intent only, and never a select after it', () => {
+    const context = vi.fn(() => true)
+    attach({ doubleTapMs: 300 }, { context })
+    down({ x: 100, y: 100, buttons: 1 })
+    el.dispatchEvent(new MouseEvent('contextmenu', { clientX: 100, clientY: 100, bubbles: true, cancelable: true }))
+    up({ x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(context).toHaveBeenCalledTimes(1)
     expect(calls).toEqual([])
   })
 })
