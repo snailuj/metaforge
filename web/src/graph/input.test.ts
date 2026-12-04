@@ -1425,3 +1425,137 @@ describe('Dead-Zone: a pinch does not drift sideways and a slide does not creep 
     expect(sum('move', 1)).toBeCloseTo(15, 9)
   })
 })
+
+describe('Shift-Arrows-Look: with Shift held, the arrow keys turn and tilt the camera; plain arrows and W A S D still move', () => {
+  const key = (type: 'keydown' | 'keyup', code: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+  const shiftDown = () => key('keydown', 'ShiftLeft', { shiftKey: true })
+  const shiftUp = () => key('keyup', 'ShiftLeft', { shiftKey: false })
+
+  it.each([
+    ['ArrowLeft', -0.12, 0],
+    ['ArrowRight', 0.12, 0],
+    ['ArrowUp', 0, 0.12],
+    ['ArrowDown', 0, -0.12],
+  ])('Shift and %s look by 1.2 radians a second, applied in the tick, and do not move', (code, dYaw, dPitch) => {
+    const detach = attach()
+    shiftDown()
+    key('keydown', code, { shiftKey: true })
+    expect(calls).toEqual([])
+    expect(detach.tick(100)).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0]).toBe('look')
+    expect(calls[0][1]).toBeCloseTo(dYaw, 9)
+    expect(calls[0][2]).toBeCloseTo(dPitch, 9)
+  })
+
+  it('the speed is an option', () => {
+    const detach = attach({ keyLookSpeed: 2 })
+    shiftDown()
+    key('keydown', 'ArrowRight', { shiftKey: true })
+    detach.tick(500)
+    // dt is capped at 100 ms.
+    expect(calls[0][1]).toBeCloseTo(0.2, 9)
+  })
+
+  it('two arrows look on both axes, and opposite ones cancel', () => {
+    const detach = attach()
+    shiftDown()
+    key('keydown', 'ArrowLeft', { shiftKey: true })
+    key('keydown', 'ArrowUp', { shiftKey: true })
+    detach.tick(100)
+    expect(calls[0][1]).toBeCloseTo(-0.12, 9)
+    expect(calls[0][2]).toBeCloseTo(0.12, 9)
+    calls = []
+    key('keydown', 'ArrowRight', { shiftKey: true })
+    detach.tick(100)
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1]).toBeCloseTo(0, 9)
+    expect(calls[0][2]).toBeCloseTo(0.12, 9)
+  })
+
+  it('W A S D still move with Shift held', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    key('keydown', 'KeyW', { shiftKey: true })
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('a plain arrow still moves, so the keys that move are unchanged without Shift', () => {
+    const detach = attach({ moveSpeed: 100 })
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('W and Shift with an arrow in the same tick move and look together', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    key('keydown', 'KeyW', { shiftKey: true })
+    key('keydown', 'ArrowRight', { shiftKey: true })
+    detach.tick(100)
+    expect(names().sort()).toEqual(['look', 'move'])
+  })
+
+  it('pressing and releasing Shift mid-hold switches the held arrow between moving and looking', () => {
+    const detach = attach({ moveSpeed: 100 })
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(names()).toEqual(['move'])
+    shiftDown()
+    detach.tick(100)
+    expect(names()).toEqual(['move', 'look'])
+    shiftUp()
+    detach.tick(100)
+    expect(names()).toEqual(['move', 'look', 'move'])
+  })
+
+  it('Shift alone reports no held key and moves nothing', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({}, { keysHeld })
+    shiftDown()
+    expect(keysHeld).not.toHaveBeenCalled()
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('an arrow pressed with Shift and released in the same frame still looks for one tick', () => {
+    const detach = attach()
+    shiftDown()
+    key('keydown', 'ArrowLeft', { shiftKey: true })
+    key('keyup', 'ArrowLeft', { shiftKey: true })
+    detach.tick(16)
+    expect(calls[0][0]).toBe('look')
+  })
+
+  it('losing focus lets go of Shift as well as the keys, so the next arrow moves', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('a window blur lets go of Shift too', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    window.dispatchEvent(new Event('blur'))
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(names()).toEqual(['move'])
+  })
+
+  it('Cmd lets go of Shift with the other keys', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    key('keydown', 'MetaLeft', { metaKey: true })
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(names()).toEqual(['move'])
+  })
+})

@@ -203,6 +203,8 @@ export interface InputOptions {
   wheelSpeed?: number
   /** World units per CSS pixel the two fingers spread. */
   pinchSpeed?: number
+  /** Radians a second that Shift and an arrow key turn or tilt the camera. */
+  keyLookSpeed?: number
   /** CSS pixels a pinch or slide must change by, on each axis, before it moves anything. */
   deadZone?: number
   /** World units per CSS pixel the midpoint of two fingers travels. */
@@ -253,6 +255,7 @@ const DEFAULTS: Required<InputOptions> = {
   slideSpeed: SLIDE_FALLBACK,
   dragSlop: 4,
   touchSlop: 10,
+  keyLookSpeed: 1.2,
   deadZone: 2,
   doubleTapMs: 300,
   doubleTapSlop: 32,
@@ -298,6 +301,11 @@ const KEY_AXES: Readonly<Record<string, readonly [number, number]>> = {
   KeyS: [-1, 0], ArrowDown: [-1, 0],
   KeyA: [0, -1], ArrowLeft: [0, -1],
   KeyD: [0, 1], ArrowRight: [0, 1],
+}
+
+/** The arrow keys and the turn each makes, with Shift held: [yaw, pitch]. */
+const ARROW_LOOK: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
 }
 
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
@@ -541,17 +549,22 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   const held = new Set<string>()
   const tapped = new Set<string>()
   let announced = false
+  // Shift as the last key event saw it; the tick reads it, so pressing or releasing Shift mid-hold
+  // switches the held arrows between moving and looking.
+  let shift = false
   const announce = (now: boolean) => {
     if (announced === now) return
     announced = now
     handlers.keysHeld?.(now)
   }
   const clearKeys = () => {
+    shift = false
     tapped.clear()
     held.clear()
     announce(false)
   }
   const onKeyDown = (e: KeyboardEvent) => {
+    shift = e.shiftKey
     // macOS sends no keyup for a key pressed while Cmd is down, so Cmd frees every key.
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
     if (!(e.code in KEY_AXES) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
@@ -565,6 +578,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     announce(true)
   }
   const onKeyUp = (e: KeyboardEvent) => {
+    shift = e.shiftKey
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
     if (held.delete(e.code) && held.size === 0 && tapped.size === 0) announce(false)
   }
@@ -576,7 +590,16 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     tapped.clear()
     // One step per direction, however many keys name it.
     const axes = [0, 0, 0, 0]
+    let yaw = 0
+    let pitch = 0
     for (const code of live) {
+      if (shift && code in ARROW_LOOK) {
+        // Shift turns the arrows from moving to looking.
+        const [y, p] = ARROW_LOOK[code]
+        yaw += y
+        pitch += p
+        continue
+      }
       const [f, r] = KEY_AXES[code]
       if (f > 0) axes[0] = 1
       if (f < 0) axes[1] = 1
@@ -591,6 +614,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       const step = (o.moveSpeed * dt) / 1000 / Math.hypot(forward, right)
       handlers.move(forward * step, right * step, 0)
     }
+    if ((yaw !== 0 || pitch !== 0) && dt > 0) handlers.look((Math.sign(yaw) * o.keyLookSpeed * dt) / 1000, (Math.sign(pitch) * o.keyLookSpeed * dt) / 1000)
     if (held.size === 0) announce(false)
     return held.size > 0
   }
