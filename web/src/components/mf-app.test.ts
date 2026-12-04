@@ -2993,13 +2993,9 @@ describe('MfApp renderer switch', () => {
     vi.restoreAllMocks()
   })
 
-  it('draws the graph with the old renderer by default, and never loads the canvas one', async () => {
-    const loadsBefore = canvasGraphLoads.count
-    await start()
-    expect(el.shadowRoot!.querySelector('mf-force-graph')).not.toBeNull()
-    expect(el.shadowRoot!.querySelector('mf-canvas-graph')).toBeNull()
-    expect(canvasGraphLoads.count).toBe(loadsBefore)
-  })
+  // The default (switch off, the canvas module never loaded) is in
+  // mf-app.switch-off.test.ts: a module loads once per file, so only a file of
+  // its own can see whether it loaded.
 
   it('draws the graph with the canvas renderer when the switch is on, and talks to it as to the old one', async () => {
     localStorage.setItem('mf-canvas-graph', '1')
