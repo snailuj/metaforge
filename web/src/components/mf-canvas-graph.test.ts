@@ -385,6 +385,22 @@ describe('Quality-And-Timing', () => {
     expect(m.drawn.sinceWipe).toBeGreaterThan(0)
   })
 
+  // Rule: the lowest rung drops the glow only while the picture moves; the
+  // picture left on screen at rest has its glow, drawn the cheaper way.
+  it('at the rung with no glow, draws the resting picture with sprite glow, and moving ones with none', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 200, onDraw: clock => { clock.t += 40 } })
+    expect(m.frames.pending).toBe(0)
+    expect(m.el.__test_frame!.glow).toBe('sprite')
+    m.stage.focus()
+    m.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.run(2)
+    expect(m.el.__test_frame!.glow).toBe('off')
+    m.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    m.frames.settle()
+    expect(m.frames.pending).toBe(0)
+    expect(m.el.__test_frame!.glow).toBe('sprite')
+  })
+
   it('keeps full glow while draws are quick', async () => {
     m = await mountCanvasGraph({ graphData: fire }, { ticks: 80 })
     expect(m.el.__test_frame!.glow).toBe('full')

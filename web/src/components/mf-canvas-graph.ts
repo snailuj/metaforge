@@ -658,6 +658,9 @@ export class MfCanvasGraph extends LitElement {
     this.updateGhostFades()
     if (this.hoverDirty) this.resolveHover()
 
+    // The lowest rung drops the glow only while the picture moves: a still
+    // picture is drawn once, so it can afford sprite glow.
+    const glow = !moving && this.quality.glow === 'off' ? 'sprite' : this.quality.glow
     const frame = this.layout
       ? buildFrame({
         nodes: this.graphData.nodes,
@@ -666,7 +669,7 @@ export class MfCanvasGraph extends LitElement {
         filters: this.filters,
         camera: this.camera,
         time: now,
-        glow: this.quality.glow,
+        glow,
         forest: this.activeForest?.byNodeId ?? null,
         lit: this.forestLit,
         selectedForestId: this.forestSelectedId,
@@ -675,13 +678,14 @@ export class MfCanvasGraph extends LitElement {
         reducedMotion: this.reducedMotion,
         pressedId: this.pressedId,
       })
-      : { time: now, nodes: [], edges: [], glow: this.quality.glow }
+      : { time: now, nodes: [], edges: [], glow }
     placeLabels(frame, layer.measure, this.hoverId, { viewport: { width: this.camera.width, height: this.camera.height } })
     const t1 = this.d.now()
     layer.draw(frame)
     const drawMs = this.d.now() - t1
     this.frame = frame
-    this.recordTimes(physicsMs, drawMs)
+    // A frame drawn above its rung would mislead the quality steps.
+    this.recordTimes(physicsMs, drawMs, glow === this.quality.glow)
 
     if (frame.edges.some(e => e.particles > 0 && e.particleSpeed > 0)) moving = true
     if (moving) this.requestDraw()
@@ -722,7 +726,7 @@ export class MfCanvasGraph extends LitElement {
   }
 
   /** Draw work feeds the quality steps; with the timing flag on, both times are reported too. */
-  private recordTimes(physicsMs: number, drawMs: number): void {
+  private recordTimes(physicsMs: number, drawMs: number, atRung: boolean): void {
     const report = this.report
     if (report) {
       report.physics.record(physicsMs)
@@ -738,6 +742,7 @@ export class MfCanvasGraph extends LitElement {
         report.count = 0
       }
     }
+    if (!atRung) return
     this.qualityWindow.record(drawMs)
     if (++this.qualityCount < MIN_SAMPLES) return
     const next = qualityStep(this.qualityWindow.samples(), this.quality)
