@@ -151,3 +151,47 @@ export function lookAt(cam: Camera, target: Vec3): Camera {
   const f = facing(cam, target, cam.yaw)
   return f ? { ...cam, ...f, flight: null } : cam
 }
+
+/** How far in front of a word a guided move stops, in world units. */
+export const FLY_DISTANCE = 40
+
+const smooth = (t: number) => t * t * (3 - 2 * t)
+
+/**
+ * Start a guided move to a pose `distance` in front of `target`, approaching
+ * along the line from where the camera is and ending facing the word. Advance
+ * it with `step`. With `reducedMotion` (or a zero duration) the camera is
+ * already at the end pose. Starts from the camera's current pose, so a flight
+ * begun mid-flight does not jump.
+ */
+export function flyTo(cam: Camera, target: Vec3, now: number, durationMs: number, distance = FLY_DISTANCE): Camera {
+  const dx = target.x - cam.x, dy = target.y - cam.y, dz = target.z - cam.z
+  const length = Math.hypot(dx, dy, dz)
+  // On top of the word there is no line to approach along: back off the way we face.
+  const dir = length > 0
+    ? { x: dx / length, y: dy / length, z: dz / length }
+    : { x: Math.cos(cam.pitch) * Math.sin(cam.yaw), y: Math.sin(cam.pitch), z: -Math.cos(cam.pitch) * Math.cos(cam.yaw) }
+  const at = { x: target.x - dir.x * distance, y: target.y - dir.y * distance, z: target.z - dir.z * distance }
+  const f = facing(at, target, cam.yaw)!
+  // Turn the short way round.
+  const dYaw = Math.atan2(Math.sin(f.yaw - cam.yaw), Math.cos(f.yaw - cam.yaw))
+  const to: Pose = { ...at, yaw: cam.yaw + dYaw, pitch: f.pitch }
+  if (cam.reducedMotion || !(durationMs > 0)) return { ...cam, ...to, flight: null }
+  const from: Pose = { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch }
+  return { ...cam, flight: { from, to, start: now, duration: durationMs } }
+}
+
+/** Advance a guided move to `now`. `moving` is false once there is nothing left to advance. */
+export function step(cam: Camera, now: number): { camera: Camera; moving: boolean } {
+  const fl = cam.flight
+  if (!fl) return { camera: cam, moving: false }
+  const t = (now - fl.start) / fl.duration
+  if (t >= 1) return { camera: { ...cam, ...fl.to, flight: null }, moving: false }
+  const e = smooth(Math.max(0, t))
+  const mix = (a: number, b: number) => a + (b - a) * e
+  const { from, to } = fl
+  return {
+    camera: { ...cam, x: mix(from.x, to.x), y: mix(from.y, to.y), z: mix(from.z, to.z), yaw: mix(from.yaw, to.yaw), pitch: mix(from.pitch, to.pitch) },
+    moving: true,
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, look, lookAt, move, project, resize, MAX_PITCH } from './camera'
+import { createCamera, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -188,5 +188,81 @@ describe('Camera-Projects-Once: looking at a word puts it at the centre of the v
   it('stays put when the target is where the camera is', () => {
     const cam = createCamera({ x: 1, y: 2, z: 3, yaw: 0.5, pitch: 0.1 })
     expect(lookAt(cam, { x: 1, y: 2, z: 3 })).toEqual(cam)
+  })
+})
+
+describe('Camera-Projects-Once: a guided move ends facing the word from a fixed distance', () => {
+  const dist = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+  const turnBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
+  const randomCam = () => createCamera({ ...randomPoint(200), yaw: between(-6, 6), pitch: between(-1, 1) })
+
+  it('arrives at the fixed distance with the word at the centre of the view, then reports it has stopped', () => {
+    let checked = 0
+    for (let i = 0; i < 200; i++) {
+      const start = randomCam()
+      const target = randomPoint(300)
+      if (Math.hypot(target.x - start.x, target.z - start.z) < 5) continue
+      const flying = flyTo(start, target, 1000, 800)
+      expect(flying.flight).not.toBeNull() // really a flight, not a cut
+      const during = step(flying, 1400)
+      expect(during.moving).toBe(true)
+      const end = step(flying, 1800)
+      expect(end.moving).toBe(false)
+      expect(end.camera.flight).toBeNull()
+      expect(dist(end.camera, target)).toBeCloseTo(FLY_DISTANCE, 4)
+      const p = project(end.camera, target.x, target.y, target.z, 1)!
+      expect(p.x).toBeCloseTo(end.camera.width / 2, 3)
+      expect(p.y).toBeCloseTo(end.camera.height / 2, 3)
+      expect(p.depth).toBeCloseTo(FLY_DISTANCE, 4)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(150)
+  })
+
+  it('moves steadily toward the end pose, by the short way round', () => {
+    let checked = 0
+    for (let i = 0; i < 100; i++) {
+      const start = randomCam()
+      const target = randomPoint(300)
+      if (Math.hypot(target.x - start.x, target.z - start.z) < 5) continue
+      const flying = flyTo(start, target, 0, 1000)
+      const end = step(flying, 1000).camera
+      let lastPos = dist(start, end)
+      let lastTurn = turnBetween(start.yaw, end.yaw)
+      expect(step(flying, 0).camera).toMatchObject({ x: start.x, y: start.y, z: start.z })
+      for (let t = 100; t <= 900; t += 100) {
+        const c = step(flying, t).camera
+        expect(dist(c, end)).toBeLessThanOrEqual(lastPos + 1e-9)
+        expect(turnBetween(c.yaw, end.yaw)).toBeLessThanOrEqual(lastTurn + 1e-9)
+        lastPos = dist(c, end)
+        lastTurn = turnBetween(c.yaw, end.yaw)
+      }
+      checked++
+    }
+    expect(checked).toBeGreaterThan(80)
+  })
+
+  it('cuts straight to the end pose when reduced motion is set', () => {
+    const start = createCamera({ x: 0, y: 0, z: 300, reducedMotion: true })
+    const target = { x: 50, y: 20, z: -40 }
+    const cut = flyTo(start, target, 0, 800)
+    expect(cut.flight).toBeNull()
+    expect(dist(cut, target)).toBeCloseTo(FLY_DISTANCE, 6)
+    expect(step(cut, 5).moving).toBe(false)
+  })
+
+  it('cuts when the duration is zero, and is not moving once the player takes over', () => {
+    const start = createCamera({ z: 300 })
+    expect(flyTo(start, { x: 0, y: 0, z: 0 }, 0, 0).flight).toBeNull()
+    const flying = flyTo(start, { x: 0, y: 0, z: 0 }, 0, 800)
+    expect(step(look(flying, 0.1, 0), 100).moving).toBe(false)
+    expect(step(move(flying, 1, 0, 0), 100).moving).toBe(false)
+  })
+
+  it('starts a new flight from wherever the camera is now', () => {
+    const start = createCamera({ z: 300 })
+    const first = step(flyTo(start, { x: 0, y: 0, z: 0 }, 0, 1000), 500).camera
+    const second = flyTo(first, { x: 100, y: 0, z: 0 }, 500, 1000)
+    expect(step(second, 500).camera).toMatchObject({ x: first.x, y: first.y, z: first.z })
   })
 })
