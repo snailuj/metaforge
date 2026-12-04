@@ -77,6 +77,8 @@ const HALO_WIDTH = 4
 // blur, 'sprite' a halo painted once per pill size and stamped, 'off' none.
 // Lines glow only under live blur; a stamped halo fits a pill, not a line.
 interface Glow {
+  /** Tells glows apart in a sprite's key. */
+  id: number
   /** CSS pixels. */
   blur: number
   /** A hex colour; the halo's own stops set its transparency. */
@@ -85,11 +87,13 @@ interface Glow {
   shadow: string
 }
 const GLOW = {
-  centre: { blur: 18, colour: NODE_COLOURS.central, shadow: withAlpha(NODE_COLOURS.central, 0.5) },
-  lit: { blur: 12, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
-  line: { blur: 10, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
+  centre: { id: 0, blur: 18, colour: NODE_COLOURS.central, shadow: withAlpha(NODE_COLOURS.central, 0.5) },
+  lit: { id: 1, blur: 12, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
+  line: { id: 2, blur: 10, colour: FOREST_COLOURS.branch, shadow: withAlpha(FOREST_COLOURS.branch, 0.55) },
 } as const satisfies Record<string, Glow>
-/** Sprites kept at once; distinct pill sizes are few, so this is only a backstop. */
+/** Pill widths share a sprite per step of this many CSS pixels; each stamp is stretched to its own pill. */
+const SPRITE_STEP = 16
+/** Sprites kept at once. One per glow, pill height and width step: far fewer than this on any screen. */
 const MAX_SPRITES = 64
 
 const TAU = Math.PI * 2
@@ -213,8 +217,8 @@ function defaultMakeCanvas(widthPx: number, heightPx: number): SpriteTarget {
 export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer {
   const getContext = options.context ?? defaultContext
   const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
-  const sprites = new Map<string, SpriteTarget>()
-  const widths = new Map<string, number>()
+  const sprites = new Map<number, SpriteTarget>()
+  const widths = new Map<NodeKind, Map<string, number>>()
   const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
   // A width measured in a fallback font is wrong once the web font arrives.
   const forgetWidths = () => {
@@ -226,29 +230,47 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   let width = 0
   let height = 0
   let pixelRatio = 1
+  // The depth range of the frame being drawn, set at the start of each draw.
+  let nearest = 0
+  let depthSpan = 0
+
+  /** Share of its opacity a mark or line keeps at this depth: 1 at the nearest word, DEPTH_FADE at the farthest. */
+  const fade = (depth: number) => (depthSpan > 0 ? 1 - (1 - DEPTH_FADE) * ((depth - nearest) / depthSpan) : 1)
+  // A missing end is behind the viewer, so nearer than any drawn word.
+  const endFade = (nodes: readonly DrawNode[], i: number) => (i >= 0 ? fade(nodes[i].depth) : 1)
 
   function measure(text: string, kind: NodeKind): number {
     if (!ctx) throw new Error('canvas layer: measure called before mount')
-    const font = LABEL_STYLES[kind].font
-    const key = `${font}\u0000${text}`
-    let w = widths.get(key)
+    let byText = widths.get(kind)
+    if (!byText) {
+      byText = new Map()
+      widths.set(kind, byText)
+    }
+    let w = byText.get(text)
     if (w === undefined) {
-      ctx.font = font
+      ctx.font = LABEL_STYLES[kind].font
       w = ctx.measureText(text).width
-      widths.set(key, w)
+      byText.set(text, w)
     }
     return w
   }
 
-  /** A pill's halo, painted once at this pixel ratio: a radial gradient stretched to the pill's shape. */
-  function sprite(w: number, h: number, glow: Glow): { image: CanvasImageSource; w: number; h: number } {
+  /**
+   * A pill's halo, painted once at this pixel ratio for its glow, height and
+   * width step: a radial gradient stretched to the pill's shape. The caller
+   * stretches it the last few pixels to the pill's own width.
+   */
+  function sprite(w: number, h: number, glow: Glow): CanvasImageSource {
     const margin = glow.blur * 2
-    const cssW = Math.ceil(w) + 2 * margin
-    const cssH = h + 2 * margin
-    const key = `${cssW}|${cssH}|${glow.colour}`
+    const step = Math.max(1, Math.ceil(w / SPRITE_STEP))
+    const height = Math.ceil(h)
+    const key = (step * 1024 + height) * 4 + glow.id
     let target = sprites.get(key)
     if (!target) {
-      if (sprites.size >= MAX_SPRITES) sprites.clear()
+      // The oldest goes first, so a screen with fewer sizes than the cap never rebuilds one.
+      if (sprites.size >= MAX_SPRITES) sprites.delete(sprites.keys().next().value!)
+      const cssW = step * SPRITE_STEP + 2 * margin
+      const cssH = height + 2 * margin
       target = makeCanvas(Math.ceil(cssW * pixelRatio), Math.ceil(cssH * pixelRatio))
       const g = target.ctx
       g.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
@@ -256,20 +278,20 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       g.scale(cssW / 2, cssH / 2)
       const grad = g.createRadialGradient(0, 0, 0, 0, 0, 1)
       grad.addColorStop(0, withAlpha(glow.colour, 0.7))
-      grad.addColorStop(Math.min(0.9, (h / cssH) * 0.9), withAlpha(glow.colour, 0.5))
+      grad.addColorStop(Math.min(0.9, (height / cssH) * 0.9), withAlpha(glow.colour, 0.5))
       grad.addColorStop(1, withAlpha(glow.colour, 0))
       g.fillStyle = grad
       g.fillRect(-1, -1, 2, 2)
       sprites.set(key, target)
     }
-    return { image: target.canvas, w: cssW, h: cssH }
+    return target.canvas
   }
 
   /** Fill the current path with the pill's glow behind it, by the frame's method. */
   function fillGlowing(c: CanvasRenderingContext2D, method: GlowMethod, glow: Glow | null, x: number, y: number, w: number, h: number): void {
     if (glow && method === 'sprite') {
-      const s = sprite(w, h, glow)
-      c.drawImage(s.image, x + w / 2 - s.w / 2, y + h / 2 - s.h / 2, s.w, s.h)
+      const margin = glow.blur * 2
+      c.drawImage(sprite(w, h, glow), x - margin, y - margin, w + 2 * margin, h + 2 * margin)
     } else if (glow && method === 'full') {
       // Live blur ignores the canvas transform, so it is given in device pixels.
       c.shadowBlur = glow.blur * pixelRatio
@@ -331,6 +353,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     const inset = n.selected ? SELECT_RING : 0
     const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
     // Label placement gives a ghost a box only while it is hovered (or lit), and then it shows in full.
+    // For the forest step: a lit ghost's label ignores the pending (0.75) and fading opacity that
+    // labelOpacity carries; the old renderer scaled it (mf-force-graph.ts:513-519).
     c.globalAlpha = n.ghost ? 1 : n.labelOpacity
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
@@ -378,7 +402,10 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     },
 
     resize(w, h, ratio) {
-      if (!canvas) return
+      if (!canvas) {
+        console.warn('canvas layer: ignored a resize before mount; size it again once mounted')
+        return
+      }
       const valid = (v: number) => v > 0 && Number.isFinite(v)
       if (!(valid(w) && valid(h) && valid(ratio))) {
         console.warn('canvas layer: ignored a resize to', w, h, 'at pixel ratio', ratio)
@@ -399,24 +426,23 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       const c = ctx
       if (!c) return
       const nodes = frame.nodes
-      let near = Infinity
       let far = -Infinity
+      nearest = Infinity
       for (const n of nodes) {
-        if (n.depth < near) near = n.depth
+        if (n.depth < nearest) nearest = n.depth
         if (n.depth > far) far = n.depth
       }
-      const span = far - near
-      const fade = (depth: number) => (span > 0 ? 1 - (1 - DEPTH_FADE) * ((depth - near) / span) : 1)
-      // A missing end is behind the viewer, so nearer than any drawn word.
-      const endFade = (i: number) => (i >= 0 ? fade(nodes[i].depth) : 1)
+      depthSpan = far - nearest
 
       c.save()
       c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
       c.clearRect(0, 0, width, height)
-      for (const lit of [false, true]) {
+      // Two passes, unlit then lit, so lit lines sit over the rest.
+      for (let pass = 0; pass < 2; pass++) {
+        const lit = pass === 1
         for (const e of frame.edges) {
           if (e.lit !== lit) continue
-          const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(e.a), endFade(e.b)))
+          const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
           if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
         }
       }

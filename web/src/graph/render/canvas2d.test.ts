@@ -239,6 +239,34 @@ describe('Canvas-Draws-The-Frame: each glow method does the work it names, and n
     // Each sprite is a glow painted once: a gradient filling its surface.
     for (const s of sprites) expect(s.log.some(e => e[0] === 'fillRect')).toBe(true)
   })
+
+  it("'sprite' builds a bounded set of images however many pill widths glow, and none on the next frame", () => {
+    const { layer, main, sprites, spriteSizes } = mounted(1600, 1200, 2)
+    // 120 lit endpoints, each label a different width.
+    const nodes = Array.from({ length: 120 }, (_, i) => node({
+      id: `e${i}`, label: 'x'.repeat(3 + i), kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, lit: true,
+      x: 40 + (i % 4) * 400, y: 20 + Math.floor(i / 4) * 38, depth: 100, radius: 4,
+    }))
+    const frame: Frame = { time: 0, nodes, edges: [], glow: 'sprite' }
+    for (const n of nodes) n.labelBox = { x: n.x, y: n.y, w: 2 * 11 + 7 * n.label.length, h: 26 }
+    const first = drawLog(layer, main, frame)
+    expect(stamps(first)).toBe(120)
+    const built = sprites.length
+    expect(built).toBeLessThanOrEqual(64)
+    drawLog(layer, main, frame)
+    expect(sprites.length).toBe(built)
+    // Each stamp still covers its own pill with the full glow margin on every side.
+    const glowBlur = 12
+    first.filter(e => e[0] === 'drawImage').forEach((e, i) => {
+      const b = nodes[i].labelBox!
+      const [x, y, w, h] = e.slice(2) as number[]
+      expect(x).toBeCloseTo(b.x - 2 * glowBlur)
+      expect(y).toBeCloseTo(b.y - 2 * glowBlur)
+      expect(w).toBeCloseTo(b.w + 4 * glowBlur)
+      expect(h).toBeCloseTo(b.h + 4 * glowBlur)
+    })
+    expect(spriteSizes.length).toBe(built)
+  })
 })
 
 describe('Canvas-Draws-The-Frame: time moves only sparks that have a speed, so a frame built for reduced motion holds still', () => {
@@ -289,6 +317,15 @@ describe('Canvas-Draws-The-Frame: the canvas has a device pixel per screen pixel
     expect(sprites.length).toBe(2 * built)
     const after = spriteSizes.slice(built)
     for (let i = 0; i < built; i++) expect(after[i][0]).toBeGreaterThan(before[i][0] * 1.4)
+  })
+
+  it('logs a resize that comes before mount, which has no canvas to size', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const layer = createCanvasLayer({ context: () => recorder().ctx, fonts: null })
+    layer.resize(800, 600, 2)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toMatch(/before mount/)
+    warn.mockRestore()
   })
 
   it('keeps its size when asked for one that is not a size', () => {
