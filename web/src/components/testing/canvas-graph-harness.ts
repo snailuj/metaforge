@@ -137,16 +137,26 @@ export function manualFrames(clock?: { t: number }, stepMs = 16): Frames {
   return frames
 }
 
+export interface Recording {
+  ctx: CanvasRenderingContext2D
+  texts: string[]
+  draws: number
+  /** Times the canvas was sized, which wipes it. */
+  wipes: number
+  /** Draws since the last wipe: 0 means the canvas is blank. */
+  sinceWipe: number
+}
+
 /** A 2D context that answers measureText and records the text drawn. `onDraw` runs as each draw starts. */
-export function recordingContext(onDraw?: () => void): { ctx: CanvasRenderingContext2D; texts: string[]; draws: number } {
+export function recordingContext(onDraw?: () => void): Recording {
   const state: Record<string, unknown> = {}
-  const out = { ctx: null as unknown as CanvasRenderingContext2D, texts: [] as string[], draws: 0 }
+  const out: Recording = { ctx: null as unknown as CanvasRenderingContext2D, texts: [], draws: 0, wipes: 0, sinceWipe: 0 }
   out.ctx = new Proxy({}, {
     get(_t, p: string) {
       if (p === 'measureText') return (s: string) => ({ width: s.length * 7 })
       if (p === 'createRadialGradient' || p === 'createLinearGradient') return () => ({ addColorStop() {} })
       if (p === 'fillText') return (s: string) => { out.texts.push(s) }
-      if (p === 'clearRect') return () => { out.draws++; out.texts.length = 0; onDraw?.() }
+      if (p === 'clearRect') return () => { out.draws++; out.sinceWipe++; out.texts.length = 0; onDraw?.() }
       if (p in state) return state[p]
       return () => {}
     },
@@ -158,12 +168,28 @@ export function recordingContext(onDraw?: () => void): { ctx: CanvasRenderingCon
   return out
 }
 
+/** Setting a canvas's width or height clears it, as browsers do: count it as a wipe. */
+function watchWipes(canvas: HTMLCanvasElement, out: Recording): void {
+  for (const key of ['width', 'height'] as const) {
+    const real = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, key)!
+    Object.defineProperty(canvas, key, {
+      configurable: true,
+      get() { return real.get!.call(this) },
+      set(v: number) {
+        real.set!.call(this, v)
+        out.wipes++
+        out.sinceWipe = 0
+      },
+    })
+  }
+}
+
 export interface Mounted {
   el: MfCanvasGraph
   layout: FakeLayout
   frames: Frames
   clock: { t: number }
-  drawn: ReturnType<typeof recordingContext>
+  drawn: Recording
   stage: HTMLElement
 }
 
@@ -199,7 +225,10 @@ export async function mountCanvasGraph(
       layout.holdOnArrival = o.holdOnArrival ?? false
       return layout
     }),
-    context: () => drawn.ctx,
+    context: canvas => {
+      watchWipes(canvas, drawn)
+      return drawn.ctx
+    },
     makeCanvas: () => ({ canvas: {} as CanvasImageSource, ctx: recordingContext().ctx }),
     fonts: opts.fonts ?? null,
     requestFrame: frames.request,

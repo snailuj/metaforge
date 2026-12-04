@@ -373,6 +373,18 @@ describe('Quality-And-Timing', () => {
     expect(m.el.__test_frame!.glow).toBe('sprite')
   })
 
+  // Rule: the canvas never rests blank. A rung that lowers the pixel ratio
+  // resizes the canvas, which clears it, so a picture is drawn after it.
+  it('draws again after a rung change resizes the canvas on the last frame before rest', async () => {
+    // Two slow windows of 60 step down twice; the second step caps the ratio at 2,
+    // on the 120th frame, which is the layout's last.
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 120, deps: { pixelRatio: () => 3 }, onDraw: clock => { clock.t += 40 } })
+    const canvas = m.stage.querySelector('canvas')!
+    expect(canvas.width).toBe(VIEW.width * 2)
+    expect(m.frames.pending).toBe(0)
+    expect(m.drawn.sinceWipe).toBeGreaterThan(0)
+  })
+
   it('keeps full glow while draws are quick', async () => {
     m = await mountCanvasGraph({ graphData: fire }, { ticks: 80 })
     expect(m.el.__test_frame!.glow).toBe('full')

@@ -754,7 +754,11 @@ export class MfCanvasGraph extends LitElement {
       report.draw.reset()
       report.count = 0
     }
-    if (this.pixelRatio() !== ratioBefore) this.layer?.resize(this.camera.width, this.camera.height, this.pixelRatio())
+    if (this.pixelRatio() !== ratioBefore) {
+      // Sizing the canvas clears it, so it must be drawn again, even at rest.
+      this.layer?.resize(this.camera.width, this.camera.height, this.pixelRatio())
+      this.requestDraw()
+    }
   }
 
   render() {
