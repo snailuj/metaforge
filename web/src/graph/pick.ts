@@ -4,8 +4,15 @@
 // A word is its circle (x, y, radius) and, when label placement gave it one, its
 // label box (labelBox is null for a hidden label, which is never hit). Points
 // are CSS pixels from the viewport's top left, as in Frame. The edges of both
-// shapes count as inside. The nearest word wins: smallest depth; at equal depth
-// the later word in the list, which was painted last and so sits on top.
+// shapes count as inside.
+//
+// The canvas paints every label over every word mark, so that labels stay
+// readable; pick follows the picture. The rule: a point inside any drawn label
+// box picks that label's word, over any circle. Otherwise the nearest circle
+// wins. Labels never overlap, so at most one box holds a point; if boxes do
+// overlap (a frame that skipped label placement) the nearer word wins. Nearest
+// is the smallest depth; at equal depth the later word in the list, which was
+// painted last and so sits on top.
 //
 // `pick` takes an optional slop for fingertips (see its comment), and `pickEdge`
 // answers for drawn lines. The component asks `pick` first and `pickEdge` only
@@ -21,13 +28,16 @@
 
 import type { DrawEdge, DrawNode, Frame } from './frame'
 
-function holds(n: DrawNode, x: number, y: number): boolean {
-  const dx = x - n.x
-  const dy = y - n.y
-  if (n.radius > 0 && dx * dx + dy * dy <= n.radius * n.radius) return true
+function holdsLabel(n: DrawNode, x: number, y: number): boolean {
   const b = n.labelBox
   // NaN fails every comparison, so a bad point or box hits nothing.
   return b !== null && b.w > 0 && b.h > 0 && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+}
+
+function holdsCircle(n: DrawNode, x: number, y: number): boolean {
+  const dx = x - n.x
+  const dy = y - n.y
+  return n.radius > 0 && dx * dx + dy * dy <= n.radius * n.radius
 }
 
 /**
@@ -62,27 +72,32 @@ function gap2(n: DrawNode, x: number, y: number, reach: number): number {
  * so it is never picked, exactly or by slop.
  *
  * With `slop` 0 (the default) only a point inside a word's circle or label box
- * hits, and the nearest such word wins. With `slop` above 0 (a fingertip: pass
+ * hits: a label box first (over any circle), else the nearest circle. With
+ * `slop` above 0 (a fingertip: pass
  * about 22 CSS pixels for touch, so that a dot with no label reaches a 44 pixel
  * target, and 0 for a mouse), a point that hits nothing exactly picks the word
  * whose circle or label box is nearest within `slop` pixels; at an equal gap
- * the nearer in depth, then the one drawn last. An exact hit always wins over a
- * near one, whatever their depths.
+ * the nearer in depth, then the one drawn last. The order is an exact label hit,
+ * then an exact circle hit, then the nearest within slop: an exact hit always
+ * wins over a near one, whatever their depths.
  *
  * Cost: one pass over the drawn words, no allocation. With slop and no exact
  * hit it also works out a squared gap per word, which is what the numbers in
  * the file header measure.
  */
 export function pick(frame: Frame, x: number, y: number, slop = 0): DrawNode | null {
-  let best: DrawNode | null = null
+  let label: DrawNode | null = null
+  let circle: DrawNode | null = null
   let near: DrawNode | null = null
   let nearGap2 = Infinity
   const reach = slop > 0 ? slop : 0
   for (const n of frame.nodes) {
     if (!(n.opacity > 0)) continue
-    if (holds(n, x, y)) {
-      if (best === null || n.depth <= best.depth) best = n
-    } else if (reach > 0 && best === null) {
+    if (holdsLabel(n, x, y)) {
+      if (label === null || n.depth <= label.depth) label = n
+    } else if (holdsCircle(n, x, y)) {
+      if (circle === null || n.depth <= circle.depth) circle = n
+    } else if (reach > 0 && label === null && circle === null) {
       const g2 = gap2(n, x, y, reach)
       if (g2 < Infinity && (g2 < nearGap2 || (g2 === nearGap2 && n.depth <= near!.depth))) {
         near = n
@@ -90,7 +105,7 @@ export function pick(frame: Frame, x: number, y: number, slop = 0): DrawNode | n
       }
     }
   }
-  return best ?? near
+  return label ?? circle ?? near
 }
 
 /** The CSS coordinate at the centre of a device pixel, at the given pixel ratio. */
