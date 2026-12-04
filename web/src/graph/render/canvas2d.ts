@@ -2,11 +2,21 @@
 // reads graph state, runs physics or answers clicks. Everything it draws comes
 // from the frame, so the same frame always gives the same picture.
 //
-// Order: lines, then word marks far to near, then labels at the boxes label
-// placement chose (labels.ts), so text is never under a line or a mark.
+// Order: lines (lit ones last), then word marks far to near, then labels at the
+// boxes label placement chose (labels.ts), so text is never under a line or a mark.
+//
+// Depth: far marks and lines fade toward DEPTH_FADE of their opacity, measured
+// across the frame's own nearest and farthest words. Labels do not fade with
+// depth, so text keeps its contrast; lit and central words do not either.
+//
+// Line width is not scaled by perspective. The frame's widths are flat CSS
+// pixels and stay so: a canvas line has one width along its length, and a line
+// cut at the near plane would take its scale from a point at the viewer's eye.
+// Thin flat lines are also the mockup's look. Depth reads from the fade instead.
 
-import type { DrawNode, Layer, NodeKind } from '../frame'
-import { LABEL_STYLES, type MeasureText } from '../labels'
+import type { DrawEdge, DrawNode, Layer, NodeKind } from '../frame'
+import { LABEL_STYLES, SELECT_RING, type MeasureText } from '../labels'
+import { FOREST_COLOURS } from '../colours'
 
 /** An offscreen surface for a pre-drawn glow. */
 export interface SpriteTarget {
@@ -24,6 +34,105 @@ export interface CanvasLayerOptions {
 export interface CanvasLayer extends Layer {
   /** Width of a label's text in its font, CSS pixels: hand it to placeLabels. Works once mounted. */
   measure: MeasureText
+}
+
+// Mirrors of tokens in styles/tokens.css; a canvas cannot read CSS custom properties.
+const INK = {
+  onGold: '#1a1a2e', // --colour-bg-primary
+  plate: 'rgba(8, 18, 30, 0.94)', // --colour-forest-label-bg-strong
+  halo: 'rgba(10, 22, 36, 0.86)', // --colour-forest-label-bg
+  branchDim: 'rgba(92, 200, 224, 0.4)', // --colour-forest-branch-dim
+} as const
+
+/** Opacity left on the farthest mark and line, as a share of their own. */
+const DEPTH_FADE = 0.45
+/** Smallest mark drawn, CSS pixels, so a far word never vanishes to nothing. */
+const MIN_MARK = 1.5
+/** Shortest arrowhead drawn, CSS pixels: the frame's 3.5 is too small to read flat. */
+const MIN_ARROW = 6
+/** Where along a line its arrowhead sits, as the old renderer placed it. */
+const ARROW_AT = 0.92
+const SPARK_RADIUS = 1.5
+/** Sparks are brighter than the line they run along. */
+const SPARK_BOOST = 1.6
+const HALO_WIDTH = 4
+
+const TAU = Math.PI * 2
+const isCentre = (kind: NodeKind) => kind === 'central' || kind === 'forest-source'
+
+function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const r = Math.min(h, w) / 2
+  c.beginPath()
+  c.moveTo(x + r, y)
+  c.arcTo(x + w, y, x + w, y + h, r)
+  c.arcTo(x + w, y + h, x, y + h, r)
+  c.arcTo(x, y + h, x, y, r)
+  c.arcTo(x, y, x + w, y, r)
+  c.closePath()
+}
+
+function drawMark(c: CanvasRenderingContext2D, n: DrawNode): void {
+  const r = Math.max(n.radius, MIN_MARK)
+  c.fillStyle = n.colour
+  c.strokeStyle = n.colour
+  c.beginPath()
+  switch (n.kind) {
+    case 'unusual': {
+      const k = r * 1.3
+      c.moveTo(n.x, n.y - k)
+      c.lineTo(n.x + k, n.y)
+      c.lineTo(n.x, n.y + k)
+      c.lineTo(n.x - k, n.y)
+      c.closePath()
+      c.fill()
+      return
+    }
+    case 'rare':
+      c.lineWidth = Math.max(1, r * 0.4)
+      c.arc(n.x, n.y, r * 1.15, 0, TAU)
+      c.stroke()
+      c.beginPath()
+      c.arc(n.x, n.y, Math.max(0.8, r * 0.35), 0, TAU)
+      c.fill()
+      return
+    case 'forest-hop':
+      c.rect(n.x - r, n.y - r, 2 * r, 2 * r)
+      c.fill()
+      return
+    case 'forest-endpoint':
+      // Only when its pill gave way: a ring where the pill would be.
+      c.lineWidth = 1.4
+      c.arc(n.x, n.y, Math.max(r, 4.5), 0, TAU)
+      c.stroke()
+      return
+    default:
+      c.arc(n.x, n.y, r, 0, TAU)
+      c.fill()
+  }
+}
+
+function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number, w: number, h: number, colour: string, halo: boolean): void {
+  const style = LABEL_STYLES[n.kind]
+  const mid = y + h / 2
+  c.font = style.font
+  c.textBaseline = 'middle'
+  if (halo) {
+    c.lineWidth = HALO_WIDTH
+    c.lineJoin = 'round'
+    c.strokeStyle = INK.halo
+  }
+  // The text sits against the box's right inner edge and the mark against its
+  // left, so drawing needs no measuring and cannot disagree with placement.
+  if (n.mark) {
+    c.textAlign = 'left'
+    if (halo) c.strokeText(n.mark, x + style.padX, mid)
+    c.fillStyle = FOREST_COLOURS.live
+    c.fillText(n.mark, x + style.padX, mid)
+  }
+  c.textAlign = 'right'
+  if (halo) c.strokeText(n.label, x + w - style.padX, mid)
+  c.fillStyle = colour
+  c.fillText(n.label, x + w - style.padX, mid)
 }
 
 const defaultContext = (canvas: HTMLCanvasElement) => canvas.getContext('2d')
@@ -50,22 +159,77 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     return w
   }
 
+  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, time: number): void {
+    c.globalAlpha = alpha
+    c.strokeStyle = e.colour
+    c.lineWidth = e.width
+    c.beginPath()
+    c.moveTo(e.x1, e.y1)
+    c.lineTo(e.x2, e.y2)
+    c.stroke()
+    const dx = e.x2 - e.x1
+    const dy = e.y2 - e.y1
+    const length = Math.hypot(dx, dy)
+    // An arrow points at word b; with b behind the viewer there is nothing to point at.
+    if (e.arrow > 0 && e.b >= 0 && length > 0) {
+      const l = Math.max(e.arrow, MIN_ARROW)
+      const ux = dx / length, uy = dy / length
+      const tx = e.x1 + dx * ARROW_AT, ty = e.y1 + dy * ARROW_AT
+      const bx = tx - ux * l, by = ty - uy * l
+      const half = l * 0.4
+      c.fillStyle = e.colour
+      c.beginPath()
+      c.moveTo(tx, ty)
+      c.lineTo(bx - uy * half, by + ux * half)
+      c.lineTo(bx + uy * half, by - ux * half)
+      c.closePath()
+      c.fill()
+    }
+    if (e.particles > 0) {
+      c.globalAlpha = Math.min(1, alpha * SPARK_BOOST)
+      c.fillStyle = FOREST_COLOURS.spark
+      c.beginPath()
+      for (let k = 0; k < e.particles; k++) {
+        const t0 = (k + 0.5) / e.particles + time * e.particleSpeed
+        const t = t0 - Math.floor(t0)
+        const px = e.x1 + dx * t, py = e.y1 + dy * t
+        c.moveTo(px + SPARK_RADIUS, py)
+        c.arc(px, py, SPARK_RADIUS, 0, TAU)
+      }
+      c.fill()
+    }
+  }
+
   function drawLabel(c: CanvasRenderingContext2D, n: DrawNode): void {
     const box = n.labelBox!
-    const style = LABEL_STYLES[n.kind]
-    const mid = box.y + box.h / 2
-    c.font = style.font
-    c.textBaseline = 'middle'
-    // The text sits against the box's right inner edge and the mark against its
-    // left, so drawing needs no measuring and cannot disagree with placement.
-    if (n.mark) {
-      c.textAlign = 'left'
+    const inset = n.selected ? SELECT_RING : 0
+    const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
+    // Label placement gives a ghost a box only while it is hovered, when it shows in full.
+    c.globalAlpha = n.ghost ? 1 : n.labelOpacity
+    if (isCentre(n.kind)) {
+      roundedBox(c, x, y, w, h)
       c.fillStyle = n.colour
-      c.fillText(n.mark, box.x + style.padX, mid)
+      c.fill()
+      drawText(c, n, x, y, w, h, INK.onGold, false)
+    } else if (n.kind === 'forest-endpoint') {
+      roundedBox(c, x, y, w, h)
+      c.fillStyle = INK.plate
+      c.fill()
+      c.lineWidth = n.lit ? 1.8 : 1.1
+      c.strokeStyle = n.lit ? FOREST_COLOURS.spark : INK.branchDim
+      c.stroke()
+      drawText(c, n, x, y, w, h, n.colour, false)
+    } else {
+      const colour = n.kind === 'forest-hop' ? (n.lit ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hopLabel) : n.colour
+      drawText(c, n, x, y, w, h, colour, true)
     }
-    c.textAlign = 'right'
-    c.fillStyle = n.colour
-    c.fillText(n.label, box.x + box.w - style.padX, mid)
+    if (n.selected) {
+      c.globalAlpha = 1
+      c.lineWidth = 2
+      c.strokeStyle = FOREST_COLOURS.live
+      roundedBox(c, box.x + 1, box.y + 1, box.w - 2, box.h - 2)
+      c.stroke()
+    }
   }
 
   return {
@@ -93,27 +257,42 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     draw(frame) {
       const c = ctx
       if (!c) return
+      const nodes = frame.nodes
+      let near = Infinity
+      let far = -Infinity
+      for (const n of nodes) {
+        if (n.depth < near) near = n.depth
+        if (n.depth > far) far = n.depth
+      }
+      const span = far - near
+      const fade = (depth: number) => (span > 0 ? 1 - (1 - DEPTH_FADE) * ((depth - near) / span) : 1)
+      // A missing end is behind the viewer, so nearer than any drawn word.
+      const endFade = (i: number) => (i >= 0 ? fade(nodes[i].depth) : 1)
+
       c.save()
       c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
       c.clearRect(0, 0, width, height)
-      for (const e of frame.edges) {
-        c.globalAlpha = e.opacity
-        c.strokeStyle = e.colour
-        c.lineWidth = e.width
-        c.beginPath()
-        c.moveTo(e.x1, e.y1)
-        c.lineTo(e.x2, e.y2)
-        c.stroke()
+      for (const lit of [false, true]) {
+        for (const e of frame.edges) {
+          if (e.lit !== lit) continue
+          const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(e.a), endFade(e.b)))
+          if (alpha > 0) drawEdge(c, e, alpha, frame.time)
+        }
       }
-      for (const n of frame.nodes) {
-        c.globalAlpha = n.opacity
-        c.fillStyle = n.colour
-        c.beginPath()
-        c.arc(n.x, n.y, n.radius, 0, Math.PI * 2)
-        c.fill()
+      for (const n of nodes) {
+        if (n.labelBox && LABEL_STYLES[n.kind].pill) continue // the pill stands in for the mark
+        c.globalAlpha = n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth))
+        drawMark(c, n)
+        if (n.selected && !n.labelBox) {
+          c.globalAlpha = 1
+          c.lineWidth = 2
+          c.strokeStyle = FOREST_COLOURS.live
+          c.beginPath()
+          c.arc(n.x, n.y, Math.max(n.radius, MIN_MARK) + 4, 0, TAU)
+          c.stroke()
+        }
       }
-      c.globalAlpha = 1
-      for (const n of frame.nodes) if (n.labelBox) drawLabel(c, n)
+      for (const n of nodes) if (n.labelBox) drawLabel(c, n)
       c.restore()
     },
 

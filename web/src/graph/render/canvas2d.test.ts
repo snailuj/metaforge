@@ -130,3 +130,56 @@ describe('Canvas-Draws-The-Frame: drawing the same frame twice gives the same pi
     }
   })
 })
+
+describe('Canvas-Draws-The-Frame: a change to any drawn field changes the picture', () => {
+  type Change = [string, (f: Frame) => void]
+  const byId = (f: Frame, id: string) => f.nodes.find(n => n.id === id)!
+  // `pending` and `fading` reach the picture through `opacity` and `labelOpacity`,
+  // which the frame already sets for them; the grounds on `DrawEdge.label` are
+  // drawn with the rest of the forest look in a later step.
+  const changes: Change[] = [
+    ['node x', f => { byId(f, 'common').x += 5 }],
+    ['node y', f => { byId(f, 'common').y += 5 }],
+    ['node depth', f => { byId(f, 'common').depth = 300 }],
+    ['node radius', f => { byId(f, 'common').radius = 6 }],
+    ['node kind', f => { byId(f, 'common').kind = 'rare' }],
+    ['node label', f => { byId(f, 'common').label = 'other' }],
+    ['node colour', f => { byId(f, 'common').colour = '#123456' }],
+    ['node opacity', f => { byId(f, 'common').opacity = 0.5 }],
+    ['node lit', f => { byId(f, 'common').lit = true }],
+    ['node ghost', f => { byId(f, 'unusual').ghost = true }],
+    ['node selected', f => { byId(f, 'common').selected = true }],
+    ['node mark', f => { byId(f, 'endpoint').mark = undefined }],
+    ['node labelOpacity', f => { byId(f, 'common').labelOpacity = 0.5 }],
+    ['node labelBox', f => { byId(f, 'common').labelBox!.x += 10 }],
+    ['lit endpoint', f => { byId(f, 'endpoint').lit = false }],
+    ['lit hop', f => { byId(f, 'lithop').lit = false }],
+    ['edge x1', f => { f.edges[0].x1 += 3 }],
+    ['edge y1', f => { f.edges[0].y1 += 3 }],
+    ['edge x2', f => { f.edges[0].x2 += 3 }],
+    ['edge y2', f => { f.edges[0].y2 += 3 }],
+    // A line fades with its farther end, so drop the end that is farther: here, a.
+    ['edge a', f => { f.edges[7].a = -1 }],
+    ['edge b', f => { f.edges[1].b = -1 }],
+    ['edge colour', f => { f.edges[0].colour = '#123456' }],
+    ['edge opacity', f => { f.edges[0].opacity = 0.5 }],
+    ['edge width', f => { f.edges[0].width = 2 }],
+    ['edge lit', f => { f.edges[6].lit = true }],
+    ['edge arrow', f => { f.edges[7].arrow = 0 }],
+    ['edge particles', f => { f.edges[6].particles = 0 }],
+    ['edge particleSpeed', f => { f.edges[6].particleSpeed = 0.001 }],
+    ['edge flicker', f => { f.edges[8].flicker = 0.9 }],
+  ]
+
+  it('changes the calls for each field, and leaves them alone for an equal copy', () => {
+    const { layer, main } = mounted()
+    const base = drawLog(layer, main, richFrame(layer.measure))
+    expect(drawLog(layer, main, richFrame(layer.measure))).toEqual(base)
+    const unchanged = changes.filter(([, change]) => {
+      const frame = richFrame(layer.measure)
+      change(frame)
+      return JSON.stringify(drawLog(layer, main, frame)) === JSON.stringify(base)
+    }).map(([name]) => name)
+    expect(unchanged).toEqual([])
+  })
+})
