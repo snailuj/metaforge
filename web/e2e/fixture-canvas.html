@@ -3,6 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <title>Canvas layer e2e fixture</title>
+    <!-- An empty icon, so a full browser does not ask for /favicon.ico and log the 404 as an error. -->
+    <link rel="icon" href="data:," />
     <style>
       html, body { margin: 0; height: 100%; background: #1a1a2e; }
       #host { position: absolute; top: 0; left: 0; width: 800px; height: 600px; }
@@ -23,11 +25,11 @@
 
       const node = (over) => ({
         index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: RARITY_COLOURS.common,
-        opacity: 0.9, lit: false, ghost: false, selected: false, pending: false, fading: false,
+        opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
         labelOpacity: 1, labelBox: null, ...over,
       })
 
-      // One of each look, far to near: rarity shapes, forest pills and hops, a ghost, a selection.
+      // One of each look, far to near: rarity shapes, forest pills and hops, a ghost, a selection, a pressed word.
       function fixedFrame(glow) {
         const nodes = [
           node({ id: 'distant', x: 700, y: 80, depth: 480, radius: 1.5, kind: 'rare', colour: RARITY_COLOURS.rare }),
@@ -40,7 +42,7 @@
           node({ id: 'blaze', x: 200, y: 170, depth: 200, radius: 3, kind: 'unusual', colour: RARITY_COLOURS.unusual }),
           node({ id: 'flame', x: 310, y: 120, depth: 150, radius: 3 }),
           node({ id: 'fire', x: 400, y: 300, depth: 120, radius: 5, kind: 'central', colour: NODE_COLOURS.central }),
-          node({ id: 'spark', x: 330, y: 390, depth: 40, radius: 6 }),
+          node({ id: 'spark', x: 330, y: 390, depth: 40, radius: 7, pressed: true }),
         ].map((n, i) => ({ ...n, index: i }))
         const at = (id) => nodes.findIndex(n => n.id === id)
         const edge = (a, b, over = {}) => ({
