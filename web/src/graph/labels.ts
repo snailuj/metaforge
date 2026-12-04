@@ -91,9 +91,9 @@ const onScreen = (b: LabelBox, v: Viewport) => b.x >= EDGE && b.y >= EDGE && b.x
 function spots(n: DrawNode, w: number, h: number, v: Viewport | null): LabelBox[] {
   if (LABEL_STYLES[n.kind].pill) {
     // A pill on a word near the edge slides inward rather than being cut off.
-    const seen = v && n.x >= 0 && n.x <= v.width && n.y >= 0 && n.y <= v.height
-    const x = seen ? clamp(n.x - w / 2, EDGE, v.width - EDGE - w) : n.x - w / 2
-    const y = seen ? clamp(n.y - h / 2, EDGE, v.height - EDGE - h) : n.y - h / 2
+    const inView = v && n.x >= 0 && n.x <= v.width && n.y >= 0 && n.y <= v.height
+    const x = inView ? clamp(n.x - w / 2, EDGE, v.width - EDGE - w) : n.x - w / 2
+    const y = inView ? clamp(n.y - h / 2, EDGE, v.height - EDGE - h) : n.y - h / 2
     return [{ x, y, w, h }]
   }
   const off = Math.max(n.radius, 3) + BESIDE
@@ -173,7 +173,7 @@ function slide(box: LabelBox, placed: readonly LabelBox[]): LabelBox {
 /**
  * Fill each word's `labelBox` with where its label is drawn, in CSS pixels, or
  * leave it null where the label gives way. A ghost is labelled only while it is
- * `hoverId`. Mutates the frame's nodes only.
+ * `hoverId`, unless it is central or lit. Mutates the frame's nodes only.
  */
 export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): void {
   const viewport = options.viewport ?? null
@@ -184,8 +184,8 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
     const n = nodes[i]
     n.labelBox = null
     const hovered = n.id === hoverId
-    if (!n.label || (n.ghost && !hovered) || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
     tier[i] = isCentre(n) ? TIER.centre : n.lit ? TIER.lit : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
+    if (!n.label || (n.ghost && !hovered && tier[i] > TIER.lit) || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
     order.push(i)
   }
   // Ties fall to the nearer word, then to frame order, so equal frames place equally.

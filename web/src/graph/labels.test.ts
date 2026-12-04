@@ -31,7 +31,8 @@ function randomFrame(seed: number, count: number, w: number, h: number): Frame {
     const lit = !central && forest && rand() < 0.3
     nodes.push(node({
       id: `w${i}`, index: i, x: rand() * w, y: rand() * h, depth: 10 + rand() * 500, radius: 1 + rand() * 6,
-      kind, label: word(), lit, ghost: !central && !forest && rand() < 0.1,
+      // A ghost on a lit path never comes from the frame, but the rule must hold for it too.
+      kind, label: word(), lit, ghost: !central && (forest ? lit && rand() < 0.1 : rand() < 0.1),
       mark: kind === 'forest-endpoint' && rand() < 0.4 ? '✦' : undefined,
     }))
   }
