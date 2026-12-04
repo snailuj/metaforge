@@ -37,6 +37,8 @@ export interface CanvasLayerOptions {
   makeCanvas?: (widthPx: number, heightPx: number) => SpriteTarget
   /** Fires `loadingdone` when web fonts arrive, so widths are measured again. Defaults to document.fonts. */
   fonts?: EventTarget | null
+  /** Called after a late web font has made the measured widths stale, so the owner can place labels again. Never called after destroy. */
+  onMeasureChange?: () => void
 }
 
 export interface CanvasLayer extends Layer {
@@ -215,7 +217,10 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   const widths = new Map<string, number>()
   const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
   // A width measured in a fallback font is wrong once the web font arrives.
-  const forgetWidths = () => widths.clear()
+  const forgetWidths = () => {
+    widths.clear()
+    options.onMeasureChange?.()
+  }
   let canvas: HTMLCanvasElement | null = null
   let ctx: CanvasRenderingContext2D | null = null
   let width = 0

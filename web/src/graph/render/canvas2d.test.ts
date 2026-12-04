@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { DrawEdge, DrawNode, Frame, GlowMethod, NodeKind } from '../frame'
-import { LABEL_STYLES, placeLabels, type MeasureText } from '../labels'
+import { LABEL_STYLES, SELECT_RING, placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
 import { createCanvasLayer, type CanvasLayer } from './canvas2d'
 import { pick } from '../pick'
@@ -157,6 +157,7 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['node lit', f => { byId(f, 'common').lit = true }],
     ['node ghost', f => { byId(f, 'unusual').ghost = true }],
     ['node selected', f => { byId(f, 'common').selected = true }],
+    ['node pressed', f => { byId(f, 'common').pressed = true }],
     ['node mark', f => { byId(f, 'endpoint').mark = undefined }],
     ['node labelOpacity', f => { byId(f, 'common').labelOpacity = 0.5 }],
     ['node labelBox', f => { byId(f, 'common').labelBox!.x += 10 }],
@@ -315,6 +316,24 @@ describe('Canvas-Draws-The-Frame: label widths come from the label font, and are
     fonts.dispatchEvent(new Event('loadingdone'))
     layer.measure('meaning', 'common')
     expect(main.measured.length).toBe(3)
+  })
+
+  it('tells its owner when a late font changes widths, and stops listening once destroyed', () => {
+    const fonts = new EventTarget()
+    const changed = vi.fn()
+    const main = recorder()
+    const layer = createCanvasLayer({ fonts, context: () => main.ctx, onMeasureChange: changed })
+    layer.mount(document.createElement('div'))
+    layer.measure('meaning', 'common')
+    expect(changed).not.toHaveBeenCalled()
+    fonts.dispatchEvent(new Event('loadingdone'))
+    expect(changed).toHaveBeenCalledTimes(1)
+    // By the time the owner hears, the old widths are gone: the next measure asks the font again.
+    layer.measure('meaning', 'common')
+    expect(main.measured.length).toBe(2)
+    layer.destroy()
+    fonts.dispatchEvent(new Event('loadingdone'))
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 
   it('cannot measure before mount or after destroy, and takes its canvas away on destroy', () => {
@@ -566,5 +585,131 @@ describe('Pick-Follows-Paint: for any point, pick returns the word whose paint i
     }
     // Each kind of answer really happened.
     for (const [kind, count] of Object.entries(seen)) expect(count, kind).toBeGreaterThan(20)
+  })
+})
+
+/** Each path the log fills or strokes, with its points and the colour it used, and each text anchor. */
+function paintedPaths(log: unknown[][]) {
+  const paths: Array<{ op: 'fill' | 'stroke'; colour: string; points: number[][] }> = []
+  const texts: number[][] = []
+  let points: number[][] = []
+  let fill = ''
+  let stroke = ''
+  for (const e of log) {
+    const v = e.slice(1) as number[]
+    if (e[0] === '=' && e[1] === 'fillStyle') fill = String(e[2])
+    else if (e[0] === '=' && e[1] === 'strokeStyle') stroke = String(e[2])
+    else if (e[0] === 'beginPath') points = []
+    else if (e[0] === 'moveTo' || e[0] === 'lineTo') points.push([v[0], v[1]])
+    else if (e[0] === 'arcTo') points.push([v[0], v[1]], [v[2], v[3]])
+    else if (e[0] === 'fill') paths.push({ op: 'fill', colour: fill, points })
+    else if (e[0] === 'stroke') paths.push({ op: 'stroke', colour: stroke, points })
+    else if (e[0] === 'fillText' || e[0] === 'strokeText') texts.push([v[1], v[2]])
+  }
+  return { paths, texts }
+}
+
+/** The globalAlpha in force at each stroke. */
+function strokeAlphas(log: unknown[][]): number[] {
+  let alpha = 1
+  const out: number[] = []
+  for (const e of log) {
+    if (e[0] === '=' && e[1] === 'globalAlpha') alpha = e[2] as number
+    if (e[0] === 'stroke') out.push(alpha)
+  }
+  return out
+}
+
+describe('Lines-Read-In-Depth: lines fade with their drawn ends, lit lines sit over the rest, and arrows point at a drawn word', () => {
+  // Words at zero opacity paint nothing, so these logs hold only the lines.
+  const unseen = (measure: MeasureText) => {
+    const frame = richFrame(measure)
+    for (const n of frame.nodes) n.opacity = 0
+    return frame
+  }
+
+  it('fades a line with an end behind the viewer as if that end were the nearest word', () => {
+    const { layer, main } = mounted()
+    const base = unseen(layer.measure)
+    const nearest = base.nodes.length - 1
+    expect(base.nodes.every(n => n.depth >= base.nodes[nearest].depth)).toBe(true)
+    let farther = 0
+    for (let w = 0; w < base.nodes.length; w++) {
+      const lineFrom = (a: number): Frame => ({ ...base, edges: [edge(base.nodes, a, w, { x1: 5, y1: 590 })] })
+      const cut = strokeAlphas(drawLog(layer, main, lineFrom(-1)))
+      expect(cut, base.nodes[w].id).toEqual(strokeAlphas(drawLog(layer, main, lineFrom(nearest))))
+      if (base.nodes[w].depth > base.nodes[nearest].depth) {
+        expect(cut[0]).toBeLessThan(base.edges[0].opacity)
+        farther++
+      }
+    }
+    expect(farther).toBeGreaterThan(5)
+  })
+
+  it('paints every lit line after every unlit one, whatever the frame\'s order', () => {
+    const { layer, main } = mounted()
+    const frame = unseen(layer.measure)
+    // The frame lists lit lines before unlit ones, so list order alone would fail this.
+    expect(frame.edges.findIndex(e => e.lit)).toBeLessThan(frame.edges.findLastIndex(e => !e.lit))
+    const log = drawLog(layer, main, frame)
+    const at = (e: DrawEdge) => log.findIndex((entry, i) => entry[0] === 'moveTo' && entry[1] === e.x1 && entry[2] === e.y1 && log[i + 1][0] === 'lineTo' && log[i + 1][1] === e.x2)
+    const lit = frame.edges.filter(e => e.lit).map(at)
+    const unlit = frame.edges.filter(e => !e.lit).map(at)
+    expect([...lit, ...unlit].every(i => i >= 0)).toBe(true)
+    expect(Math.min(...lit)).toBeGreaterThan(Math.max(...unlit))
+  })
+
+  it('draws an arrowhead only when word b is drawn', () => {
+    const { layer, main } = mounted()
+    const base = unseen(layer.measure)
+    const fills = (b: number) => drawLog(layer, main, { ...base, edges: [edge(base.nodes, 0, 3, { b, arrow: 3.5, x2: 300, y2: 40 })] })
+      .filter(e => e[0] === 'fill').length
+    expect(fills(3)).toBe(1)
+    expect(fills(-1)).toBe(0)
+  })
+})
+
+describe('Labels-Keep-Their-Ring-Clear: a selected label draws inside its box less the ring, and a pill\'s glow sits behind it', () => {
+  it('keeps every path and text of a selected label, bar the gold ring, inside the box less SELECT_RING', () => {
+    const { layer, main } = mounted()
+    let checked = 0
+    for (const kind of ALL_KINDS) {
+      const n = node({ id: 'chosen', label: 'chosen', x: 300, y: 300, radius: 4, kind, selected: true, mark: kind === 'forest-endpoint' ? '✦' : undefined })
+      const frame: Frame = { time: 0, nodes: [n], edges: [], glow: 'off' }
+      placeLabels(frame, layer.measure, null, { viewport: { width: 800, height: 600 } })
+      const box = n.labelBox!
+      expect(box, kind).not.toBeNull()
+      // The label's calls only: the mark draws first, the same as with no label, and is held to its radius elsewhere.
+      const log = drawLog(layer, main, frame)
+      const markOnly = drawLog(layer, main, { ...frame, nodes: [{ ...n, labelBox: null }] }).slice(0, -1)
+      expect(log.slice(0, markOnly.length)).toEqual(markOnly)
+      const label = log.slice(markOnly.length)
+      const { paths, texts } = paintedPaths(label)
+      const inner = { x0: box.x + SELECT_RING, y0: box.y + SELECT_RING, x1: box.x + box.w - SELECT_RING, y1: box.y + box.h - SELECT_RING }
+      const points = [...paths.filter(p => p.colour !== FOREST_COLOURS.live).flatMap(p => p.points), ...texts]
+      expect(points.length, kind).toBeGreaterThan(0)
+      for (const [x, y] of points) {
+        expect(x, kind).toBeGreaterThanOrEqual(inner.x0)
+        expect(x, kind).toBeLessThanOrEqual(inner.x1)
+        expect(y, kind).toBeGreaterThanOrEqual(inner.y0)
+        expect(y, kind).toBeLessThanOrEqual(inner.y1)
+        checked++
+      }
+      expect(paths.some(p => p.colour === FOREST_COLOURS.live), kind).toBe(true)
+    }
+    expect(checked).toBeGreaterThan(ALL_KINDS.length * 2)
+  })
+
+  it('stamps each pill\'s glow before filling the pill, so the pill sits on top', () => {
+    const { layer, main } = mounted()
+    const log = drawLog(layer, main, richFrame(layer.measure, 'sprite'))
+    const stamps = log.flatMap((e, i) => (e[0] === 'drawImage' ? [i] : []))
+    expect(stamps.length).toBe(2)
+    for (const i of stamps) {
+      const fill = log.findIndex((e, j) => j > i && e[0] === 'fill')
+      const text = log.findIndex((e, j) => j > i && e[0] === 'fillText')
+      expect(fill).toBeGreaterThan(i)
+      expect(fill).toBeLessThan(text)
+    }
   })
 })
