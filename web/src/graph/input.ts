@@ -13,11 +13,25 @@
 // is the player's own continuous input, and the guided move a double click
 // starts is the camera's to cut short. So there is no reducedMotion option.
 //
-// CONTROLS (approved)
-//   mouse   drag looks; W A S D or arrows move; wheel moves forward and back;
-//           double click flies; right click copies
-//   touch   one-finger drag looks; pinch moves forward and back; two-finger
-//           drag slides sideways; tap selects; double tap flies; long press copies
+// CONTROLS
+// Approved: the rows of the table in docs/plans/2026-11-19-canvas-graph-switch.md,
+// "Free flight, effects and grade mode", copied as written.
+//
+//   | Input | Look around | Move | Other |
+//   | Mouse and keys | Drag | W A S D or arrow keys, wheel for forward and back | Double click a word to fly to it |
+//   | Touch | One-finger drag | Pinch for forward and back, two-finger drag to slide sideways | Tap a word to select, double tap to fly to it |
+//
+// Added to that table, and where each came from:
+//   - Right click copies a word. Source: the plan's build-step row Pick-Matches-The-Picture
+//     ("click, double click, right-click, long-press to copy"), which keeps today's right click.
+//   - Long press copies a word (touch and pen). Source: the plan's review table, row Touch copy.
+//   - The two-finger slide moves on both screen axes (right and up), not only sideways.
+//     Source: the designer's ruling, pending the user's call.
+//   - Shift with an arrow key looks (Left and Right turn, Up and Down tilt) at `keyLookSpeed`.
+//     Source: the designer's ruling, pending the user's call. It is its own commit, to revert.
+//   - A trackpad pinch (a wheel with ctrl) moves forward and back, five times as far as a
+//     plain wheel, and a sideways wheel delta slides sideways. Source: the coordinator's ruling.
+//   - After a pinch, the finger left looks again, from a fresh slop. Source: the designer's ruling.
 //
 // STATE MACHINE
 // Four small machines run side by side. They share no state, except that a
@@ -31,14 +45,20 @@
 //               effect until it resolves).
 //     LOOKING   one pointer down and past the slop. Every move emits look.
 //     PINCHING  two touch pointers down. Every move emits move: change in finger
-//               spread gives forward, change in midpoint gives right and up.
-//     SPENT     the gesture was used up (a pinch ended, or a long press fired).
-//               Pointers still down are ignored until the last one lifts.
+//               spread gives forward, change in midpoint gives right and up. Each of
+//               the three axes has its own baseline and sends nothing until it has
+//               changed by `deadZone` (2 px), so a pinch does not drift sideways and
+//               a slide does not creep forward; slow movement still adds up.
+//     REJOINED  the one finger left after a pinch. It looks again once it has moved
+//               `touchSlop` from where the pinch ended (look covers that whole
+//               distance), but is never a tap or a long press. A new touch makes
+//               another pinch.
+//     SPENT     a long press fired. The finger is ignored until it lifts.
 //   slop: `dragSlop` CSS px for mouse and pen, `touchSlop` for touch.
 //   events and transitions
 //     pointerdown, mouse button 0 or touch or pen, new pointer id
 //       IDLE                      -> PRESSED. Capture the pointer, focus the element.
-//       PRESSED or LOOKING        -> PINCHING if both pointers are touch: stop
+//       PRESSED, LOOKING or REJOINED -> PINCHING if both pointers are touch: stop
 //                                    the long-press timer, drop any tap, take
 //                                    fresh baselines so nothing jumps. A mouse or
 //                                    pen second pointer, or a different pointer
@@ -57,6 +77,8 @@
 //                                    the press.
 //       LOOKING                   -> LOOKING, look(delta since last move).
 //       PINCHING                  -> PINCHING, move(spread, midpoint deltas).
+//       REJOINED, inside slop     -> REJOINED, nothing. Past `touchSlop` from where the
+//                                    pinch ended: LOOKING, with look for that whole distance.
 //       SPENT                     -> SPENT, nothing.
 //     pointermove, tracked mouse or pen with no button down (its up was lost)
 //                                 -> as pointercancel (no tap), then as an untracked move.
@@ -68,15 +90,16 @@
 //       PRESSED                   -> IDLE. A tap: see machine 2, unless the point is
 //                                    outside the element, which is no click on it.
 //       LOOKING                   -> IDLE. No intent: a drag never selects.
-//       PINCHING                  -> SPENT (the other finger is still down).
-//       SPENT                     -> SPENT while a pointer remains, else IDLE.
+//       PINCHING                  -> REJOINED (the other finger is still down).
+//       REJOINED                  -> IDLE; no tap.
+//       SPENT                     -> IDLE; no tap.
 //       then, for mouse and pen   -> hover(x, y) if the point is inside the
 //                                    element, else hoverEnd if one was showing. Release
 //                                    the capture.
 //     pointercancel, lostpointercapture (tracked pointer, still down)
 //       PRESSED, LOOKING          -> IDLE. Nothing is emitted: no tap, no copy.
-//       PINCHING                  -> SPENT (the other finger is still down).
-//       SPENT                     -> SPENT while a pointer remains, else IDLE; no tap.
+//       PINCHING                  -> REJOINED (the other finger is still down).
+//       REJOINED, SPENT           -> IDLE; no tap.
 //     pointerup or pointercancel on the window, tracked pointer
 //                                 -> as the same event on the element. This ends a
 //                                    drag released outside when capture was refused.
@@ -103,7 +126,8 @@
 //                  -> TAP_IDLE, select(x, y) now. Empty space has nothing to
 //                     double click, so it does not wait.
 //     TAP_IDLE     -> TAP_WAIT. Nothing is emitted yet.
-//     TAP_WAIT, second tap within `doubleTapSlop` of the first
+//     TAP_WAIT, second tap within `doubleTapSlop` (finger) or `doubleClickSlop`
+//               (mouse, pen) of the first
 //                  -> TAP_IDLE, timer stopped, activate(x, y) of the second tap.
 //                     No select is ever emitted for a double. A third tap starts again.
 //     TAP_WAIT, second tap farther away, or on empty space (isTarget false)
@@ -141,14 +165,27 @@
 //                     pressed and released between two ticks still moves for the
 //                     next one. A negative or NaN dt moves nothing. Returns true while a
 //                     key is down: the next frame is needed.
+//   Shift with ArrowLeft, ArrowRight, ArrowUp or ArrowDown
+//                  -> tick emits look(yaw, pitch) of `keyLookSpeed` (1.2 rad/s) times dt
+//                     instead of moving: Left and Right turn, Up and Down tilt. Shift
+//                     is read at each tick (from the last key event), so pressing or
+//                     releasing it mid-hold switches the held arrows between looking
+//                     and moving. W A S D move whatever Shift does. Shift alone is not
+//                     a held key. Blur, focusout and Cmd clear it with the other keys.
 //   Keys use `event.code`, so they sit on the same physical keys on every layout.
 //   "Up" and "down" in space are not bound: no approved key exists for them.
 //
 // 4. Wheel (stateless)
-//   wheel          -> move(forward, 0, 0), preventDefault always, in any pointer
+//   wheel          -> move(forward, right, 0), preventDefault always, in any pointer
 //                     state (so a wheel during a drag adds to it). Scrolling up
-//                     moves forward. deltaX is ignored. A line delta counts 16 px and
-//                     a page delta the element's height.
+//                     moves forward; a positive deltaX slides right, at the same
+//                     `wheelSpeed`. A wheel with ctrl (a trackpad pinch) moves five
+//                     times as far on deltaY. A line delta counts 16 px and a page
+//                     delta the element's height.
+//
+// Options: defaults are first guesses. `lookSpeed` and `slideSpeed` should follow the
+// camera (`speedsFor(height, fov, depth)`: 1 / focal and depth / focal); the component
+// passes them to `setOptions` on the handle at start and on every resize.
 //
 // Right click and the browser's own long-press menu
 //   contextmenu from a mouse        -> context(x, y); preventDefault if it returns true.
@@ -203,6 +240,10 @@ export interface InputOptions {
   wheelSpeed?: number
   /** World units per CSS pixel the two fingers spread. */
   pinchSpeed?: number
+  /** Radians a second that Shift and an arrow key turn or tilt the camera. */
+  keyLookSpeed?: number
+  /** CSS pixels a pinch or slide must change by, on each axis, before it moves anything. */
+  deadZone?: number
   /** World units per CSS pixel the midpoint of two fingers travels. */
   slideSpeed?: number
   /** CSS pixels a mouse or pen may move before a press becomes a drag. */
@@ -211,23 +252,51 @@ export interface InputOptions {
   touchSlop?: number
   /** How long a first click waits for a second, ms. Today's value. */
   doubleTapMs?: number
-  /** How far the second tap may be from the first, CSS pixels. */
+  /** How far a second finger tap may be from the first, CSS pixels. */
   doubleTapSlop?: number
+  /** The same for a mouse or pen click: a pointer is steadier than a finger. */
+  doubleClickSlop?: number
   /** How long a touch press holds still before it copies, ms. */
   longPressMs?: number
 }
 
+/** Used when the camera gives nothing usable; see `speedsFor`. */
+const LOOK_FALLBACK = 0.0018
+const SLIDE_FALLBACK = 0.2
+
+/**
+ * The look and slide speeds that make a drag follow the picture one to one:
+ * `lookSpeed` is one pixel's angle at the centre of the view (1 / focal), and
+ * `slideSpeed` is the world distance one pixel spans at `depth` (depth / focal),
+ * where focal = (height / 2) / tan(fov / 2) in pixels. Pass the camera's height
+ * in CSS pixels, its vertical field of view in degrees and the depth of what the
+ * player is working with (the graph's centre, or the word under the fingers).
+ * Anything unusable gives the fixed fallbacks. Hand the result to `setOptions`
+ * whenever the viewport resizes.
+ */
+export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number } {
+  if (!(fovDeg > 0 && fovDeg < 180)) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
+  const focal = heightPx / 2 / Math.tan((fovDeg * Math.PI) / 360)
+  const lookSpeed = 1 / focal
+  const slideSpeed = depth / focal
+  if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
+  return { lookSpeed, slideSpeed }
+}
+
 // Defaults are first guesses: how the controls feel is for the player to judge.
 const DEFAULTS: Required<InputOptions> = {
-  lookSpeed: 0.004,
-  moveSpeed: 80,
-  wheelSpeed: 0.15,
-  pinchSpeed: 0.5,
-  slideSpeed: 0.3,
+  lookSpeed: LOOK_FALLBACK,
+  moveSpeed: 60,
+  wheelSpeed: 0.1,
+  pinchSpeed: 0.4,
+  slideSpeed: SLIDE_FALLBACK,
   dragSlop: 4,
   touchSlop: 10,
+  keyLookSpeed: 1.2,
+  deadZone: 2,
   doubleTapMs: 300,
-  doubleTapSlop: 24,
+  doubleTapSlop: 32,
+  doubleClickSlop: 8,
   longPressMs: 500,
 }
 
@@ -241,10 +310,13 @@ interface Tracked {
   startY: number
 }
 
-type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'spent'
+// `rejoined`: the one finger left after a pinch. It may look again, but is never a tap or a long press.
+type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'rejoined' | 'spent'
 
 /** The detach function, which also carries `tick`. */
 export type InputHandle = (() => void) & {
+  /** Change speeds or slops from now on, for instance after a resize (see `speedsFor`). Unnamed or undefined options keep their value. */
+  setOptions(partial: InputOptions): void
   /**
    * Apply the held direction keys for `dtMs` of a frame. Call it once per frame
    * while `keysHeld(true)` is the latest report. Returns whether a key is still
@@ -255,6 +327,8 @@ export type InputHandle = (() => void) & {
 
 /** A stalled tab's first tick back is capped, so the camera does not leap. */
 const MAX_TICK_MS = 100
+/** How much more a ctrl wheel (a trackpad pinch) moves than a plain one. */
+const TRACKPAD_PINCH_SCALE = 5
 /** Pixels a wheel line is worth, for browsers that report lines. */
 const WHEEL_LINE_PX = 16
 
@@ -266,6 +340,11 @@ const KEY_AXES: Readonly<Record<string, readonly [number, number]>> = {
   KeyD: [0, 1], ArrowRight: [0, 1],
 }
 
+/** The arrow keys and the turn each makes, with Shift held: [yaw, pitch]. */
+const ARROW_LOOK: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
+}
+
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 
 /** After a touch ends, how long a contextmenu event is still taken as its long press, ms. */
@@ -273,7 +352,11 @@ const TOUCH_MENU_WINDOW_MS = 1000
 
 /** Wire the element's events to the handlers. Returns the detach function. */
 export function attachInput(el: HTMLElement, handlers: InputHandlers, options: InputOptions = {}): InputHandle {
-  const o = { ...DEFAULTS, ...options }
+  const o: Required<InputOptions> = { ...DEFAULTS }
+  const setOptions = (partial: InputOptions) => {
+    for (const [k, v] of Object.entries(partial)) if (v !== undefined) (o as unknown as Record<string, number>)[k] = v
+  }
+  setOptions(options)
   const pointers = new Map<number, Tracked>()
   let state: PointerState = 'idle'
   let longPress: ReturnType<typeof setTimeout> | null = null
@@ -321,13 +404,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   }
 
   // The tap machine: a tap waits `doubleTapMs` for a second before it selects.
-  const onTap = (x: number, y: number) => {
+  const onTap = (x: number, y: number, type: string) => {
     if (waiting) {
       const first = waiting
       clearTimeout(first.timer)
       waiting = null
       // A second tap on empty space is no double: it flushes the first select and selects the background.
-      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop && (!handlers.isTarget || handlers.isTarget(x, y))) {
+      if (Math.hypot(x - first.x, y - first.y) <= (type === 'touch' ? o.doubleTapSlop : o.doubleClickSlop) && (!handlers.isTarget || handlers.isTarget(x, y))) {
         handlers.activate(x, y)
         return
       }
@@ -363,7 +446,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     // A new primary pointer means the gesture before it is over, whatever id it had: Chromium
     // gives every touch a new id, so a lost up is never met again by id.
     if (pointers.has(e.pointerId) || (e.isPrimary && [...pointers.values()].some(p => p.type === e.pointerType))) dropAll()
-    if ((state === 'pressed' || state === 'looking') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
+    if ((state === 'pressed' || state === 'looking' || state === 'rejoined') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
       track(e)
       stopLongPress()
       state = 'pinching'
@@ -402,7 +485,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     const dy = e.clientY - p.y
     p.x = e.clientX
     p.y = e.clientY
-    if (state === 'pressed') {
+    if (state === 'pressed' || state === 'rejoined') {
       if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) <= slopFor(p.type)) return
       state = 'looking'
       stopLongPress()
@@ -414,12 +497,19 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
     } else if (state === 'pinching') {
       const now = measure()
-      const forward = (now.d - pinch.d) * o.pinchSpeed
+      // Each axis keeps its own baseline, which moves only when the axis does: a pinch does not
+      // drift sideways and a slide does not creep forward, and slow movement still adds up.
+      const dSpread = now.d - pinch.d
+      const dX = now.cx - pinch.cx
+      const dY = now.cy - pinch.cy
+      const spread = Math.abs(dSpread) >= o.deadZone
+      const sideways = Math.abs(dX) >= o.deadZone
+      const vertical = Math.abs(dY) >= o.deadZone
+      if (spread) pinch.d = now.d
+      if (sideways) pinch.cx = now.cx
+      if (vertical) pinch.cy = now.cy
       // The world follows the fingers, so the camera slides the other way.
-      const right = -(now.cx - pinch.cx) * o.slideSpeed
-      const up = (now.cy - pinch.cy) * o.slideSpeed
-      pinch = now
-      if (forward !== 0 || right !== 0 || up !== 0) handlers.move(forward, right, up)
+      if (spread || sideways || vertical) handlers.move(spread ? dSpread * o.pinchSpeed : 0, sideways ? -dX * o.slideSpeed : 0, vertical ? dY * o.slideSpeed : 0)
     }
   }
 
@@ -427,8 +517,15 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   const finish = (p: Tracked) => {
     pointers.delete(p.id)
     release(p)
-    if (pointers.size === 0) state = 'idle'
-    else state = 'spent'
+    if (pointers.size === 0) {
+      state = 'idle'
+    } else if (state === 'pinching') {
+      // A fresh start for the finger left: it must move a whole slop from here before it looks.
+      const [left] = pointers.values()
+      left.startX = left.x
+      left.startY = left.y
+      state = 'rejoined'
+    } else state = 'spent'
   }
 
   const onUp = (e: PointerEvent) => {
@@ -441,7 +538,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (wasPressed) {
       const [x, y] = local(e.clientX, e.clientY)
       // Released off the element, the press was not a click on it.
-      if (within(x, y)) onTap(x, y)
+      if (within(x, y)) onTap(x, y, p.type)
     }
     if (pointers.size === 0 && hoverCapable(p.type)) hoverAt(e.clientX, e.clientY, true)
   }
@@ -475,8 +572,10 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   const onWheel = (e: WheelEvent) => {
     e.preventDefault()
     const px = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? el.clientHeight || 600 : 1
-    const dy = e.deltaY * px
-    if (dy !== 0) handlers.move(-dy * o.wheelSpeed, 0, 0)
+    // A trackpad pinch arrives as a wheel with ctrl and small deltas, so it is scaled up.
+    const dy = e.deltaY * px * (e.ctrlKey ? TRACKPAD_PINCH_SCALE : 1)
+    const dx = e.deltaX * px
+    if (dy !== 0 || dx !== 0) handlers.move(-dy * o.wheelSpeed, dx * o.wheelSpeed, 0)
   }
 
   // Keys. `held` holds the keys down now; `tapped` those pressed since the
@@ -487,17 +586,22 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
   const held = new Set<string>()
   const tapped = new Set<string>()
   let announced = false
+  // Shift as the last key event saw it; the tick reads it, so pressing or releasing Shift mid-hold
+  // switches the held arrows between moving and looking.
+  let shift = false
   const announce = (now: boolean) => {
     if (announced === now) return
     announced = now
     handlers.keysHeld?.(now)
   }
   const clearKeys = () => {
+    shift = false
     tapped.clear()
     held.clear()
     announce(false)
   }
   const onKeyDown = (e: KeyboardEvent) => {
+    shift = e.shiftKey
     // macOS sends no keyup for a key pressed while Cmd is down, so Cmd frees every key.
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
     if (!(e.code in KEY_AXES) || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
@@ -511,6 +615,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     announce(true)
   }
   const onKeyUp = (e: KeyboardEvent) => {
+    shift = e.shiftKey
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') return clearKeys()
     if (held.delete(e.code) && held.size === 0 && tapped.size === 0) announce(false)
   }
@@ -522,7 +627,16 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     tapped.clear()
     // One step per direction, however many keys name it.
     const axes = [0, 0, 0, 0]
+    let yaw = 0
+    let pitch = 0
     for (const code of live) {
+      if (shift && code in ARROW_LOOK) {
+        // Shift turns the arrows from moving to looking.
+        const [y, p] = ARROW_LOOK[code]
+        yaw += y
+        pitch += p
+        continue
+      }
       const [f, r] = KEY_AXES[code]
       if (f > 0) axes[0] = 1
       if (f < 0) axes[1] = 1
@@ -537,6 +651,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       const step = (o.moveSpeed * dt) / 1000 / Math.hypot(forward, right)
       handlers.move(forward * step, right * step, 0)
     }
+    if ((yaw !== 0 || pitch !== 0) && dt > 0) handlers.look((Math.sign(yaw) * o.keyLookSpeed * dt) / 1000, (Math.sign(pitch) * o.keyLookSpeed * dt) / 1000)
     if (held.size === 0) announce(false)
     return held.size > 0
   }
@@ -583,5 +698,5 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     if (waiting) clearTimeout(waiting.timer)
     waiting = null
   }
-  return Object.assign(detach, { tick })
+  return Object.assign(detach, { tick, setOptions })
 }

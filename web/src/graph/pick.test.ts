@@ -38,12 +38,19 @@ const insideCircle = (n: DrawNode, x: number, y: number) => (x - n.x) ** 2 + (y 
 const insideBox = (b: LabelBox, x: number, y: number) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
 const inside = (n: DrawNode, x: number, y: number) => insideCircle(n, x, y) || (n.labelBox !== null && insideBox(n.labelBox, x, y))
 
-/** Words whose circle or label holds the point, nearest first; the independent oracle. */
+/**
+ * The words that hold the point, in the order they win; the independent oracle. Labels are
+ * painted over every circle, so words whose label holds the point come first, nearest first,
+ * then words whose circle holds it, nearest first.
+ */
 function holders(frame: Frame, x: number, y: number): DrawNode[] {
-  return frame.nodes.filter(n => inside(n, x, y)).sort((p, q) => p.depth - q.depth)
+  const byDepth = (p: DrawNode, q: DrawNode) => p.depth - q.depth
+  const labelled = frame.nodes.filter(n => n.labelBox !== null && insideBox(n.labelBox, x, y)).sort(byDepth)
+  const circled = frame.nodes.filter(n => !labelled.includes(n) && insideCircle(n, x, y)).sort(byDepth)
+  return [...labelled, ...circled]
 }
 
-describe('Pick-Matches-The-Picture: a click on any pixel of a drawn word or its label picks that word, at every pixel ratio, and the nearest word wins', () => {
+describe('Pick-Matches-The-Picture: a point inside any drawn label box picks that label word, over any circle; otherwise the nearest circle wins; at every pixel ratio', () => {
   it('picks a word from any point inside its circle and from its centre', () => {
     const f = frameOf([word('a', { x: 200, y: 150, radius: 12 })])
     expect(pick(f, 200, 150)?.id).toBe('a')
@@ -100,12 +107,48 @@ describe('Pick-Matches-The-Picture: a click on any pixel of a drawn word or its 
     expect(pick(frameOf([far, near]), 219, 150)?.id).toBe('far')
   })
 
-  it('a near word wins over a far word label, and a near label over a far circle', () => {
-    const farWithLabel = word('far', { x: 100, y: 100, radius: 8, depth: 80, labelBox: { x: 120, y: 90, w: 60, h: 20 } })
+  it('a far word label over a nearer word circle picks the far word, because labels are painted over every circle', () => {
+    const farWithLabel = word('far', { x: 100, y: 100, radius: 8, depth: 80, labelBox: { x: 120, y: 90, w: 60, h: 12 } })
     const nearWord = word('near', { x: 150, y: 100, radius: 10, depth: 20 })
-    expect(pick(frameOf([farWithLabel, nearWord]), 150, 100)?.id).toBe('near')
-    const nearLabel = word('nearLabel', { x: 300, y: 300, radius: 4, depth: 10, labelBox: { x: 90, y: 90, w: 40, h: 20 } })
-    expect(pick(frameOf([farWithLabel, nearLabel]), 102, 100)?.id).toBe('nearLabel')
+    expect(pick(frameOf([farWithLabel, nearWord]), 150, 100)?.id).toBe('far')
+    expect(pick(frameOf([nearWord, farWithLabel]), 150, 100)?.id).toBe('far')
+    // Off the label, the near circle is all there is.
+    expect(pick(frameOf([farWithLabel, nearWord]), 150, 108)?.id).toBe('near')
+  })
+
+  it('with no label at the point, the nearest circle still wins, whatever labels sit elsewhere', () => {
+    const farWithLabel = word('far', { x: 100, y: 100, radius: 12, depth: 80, labelBox: { x: 300, y: 300, w: 60, h: 20 } })
+    const nearWord = word('near', { x: 105, y: 100, radius: 12, depth: 20 })
+    expect(pick(frameOf([farWithLabel, nearWord]), 102, 100)?.id).toBe('near')
+    expect(pick(frameOf([nearWord, farWithLabel]), 102, 100)?.id).toBe('near')
+  })
+
+  it('a word whose own label and circle both hold the point is picked', () => {
+    const a = word('a', { x: 100, y: 100, radius: 20, depth: 50, labelBox: { x: 110, y: 95, w: 50, h: 12 } })
+    expect(pick(frameOf([a]), 115, 100)?.id).toBe('a')
+  })
+
+  it('a label over a circle of its own word or another at equal depth still picks the labelled word', () => {
+    const circle = word('circle', { x: 100, y: 100, radius: 30, depth: 40 })
+    const label = word('label', { x: 400, y: 400, radius: 3, depth: 40, labelBox: { x: 90, y: 90, w: 30, h: 20 } })
+    expect(pick(frameOf([label, circle]), 100, 100)?.id).toBe('label')
+    expect(pick(frameOf([circle, label]), 100, 100)?.id).toBe('label')
+  })
+
+  it('where label boxes do overlap, which a real frame never has, the nearer word wins', () => {
+    const a = word('a', { x: 400, y: 400, radius: 3, depth: 70, labelBox: { x: 90, y: 90, w: 40, h: 20 } })
+    const b = word('b', { x: 500, y: 500, radius: 3, depth: 20, labelBox: { x: 100, y: 95, w: 40, h: 20 } })
+    expect(pick(frameOf([a, b]), 110, 100)?.id).toBe('b')
+    expect(pick(frameOf([b, a]), 110, 100)?.id).toBe('b')
+  })
+
+  it('with a slop, an exact label hit beats an exact circle hit, and both beat a word only within reach', () => {
+    const circle = word('circle', { x: 100, y: 100, radius: 30, depth: 5 })
+    const label = word('label', { x: 400, y: 400, radius: 3, depth: 90, labelBox: { x: 90, y: 90, w: 30, h: 20 } })
+    const nearby = word('nearby', { x: 140, y: 100, radius: 4, depth: 1 })
+    expect(pick(frameOf([circle, label, nearby]), 100, 100, 20)?.id).toBe('label')
+    expect(pick(frameOf([circle, nearby]), 100, 100, 20)?.id).toBe('circle')
+    expect(pick(frameOf([nearby]), 100, 100, 50)?.id).toBe('nearby')
   })
 
   it('at equal depth the word drawn last, which is on top, wins', () => {

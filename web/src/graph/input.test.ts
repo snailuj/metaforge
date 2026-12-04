@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { attachInput, type InputHandlers, type InputOptions } from './input'
+import { attachInput, speedsFor, type InputHandlers, type InputOptions } from './input'
 
 // Synthetic events for happy-dom. Coordinates are client coordinates; the element
 // sits at the origin unless a test moves it.
@@ -526,28 +526,59 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
     expect(calls).toEqual([])
   })
 
-  it('after one finger lifts, the other does nothing until every finger is up, then a new press works', () => {
+  it('after one finger lifts, the one left looks again once it has moved a fresh slop from where the pinch ended, and never taps', () => {
+    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    moveTo(finger(1, 90, 100))
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    calls = []
+    // Inside a fresh slop of the pinch's end: nothing yet.
+    moveTo(finger(1, 95, 100))
+    expect(calls).toEqual([])
+    // Past it: the look covers the distance since the pinch ended (30 px), not since the first press.
+    moveTo(finger(1, 60, 100))
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0]).toBe('look')
+    expect(calls[0][1]).toBeCloseTo(0.3, 9)
+    moveTo(finger(1, 50, 100))
+    expect(calls[1][1]).toBeCloseTo(0.1, 9)
+    up({ id: 1, type: 'touch', x: 50, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look', 'look'])
+  })
+
+  it('the finger left after a pinch is never a tap or a long press, however still it is', () => {
+    attach({ longPressMs: 500, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    down(finger(2, 200, 100))
+    up({ id: 2, type: 'touch', x: 200, y: 100 })
+    vi.advanceTimersByTime(1000)
+    up({ id: 1, type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+
+  it('after every finger is up a new press works as usual', () => {
     attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     up({ id: 2, type: 'touch', x: 200, y: 100 })
-    moveTo(finger(1, 160, 100))
-    up({ id: 1, type: 'touch', x: 160, y: 100 })
-    vi.advanceTimersByTime(1000)
-    expect(names()).toEqual([])
-    down(finger(1, 100, 100))
-    moveTo(finger(1, 130, 100))
-    expect(names()).toEqual(['look'])
+    up({ id: 1, type: 'touch', x: 100, y: 100 })
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select'])
   })
 
-  it('a finger that lands again while the first of a pinch is still down is ignored', () => {
+  it('a finger that lands while one is left after a pinch makes a pinch again', () => {
     attach({ pinchSpeed: 1 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     up({ id: 2, type: 'touch', x: 200, y: 100 })
     down(finger(3, 400, 100))
-    moveTo(finger(3, 500, 100))
-    expect(calls).toEqual([])
+    moveTo(finger(3, 450, 100))
+    expect(names()).toEqual(['move'])
+    expect(calls[0][1]).toBeCloseTo(50, 9)
   })
 
   it('a third finger changes nothing in a pinch', () => {
@@ -601,15 +632,27 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     expect(calls).toEqual([])
   })
 
-  it('pointercancel of one finger of a pinch leaves the other spent', () => {
-    attach({ pinchSpeed: 1 })
+  it('pointercancel of one finger of a pinch leaves the other free to look, and a cancel of that one ends it', () => {
+    attach({ pinchSpeed: 1, lookSpeed: 0.01, touchSlop: 10 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     cancel({ id: 2, type: 'touch', x: 200, y: 100 })
     moveTo(finger(1, 150, 100))
-    up({ id: 1, type: 'touch', x: 150, y: 100 })
+    expect(names()).toEqual(['look'])
+    cancel({ id: 1, type: 'touch', x: 150, y: 100 })
+    moveTo(finger(1, 250, 100))
     vi.advanceTimersByTime(1000)
-    expect(calls).toEqual([])
+    expect(names()).toEqual(['look'])
+  })
+
+  it('after a long press the finger stays spent: moving it does not look, and lifting it does nothing', () => {
+    attach({ longPressMs: 500, touchSlop: 10, doubleTapMs: 300 })
+    down(finger(1, 100, 100))
+    vi.advanceTimersByTime(500)
+    moveTo(finger(1, 200, 100))
+    up({ id: 1, type: 'touch', x: 200, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['copy'])
   })
 
   it('a drag released outside the element, where only the window hears it, still ends', () => {
@@ -691,6 +734,8 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
 describe('Wheel-Moves-Forward-And-Back: scrolling up moves forward, scrolling down moves back, and the page never scrolls', () => {
   const wheel = (deltaY: number, init: WheelEventInit = {}) => {
     const e = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true, ...init })
+    // happy-dom's WheelEvent drops the modifier flags, which a browser's carries.
+    if (init.ctrlKey) Object.defineProperty(e, 'ctrlKey', { value: true })
     el.dispatchEvent(e)
     return e
   }
@@ -720,10 +765,37 @@ describe('Wheel-Moves-Forward-And-Back: scrolling up moves forward, scrolling do
     expect(calls[1][1]).toBeCloseTo(500, 9)
   })
 
-  it('ignores a sideways delta', () => {
-    attach()
-    wheel(0, { deltaX: 80 })
-    expect(calls).toEqual([])
+  it('a sideways delta slides the camera right by the same speed, and a leftward one slides left', () => {
+    attach({ wheelSpeed: 0.2 })
+    wheel(0, { deltaX: 100 })
+    wheel(0, { deltaX: -50 })
+    expect(calls[0][1]).toBeCloseTo(0, 9)
+    expect(calls[0][2]).toBeCloseTo(20, 9)
+    expect(calls[0][3]).toBeCloseTo(0, 9)
+    expect(calls[1][2]).toBeCloseTo(-10, 9)
+  })
+
+  it('a diagonal scroll is one move, forward and sideways together', () => {
+    attach({ wheelSpeed: 0.2 })
+    wheel(-100, { deltaX: 100 })
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1]).toBeCloseTo(20, 9)
+    expect(calls[0][2]).toBeCloseTo(20, 9)
+  })
+
+  it('a trackpad pinch, which arrives as a wheel with ctrl, moves five times as far, and a plain wheel does not', () => {
+    attach({ wheelSpeed: 1 })
+    wheel(-10, { ctrlKey: true })
+    wheel(-10)
+    expect(calls[0][1]).toBeCloseTo(50, 9)
+    expect(calls[1][1]).toBeCloseTo(10, 9)
+  })
+
+  it('the ctrl scale applies to the pinch only, not to a sideways delta', () => {
+    attach({ wheelSpeed: 1 })
+    wheel(-10, { ctrlKey: true, deltaX: 10 })
+    expect(calls[0][1]).toBeCloseTo(50, 9)
+    expect(calls[0][2]).toBeCloseTo(10, 9)
   })
 
   it('adds to a drag in progress without ending it', () => {
@@ -1184,5 +1256,306 @@ describe('Guards: each behaviour a mutation of the code once left unwatched', ()
     expect(calls).toEqual([])
     detach.tick(100)
     expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+})
+
+describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that depends on the pointer, and options the component can change on resize', () => {
+  const touchTap = (x: number, y: number) => tap(x, y, 'touch')
+
+  it('uses the tuned speeds when none are given', () => {
+    const detach = attach()
+    down({ x: 100, y: 100 })
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    expect(calls[0][1]).toBeCloseTo(-100 * 0.0018, 9)
+    up({ x: 200, y: 100 })
+    calls = []
+    el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
+    detach.tick(100)
+    expect(calls[0][1]).toBeCloseTo(6, 9)
+    calls = []
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }))
+    expect(calls[0][1]).toBeCloseTo(10, 9)
+    calls = []
+    down({ id: 1, type: 'touch', x: 100, y: 200, buttons: 1, primary: true })
+    down({ id: 2, type: 'touch', x: 200, y: 200, buttons: 1, primary: false })
+    moveTo({ id: 2, type: 'touch', x: 300, y: 200, buttons: 1, primary: false })
+    expect(calls[0][1]).toBeCloseTo(100 * 0.4, 9)
+  })
+
+  it('a finger double tap reaches 32 px, and no further', () => {
+    attach({ doubleTapMs: 300 })
+    touchTap(100, 100)
+    touchTap(100 + 31, 100)
+    expect(names()).toEqual(['activate'])
+    calls = []
+    touchTap(100, 300)
+    touchTap(100 + 34, 300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('a mouse or pen double click reaches only 8 px, and no further', () => {
+    attach({ doubleTapMs: 300 })
+    tap(100, 100)
+    tap(107, 100)
+    expect(names()).toEqual(['activate'])
+    calls = []
+    tap(100, 300, 'pen')
+    tap(110, 300, 'pen')
+    expect(names()).toEqual(['select'])
+  })
+
+  it('the reach for a mouse is its own option, apart from the finger one', () => {
+    attach({ doubleTapMs: 300, doubleClickSlop: 20, doubleTapSlop: 10 })
+    tap(100, 100)
+    tap(115, 100)
+    expect(names()).toEqual(['activate'])
+    calls = []
+    touchTap(100, 300)
+    touchTap(115, 300)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('setOptions changes the speeds for the next event, and leaves what it does not name', () => {
+    const detach = attach({ lookSpeed: 0.01, dragSlop: 4 })
+    detach.setOptions({ lookSpeed: 0.02, moveSpeed: 200 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 110, y: 100, buttons: 1 })
+    expect(calls[0][1]).toBeCloseTo(-0.2, 9)
+    el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
+    detach.tick(100)
+    expect(calls[1][1]).toBeCloseTo(20, 9)
+    // dragSlop was not named, so it is still 4: the next press is a tap under 4 px.
+    detach.setOptions({ lookSpeed: undefined })
+    calls = []
+    up({ x: 110, y: 100 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 110, y: 100, buttons: 1 })
+    expect(calls[0][1]).toBeCloseTo(-0.2, 9)
+  })
+
+  it('speedsFor turns the camera into pixels-to-angle and pixels-to-distance', () => {
+    // 600 px tall at 60 degrees: focal = 300 / tan(30 degrees).
+    const focal = 300 / Math.tan(Math.PI / 6)
+    const s = speedsFor(600, 60, 150)
+    expect(s.lookSpeed).toBeCloseTo(1 / focal, 12)
+    expect(s.slideSpeed).toBeCloseTo(150 / focal, 12)
+  })
+
+  it('speedsFor falls back to fixed speeds when the camera gives nothing usable', () => {
+    for (const bad of [[0, 60, 150], [600, 0, 150], [600, 60, 0], [NaN, 60, 150], [600, 60, -3], [600, 180, 150]] as const) {
+      expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2 })
+    }
+  })
+})
+
+describe('Dead-Zone: a pinch does not drift sideways and a slide does not creep forward', () => {
+  const two = (opts: InputOptions = {}) => {
+    attach({ pinchSpeed: 1, slideSpeed: 1, ...opts })
+    down(finger(1, 100, 200))
+    down(finger(2, 200, 200))
+  }
+
+  it('a spread change under the dead zone moves nothing, and keeps adding up until it passes', () => {
+    two()
+    moveTo(finger(2, 201.5, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 203, 200))
+    // The 3 px is spread over two moves of 1.5, neither past 2; together they pass and are all paid.
+    expect(only('move').length).toBeGreaterThan(0)
+    expect(sum('move', 1)).toBeCloseTo(3, 9)
+  })
+
+  it('a symmetric pinch of 40 px with a 1 px wobble of the fingers in y moves forward, with no net sideways drift and no creep up', () => {
+    two()
+    moveTo(finger(2, 220, 200.5))
+    moveTo(finger(1, 80, 200.5))
+    expect(sum('move', 1)).toBeCloseTo(40, 1)
+    expect(sum('move', 2)).toBeCloseTo(0, 9)
+    expect(sum('move', 3)).toBeCloseTo(0, 9)
+  })
+
+  it('a slide of 40 px made a finger at a time, with a 1 px change of spread in the end, slides only', () => {
+    two()
+    // Each finger moves 10 px down in turn, so the spread wobbles by about half a pixel in between.
+    for (const y of [210, 220, 230, 240]) {
+      moveTo(finger(1, 100, y))
+      moveTo(finger(2, y === 240 ? 201 : 200, y))
+    }
+    expect(sum('move', 1)).toBeCloseTo(0, 9)
+    expect(sum('move', 3)).toBeCloseTo(40, 9)
+  })
+
+  it('a slow slide sideways, under the dead zone at every step, is held back and then paid in full', () => {
+    two()
+    moveTo(finger(1, 101, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 201, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(1, 102, 200))
+    moveTo(finger(2, 202, 200))
+    // The midpoint has moved 2 px in all: now it counts, and the camera slides left by all of it.
+    expect(sum('move', 2)).toBeCloseTo(-2, 9)
+    expect(sum('move', 1)).toBeCloseTo(0, 9)
+  })
+
+  it('an axis under the dead zone sends nothing even when another axis moves in the same event, and is not paid twice later', () => {
+    attach({ pinchSpeed: 1, slideSpeed: 1 })
+    down(finger(1, 100, 200))
+    down(finger(2, 100, 300))
+    // The second finger pulls away 40 px down and drifts 1 px right: the midpoint moves 0.5 px sideways.
+    moveTo(finger(2, 101, 340))
+    expect(only('move')[0][1]).toBeCloseTo(40, 1)
+    expect(only('move')[0][2]).toBeCloseTo(0, 9)
+    // The first finger drifts too, which takes the midpoint's sideways move to 2 px from where it was paid.
+    moveTo(finger(1, 103, 200))
+    expect(sum('move', 2)).toBeCloseTo(-2, 9)
+  })
+
+  it('a change of exactly the dead zone passes', () => {
+    two({ deadZone: 2 })
+    moveTo(finger(2, 202, 200))
+    expect(sum('move', 1)).toBeCloseTo(2, 9)
+  })
+
+  it('the dead zone is an option', () => {
+    two({ deadZone: 10 })
+    moveTo(finger(2, 208, 200))
+    expect(calls).toEqual([])
+    moveTo(finger(2, 215, 200))
+    expect(sum('move', 1)).toBeCloseTo(15, 9)
+  })
+})
+
+describe('Shift-Arrows-Look: with Shift held, the arrow keys turn and tilt the camera; plain arrows and W A S D still move', () => {
+  const key = (type: 'keydown' | 'keyup', code: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+  const shiftDown = () => key('keydown', 'ShiftLeft', { shiftKey: true })
+  const shiftUp = () => key('keyup', 'ShiftLeft', { shiftKey: false })
+
+  it.each([
+    ['ArrowLeft', -0.12, 0],
+    ['ArrowRight', 0.12, 0],
+    ['ArrowUp', 0, 0.12],
+    ['ArrowDown', 0, -0.12],
+  ])('Shift and %s look by 1.2 radians a second, applied in the tick, and do not move', (code, dYaw, dPitch) => {
+    const detach = attach()
+    shiftDown()
+    key('keydown', code, { shiftKey: true })
+    expect(calls).toEqual([])
+    expect(detach.tick(100)).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0]).toBe('look')
+    expect(calls[0][1]).toBeCloseTo(dYaw, 9)
+    expect(calls[0][2]).toBeCloseTo(dPitch, 9)
+  })
+
+  it('the speed is an option', () => {
+    const detach = attach({ keyLookSpeed: 2 })
+    shiftDown()
+    key('keydown', 'ArrowRight', { shiftKey: true })
+    detach.tick(500)
+    // dt is capped at 100 ms.
+    expect(calls[0][1]).toBeCloseTo(0.2, 9)
+  })
+
+  it('two arrows look on both axes, and opposite ones cancel', () => {
+    const detach = attach()
+    shiftDown()
+    key('keydown', 'ArrowLeft', { shiftKey: true })
+    key('keydown', 'ArrowUp', { shiftKey: true })
+    detach.tick(100)
+    expect(calls[0][1]).toBeCloseTo(-0.12, 9)
+    expect(calls[0][2]).toBeCloseTo(0.12, 9)
+    calls = []
+    key('keydown', 'ArrowRight', { shiftKey: true })
+    detach.tick(100)
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1]).toBeCloseTo(0, 9)
+    expect(calls[0][2]).toBeCloseTo(0.12, 9)
+  })
+
+  it('W A S D still move with Shift held', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    key('keydown', 'KeyW', { shiftKey: true })
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('a plain arrow still moves, so the keys that move are unchanged without Shift', () => {
+    const detach = attach({ moveSpeed: 100 })
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('W and Shift with an arrow in the same tick move and look together', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    key('keydown', 'KeyW', { shiftKey: true })
+    key('keydown', 'ArrowRight', { shiftKey: true })
+    detach.tick(100)
+    expect(names().sort()).toEqual(['look', 'move'])
+  })
+
+  it('pressing and releasing Shift mid-hold switches the held arrow between moving and looking', () => {
+    const detach = attach({ moveSpeed: 100 })
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(names()).toEqual(['move'])
+    shiftDown()
+    detach.tick(100)
+    expect(names()).toEqual(['move', 'look'])
+    shiftUp()
+    detach.tick(100)
+    expect(names()).toEqual(['move', 'look', 'move'])
+  })
+
+  it('Shift alone reports no held key and moves nothing', () => {
+    const keysHeld = vi.fn()
+    const detach = attach({}, { keysHeld })
+    shiftDown()
+    expect(keysHeld).not.toHaveBeenCalled()
+    expect(detach.tick(100)).toBe(false)
+    expect(calls).toEqual([])
+  })
+
+  it('an arrow pressed with Shift and released in the same frame still looks for one tick', () => {
+    const detach = attach()
+    shiftDown()
+    key('keydown', 'ArrowLeft', { shiftKey: true })
+    key('keyup', 'ArrowLeft', { shiftKey: true })
+    detach.tick(16)
+    expect(calls[0][0]).toBe('look')
+  })
+
+  it('losing focus lets go of Shift as well as the keys, so the next arrow moves', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(calls).toEqual([['move', 10, 0, 0]])
+  })
+
+  it('a window blur lets go of Shift too', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    window.dispatchEvent(new Event('blur'))
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(names()).toEqual(['move'])
+  })
+
+  it('Cmd lets go of Shift with the other keys', () => {
+    const detach = attach({ moveSpeed: 100 })
+    shiftDown()
+    key('keydown', 'MetaLeft', { metaKey: true })
+    key('keydown', 'ArrowUp')
+    detach.tick(100)
+    expect(names()).toEqual(['move'])
   })
 })
