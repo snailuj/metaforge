@@ -1,20 +1,42 @@
-// Label placement: decides which labels are drawn this frame and where, so no
-// two drawn labels overlap. It fills DrawNode.labelBox, which the canvas layer
-// draws and the hit test reads, so a label is clicked where it is seen.
+// Label placement: decides which labels are drawn this frame and where. It
+// fills DrawNode.labelBox, which the canvas layer draws and the hit test reads,
+// so a label is clicked where it is seen.
 //
-// Labels are placed one at a time in rank order. Each tries a few spots by its
-// word and takes the first that is clear; a label with no clear spot gives way
-// (its box stays null). The central word and lit-path labels never give way: if
-// all their spots are taken by each other, they slide up or down to the nearest
-// clear space instead.
+// The rule (Labels-Never-Overlap, as amended): no two drawn labels come closer
+// than LABEL_GAP, and with a viewport every drawn label lies on screen. The
+// central word's label is always drawn. Lit labels are drawn while there is
+// free space for them; when there is none they give way, lit hops before lit
+// endpoints, then farther before nearer. Any other label gives way whenever
+// its spots are taken.
 //
-// Placed boxes go into a uniform grid, so testing a spot looks only at the
-// labels in the cells it touches. Placed labels never overlap, so a cell holds
-// a bounded number of them, and a spot costs a bounded number of comparisons
-// whatever the word count: placement is O(N) after an O(N log N) sort.
-// Worst case: the slide for labels that never give way compares against every
-// such label already placed, which is O(M^2) for M of them. M is the central
-// word plus the lit path, a handful in practice.
+// Labels are placed one at a time in rank order: the central word, lit
+// endpoints, other lit words, the selected word, the hovered word, then the
+// rest; nearer first within each. A label never moves for one ranked below it.
+// The selected and hovered words rank above nearer plain words; the plan's
+// Risks section does not list that.
+//
+// Each label tries a few spots by its word and takes the first that is clear
+// and on screen. A pill sits on its word, pulled in from the viewport's edge
+// while its word is in view (the central pill always is). A text label sits
+// right, left, above or below its word. A central or lit label with no clear
+// spot slides up or down its column to the nearest clear space: inside the
+// viewport, or within SLIDE_REACH when there is none. If the column is full,
+// a lit label gives way.
+//
+// A label whose spots lie far off screen is dropped before it reaches the
+// grid: with a viewport, an off-screen spot is never placed; without one, a
+// word beyond FAR is skipped. Past 2^53 a grid walk that adds 1 never ends.
+//
+// Cost: placed boxes go into a uniform grid of CELL pixels, so testing a spot
+// looks only at labels in the cells it touches. Placed labels keep apart, so a
+// cell holds a bounded number of them and a spot costs a bounded number of
+// comparisons. A slide scans one column of cells, bounded by the viewport's
+// height or by SLIDE_REACH, so it is bounded too. Placement is O(N) after an
+// O(N log N) sort, piled or spread out, all lit or none; `stats` counts every
+// box comparison, slides included.
+// Allocation: one LabelBox per drawn label, which the frame keeps. The spots,
+// sort keys, grid cell lists and slide bands are scratch kept between calls,
+// so placeLabels is not re-entrant.
 
 import type { DrawNode, Frame, LabelBox, NodeKind } from './frame'
 
@@ -27,7 +49,7 @@ export interface LabelStyle {
   height: number
   /** Space either side of the text, inside the box. */
   padX: number
-  /** Drawn as a pill centred on its word, standing in for the word's mark. */
+  /** Drawn as a pill centred on its word, over the word's mark. */
   pill: boolean
 }
 
@@ -58,18 +80,18 @@ const BESIDE = 4
 const EDGE = 4
 const CELL = 64
 
-/** Rank order for placement; the first two never give way. */
-const TIER = { centre: 0, lit: 1, selected: 2, hovered: 3, word: 4 } as const
+/** How far a central or lit label may slide up or down when there is no viewport, CSS pixels. */
+const SLIDE_REACH = 1024
+/** With no viewport, a word farther than this from the origin, CSS pixels, gets no label. */
+const FAR = 1e6
+/** A tiny step past a band's edge, so rounding cannot leave a slid box touching the one it cleared. */
+const NUDGE = 0.01
+
+/** Rank order for placement. Up to LAST_MUST a label slides rather than give way at once. */
+const TIER = { centre: 0, litEndpoint: 1, lit: 2, selected: 3, hovered: 4, word: 5 } as const
+const LAST_MUST = TIER.lit
 
 const isCentre = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-source'
-
-/** The label box's size for a word, before it is placed. */
-function labelSize(n: DrawNode, measure: MeasureText): { w: number; h: number } {
-  const style = LABEL_STYLES[n.kind]
-  const mark = n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0
-  const ring = n.selected ? 2 * SELECT_RING : 0
-  return { w: mark + measure(n.label, n.kind) + 2 * style.padX + ring, h: style.height + ring }
-}
 
 export interface Viewport {
   width: number
@@ -77,9 +99,9 @@ export interface Viewport {
 }
 
 export interface PlaceOptions {
-  /** CSS pixels. When given, labels that may give way stay on screen. */
+  /** CSS pixels. When given, every drawn label stays on screen. */
   viewport?: Viewport | null
-  /** Counts box comparisons, to check the cost stays linear. */
+  /** Counts box comparisons, slides included, to check the cost stays linear. */
   stats?: { comparisons: number }
 }
 
@@ -87,87 +109,161 @@ const clamp = (v: number, lo: number, hi: number) => (hi < lo ? lo : Math.min(hi
 
 const onScreen = (b: LabelBox, v: Viewport) => b.x >= EDGE && b.y >= EDGE && b.x + b.w <= v.width - EDGE && b.y + b.h <= v.height - EDGE
 
-/** Spots to try, best first: pills sit on their word, other labels beside it. */
-function spots(n: DrawNode, w: number, h: number, v: Viewport | null): LabelBox[] {
-  if (LABEL_STYLES[n.kind].pill) {
-    // A pill on a word near the edge slides inward rather than being cut off.
-    const inView = v && n.x >= 0 && n.x <= v.width && n.y >= 0 && n.y <= v.height
-    const x = inView ? clamp(n.x - w / 2, EDGE, v.width - EDGE - w) : n.x - w / 2
-    const y = inView ? clamp(n.y - h / 2, EDGE, v.height - EDGE - h) : n.y - h / 2
-    return [{ x, y, w, h }]
-  }
-  const off = Math.max(n.radius, 3) + BESIDE
-  return [
-    { x: n.x + off, y: n.y - h / 2, w, h },
-    { x: n.x - off - w, y: n.y - h / 2, w, h },
-    { x: n.x - w / 2, y: n.y - off - h, w, h },
-    { x: n.x - w / 2, y: n.y + off, w, h },
-  ]
-}
+const inView = (n: DrawNode, v: Viewport) => n.x >= 0 && n.x <= v.width && n.y >= 0 && n.y <= v.height
 
 const clash = (a: LabelBox, b: LabelBox) =>
   a.x < b.x + b.w + LABEL_GAP && b.x < a.x + a.w + LABEL_GAP && a.y < b.y + b.h + LABEL_GAP && b.y < a.y + a.h + LABEL_GAP
 
-interface Grid {
-  clear(box: LabelBox): boolean
-  add(box: LabelBox): void
+// Scratch kept between calls; see Allocation in the header.
+const spotBoxes: LabelBox[] = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, w: 0, h: 0 }))
+const order: number[] = []
+let tierOf = new Uint8Array(64)
+let depthOf = new Float64Array(64)
+// A NaN depth ranks last (see the loop); comparing, not subtracting, keeps equal infinities equal.
+const byRank = (p: number, q: number) =>
+  tierOf[p] - tierOf[q] || (depthOf[p] < depthOf[q] ? -1 : depthOf[p] > depthOf[q] ? 1 : 0)
+const cells = new Map<number, LabelBox[]>()
+const spareLists: LabelBox[][] = []
+let bandStart = new Float64Array(64)
+let bandEnd = new Float64Array(64)
+const bandOrder: number[] = []
+const byBandStart = (a: number, b: number) => bandStart[a] - bandStart[b]
+const NO_STATS = { comparisons: 0 }
+let stats = NO_STATS
+
+// Distinct cells may share a key; that costs a few extra comparisons, never a wrong answer.
+const cellKey = (cx: number, cy: number) => cx * 2097152 + cy
+const cellOf = (v: number) => Math.floor(v / CELL)
+
+function resetGrid(): void {
+  for (const list of cells.values()) {
+    list.length = 0
+    spareLists.push(list)
+  }
+  cells.clear()
 }
 
-function createGrid(stats: { comparisons: number }): Grid {
-  const cells = new Map<number, LabelBox[]>()
-  // Distinct cells may share a key; that costs a few extra comparisons, never a wrong answer.
-  const key = (cx: number, cy: number) => cx * 2097152 + cy
-  const span = (box: LabelBox, visit: (k: number) => boolean | void): boolean => {
-    const x0 = Math.floor((box.x - LABEL_GAP) / CELL), x1 = Math.floor((box.x + box.w + LABEL_GAP) / CELL)
-    const y0 = Math.floor((box.y - LABEL_GAP) / CELL), y1 = Math.floor((box.y + box.h + LABEL_GAP) / CELL)
-    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) if (visit(key(cx, cy)) === false) return false
-    return true
-  }
-  return {
-    clear: box => span(box, k => {
-      const list = cells.get(k)
-      if (!list) return
+/** No placed label is closer than LABEL_GAP to this box. */
+function isClear(box: LabelBox): boolean {
+  const x1 = cellOf(box.x + box.w + LABEL_GAP), y1 = cellOf(box.y + box.h + LABEL_GAP)
+  for (let cx = cellOf(box.x - LABEL_GAP); cx <= x1; cx++) {
+    for (let cy = cellOf(box.y - LABEL_GAP); cy <= y1; cy++) {
+      const list = cells.get(cellKey(cx, cy))
+      if (!list) continue
       stats.comparisons += list.length
-      for (const other of list) if (clash(box, other)) return false
-    }),
-    add: box => {
-      span(box, k => {
-        const list = cells.get(k)
-        if (list) list.push(box)
-        else cells.set(k, [box])
-      })
-    },
+      for (let k = 0; k < list.length; k++) if (clash(box, list[k])) return false
+    }
+  }
+  return true
+}
+
+function addToGrid(box: LabelBox): void {
+  const x1 = cellOf(box.x + box.w + LABEL_GAP), y1 = cellOf(box.y + box.h + LABEL_GAP)
+  for (let cx = cellOf(box.x - LABEL_GAP); cx <= x1; cx++) {
+    for (let cy = cellOf(box.y - LABEL_GAP); cy <= y1; cy++) {
+      const key = cellKey(cx, cy)
+      let list = cells.get(key)
+      if (!list) {
+        list = spareLists.pop() ?? []
+        cells.set(key, list)
+      }
+      list.push(box)
+    }
+  }
+}
+
+const grow = (a: Float64Array) => {
+  const b = new Float64Array(a.length * 2)
+  b.set(a)
+  return b
+}
+
+// The slide's best top so far, and how far it is from the target.
+let bestY = Number.NaN
+let bestGap = Infinity
+
+/** Offer the clear stretch of tops [a, b]: its point nearest the target wins if nearer than the best so far. Ties keep the earlier, higher one. */
+function offer(a: number, b: number, target: number): void {
+  if (a > b) return
+  const y = clamp(target, a, b)
+  if (Math.abs(y - target) < bestGap) {
+    bestY = y
+    bestGap = Math.abs(y - target)
   }
 }
 
 /**
- * The nearest clear space straight above or below `box`, clear of every box in
- * `placed`. Always finds one: the boxes block finitely many bands of height.
+ * The top edge nearest `target`, between `lo` and `hi`, for a box of this size
+ * at `x` that is clear of every placed label; NaN when the column has none.
+ * Scans only the grid cells of that column between lo and hi.
  */
-function slide(box: LabelBox, placed: readonly LabelBox[]): LabelBox {
-  const bands: Array<[number, number]> = []
-  for (const p of placed) {
-    if (box.x < p.x + p.w + LABEL_GAP && p.x < box.x + box.w + LABEL_GAP) bands.push([p.y - box.h - LABEL_GAP, p.y + p.h + LABEL_GAP])
-  }
-  bands.sort((p, q) => p[0] - q[0])
-  // A tiny step past a band's edge, so rounding cannot leave the box touching it.
-  const NUDGE = 0.01
-  let start = -Infinity
-  let end = -Infinity
-  for (const [s, e] of bands) {
-    // Bands that touch merge, so the nudged edge of one never lands inside the next.
-    if (s < end + 2 * NUDGE) {
-      end = Math.max(end, e)
-      continue
+function slide(x: number, w: number, h: number, target: number, lo: number, hi: number): number {
+  if (hi < lo) return Number.NaN
+  // Each placed label in the column forbids the open band of tops (start, end).
+  let bands = 0
+  const x1 = cellOf(x + w + LABEL_GAP), y1 = cellOf(hi + h + LABEL_GAP)
+  for (let cx = cellOf(x - LABEL_GAP); cx <= x1; cx++) {
+    for (let cy = cellOf(lo - LABEL_GAP); cy <= y1; cy++) {
+      const list = cells.get(cellKey(cx, cy))
+      if (!list) continue
+      stats.comparisons += list.length
+      for (let k = 0; k < list.length; k++) {
+        const p = list[k]
+        if (!(x < p.x + p.w + LABEL_GAP && p.x < x + w + LABEL_GAP)) continue
+        if (bands === bandStart.length) {
+          bandStart = grow(bandStart)
+          bandEnd = grow(bandEnd)
+        }
+        bandStart[bands] = p.y - h - LABEL_GAP
+        bandEnd[bands] = p.y + p.h + LABEL_GAP
+        bandOrder[bands] = bands
+        bands++
+      }
     }
-    if (box.y > start && box.y < end) break
-    start = s
-    end = e
   }
-  if (!(box.y > start && box.y < end)) return box
-  const up = start - NUDGE
-  const down = end + NUDGE
-  return { ...box, y: box.y - up <= down - box.y ? up : down }
+  bandOrder.length = bands
+  bandOrder.sort(byBandStart)
+  // Walk the clear stretches between merged bands, top down.
+  bestY = Number.NaN
+  bestGap = Infinity
+  let from = lo
+  let k = 0
+  while (k < bands) {
+    let end = bandEnd[bandOrder[k]]
+    const start = bandStart[bandOrder[k]]
+    // Bands that touch merge, so the nudged edge of one never lands inside the next.
+    while (k + 1 < bands && bandStart[bandOrder[k + 1]] < end + 2 * NUDGE) end = Math.max(end, bandEnd[bandOrder[++k]])
+    offer(from, Math.min(hi, start - NUDGE), target)
+    from = Math.max(from, end + NUDGE)
+    k++
+  }
+  offer(from, hi, target)
+  return bestY
+}
+
+function setBox(b: LabelBox, x: number, y: number, w: number, h: number): void {
+  b.x = x
+  b.y = y
+  b.w = w
+  b.h = h
+}
+
+/** Write the spots to try into spotBoxes, best first, and return how many. */
+function fillSpots(n: DrawNode, w: number, h: number, v: Viewport | null, pinned: boolean): number {
+  if (LABEL_STYLES[n.kind].pill) {
+    // A pill on a word near the edge slides inward rather than being cut off.
+    const pull = v !== null && (pinned || inView(n, v))
+    const x = pull ? clamp(n.x - w / 2, EDGE, v!.width - EDGE - w) : n.x - w / 2
+    const y = pull ? clamp(n.y - h / 2, EDGE, v!.height - EDGE - h) : n.y - h / 2
+    setBox(spotBoxes[0], x, y, w, h)
+    return 1
+  }
+  const off = Math.max(n.radius, 3) + BESIDE
+  setBox(spotBoxes[0], n.x + off, n.y - h / 2, w, h)
+  setBox(spotBoxes[1], n.x - off - w, n.y - h / 2, w, h)
+  setBox(spotBoxes[2], n.x - w / 2, n.y - off - h, w, h)
+  setBox(spotBoxes[3], n.x - w / 2, n.y + off, w, h)
+  return 4
 }
 
 /**
@@ -178,37 +274,73 @@ function slide(box: LabelBox, placed: readonly LabelBox[]): LabelBox {
 export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): void {
   const viewport = options.viewport ?? null
   const nodes = frame.nodes
-  const order: number[] = []
-  const tier = new Uint8Array(nodes.length)
+  stats = options.stats ?? NO_STATS
+  if (tierOf.length < nodes.length) {
+    tierOf = new Uint8Array(nodes.length * 2)
+    depthOf = new Float64Array(nodes.length * 2)
+  }
+  order.length = 0
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
     n.labelBox = null
     const hovered = n.id === hoverId
-    tier[i] = isCentre(n) ? TIER.centre : n.lit ? TIER.lit : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
+    const tier = isCentre(n) ? TIER.centre : n.lit ? (n.kind === 'forest-endpoint' ? TIER.litEndpoint : TIER.lit)
+      : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
     // A word at zero opacity is not drawn, and a label at zero opacity is not seen
     // (a ghost's label shows in full while it has one), so neither takes a box.
     const unseen = !(n.opacity > 0) || !(n.ghost || n.labelOpacity > 0)
-    if (!n.label || unseen || (n.ghost && !hovered && tier[i] > TIER.lit) || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
+    // NaN fails both bounds, so a word with no position is skipped here too.
+    const placeable = viewport ? Number.isFinite(n.x) && Number.isFinite(n.y) : Math.abs(n.x) <= FAR && Math.abs(n.y) <= FAR
+    if (!n.label || unseen || (n.ghost && !hovered && tier > LAST_MUST) || !placeable) continue
+    tierOf[i] = tier
+    depthOf[i] = Number.isNaN(n.depth) ? Infinity : n.depth
     order.push(i)
   }
-  // Ties fall to the nearer word, then to frame order, so equal frames place equally.
-  order.sort((p, q) => tier[p] - tier[q] || nodes[p].depth - nodes[q].depth || p - q)
+  // Sort is stable, so ties keep frame order and equal frames place equally.
+  order.sort(byRank)
 
-  const grid = createGrid(options.stats ?? { comparisons: 0 })
-  const placedMust: LabelBox[] = []
-  for (const i of order) {
+  resetGrid()
+  for (let o = 0; o < order.length; o++) {
+    const i = order[o]
     const n = nodes[i]
-    const must = tier[i] <= TIER.lit
-    const { w, h } = labelSize(n, measure)
-    const all = spots(n, w, h, viewport)
-    // A label that may give way takes only on-screen spots; one that may not tries those first.
-    const seen = viewport ? all.filter(b => onScreen(b, viewport)) : all
-    const tries = must && viewport ? [...seen, ...all.filter(b => !onScreen(b, viewport))] : seen
-    let box = tries.find(b => grid.clear(b)) ?? null
-    if (!box && must) box = slide(all[0], placedMust)
-    if (!box) continue
+    const tier = tierOf[i]
+    const style = LABEL_STYLES[n.kind]
+    const ring = n.selected ? 2 * SELECT_RING : 0
+    const w = (n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0) + measure(n.label, n.kind) + 2 * style.padX + ring
+    const h = style.height + ring
+    const pinned = tier === TIER.centre
+    const count = fillSpots(n, w, h, viewport, pinned)
+    let spot: LabelBox | null = null
+    for (let k = 0; k < count && !spot; k++) {
+      const b = spotBoxes[k]
+      // The central pill is pinned inside the viewport already, unless the viewport is smaller than it.
+      if (viewport && !pinned && !onScreen(b, viewport)) continue
+      if (isClear(b)) spot = b
+    }
+    let x: number
+    let y: number
+    if (spot) {
+      x = spot.x
+      y = spot.y
+    } else if (tier <= LAST_MUST) {
+      const first = spotBoxes[0]
+      if (viewport) {
+        // Only a label whose word is in view slides there; one off screen gives way.
+        if (!pinned && !inView(n, viewport)) continue
+        x = clamp(first.x, EDGE, viewport.width - EDGE - w)
+        const lo = EDGE
+        const hi = viewport.height - EDGE - h
+        y = slide(x, w, h, clamp(first.y, lo, hi), lo, hi)
+      } else {
+        x = first.x
+        y = slide(x, w, h, first.y, first.y - SLIDE_REACH, first.y + SLIDE_REACH)
+      }
+      if (Number.isNaN(y)) continue
+    } else {
+      continue
+    }
+    const box: LabelBox = { x, y, w, h }
     n.labelBox = box
-    grid.add(box)
-    if (must) placedMust.push(box)
+    addToGrid(box)
   }
 }

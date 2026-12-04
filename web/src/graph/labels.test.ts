@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { DrawNode, Frame, LabelBox, NodeKind } from './frame'
-import { placeLabels, SELECT_RING, type MeasureText } from './labels'
+import { LABEL_GAP, placeLabels, SELECT_RING, type MeasureText } from './labels'
 
 const KINDS: NodeKind[] = ['common', 'unusual', 'rare', 'forest-endpoint', 'forest-hop']
 const PILLS = new Set<NodeKind>(['central', 'forest-source', 'forest-endpoint'])
@@ -12,7 +12,7 @@ const measure: MeasureText = (text, kind) => text.length * (PILLS.has(kind) ? 8 
 function node(over: Partial<DrawNode> & { id: string }): DrawNode {
   return {
     index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: '#8bb89a',
-    opacity: 0.9, lit: false, ghost: false, selected: false, pending: false, fading: false,
+    opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
     labelOpacity: 1, labelBox: null, ...over,
   }
 }
@@ -40,6 +40,29 @@ function randomFrame(seed: number, count: number, w: number, h: number): Frame {
 }
 
 const overlaps = (a: LabelBox, b: LabelBox) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+/** Closer than LABEL_GAP on both axes: drawn labels must keep at least that much space between them. */
+const tooClose = (a: LabelBox, b: LabelBox) =>
+  a.x < b.x + b.w + LABEL_GAP && b.x < a.x + a.w + LABEL_GAP && a.y < b.y + b.h + LABEL_GAP && b.y < a.y + a.h + LABEL_GAP
+
+function crowdedPairs(boxes: LabelBox[]): number {
+  let pairs = 0
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (tooClose(boxes[i], boxes[j])) pairs++
+  return pairs
+}
+
+const isCentreKind = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-source'
+/** The ranking the rule states: centre, lit endpoints, other lit words, selected, hovered, the rest; nearer first; a NaN depth last. */
+function rankOf(n: DrawNode, hoverId: string | null): [number, number] {
+  const tier = isCentreKind(n) ? 0 : n.lit && n.kind === 'forest-endpoint' ? 1 : n.lit ? 2 : n.selected ? 3 : n.id === hoverId ? 4 : 5
+  return [tier, Number.isNaN(n.depth) ? Infinity : n.depth]
+}
+/** The frame's words in rank order; ties keep frame order. */
+function ranked(nodes: readonly DrawNode[], hoverId: string | null): DrawNode[] {
+  return [...nodes].sort((p, q) => {
+    const [a, b] = [rankOf(p, hoverId), rankOf(q, hoverId)]
+    return a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)
+  })
+}
 
 function overlappingPairs(boxes: LabelBox[]): number {
   let pairs = 0
@@ -71,8 +94,9 @@ describe('Labels-Never-Overlap: no two drawn label boxes overlap, and the centra
       placeLabels(frame, measure)
 
       const boxes = frame.nodes.flatMap(n => (n.labelBox ? [n.labelBox] : []))
-      expect(overlappingPairs(boxes)).toBe(0)
+      expect(crowdedPairs(boxes)).toBe(0)
       for (const b of boxes) expect(b.w > 0 && b.h > 0).toBe(true)
+      // No viewport, and every frame far smaller than the slide's reach, so lit labels always find room.
       for (const n of frame.nodes) {
         if (n.kind === 'central' || n.kind === 'forest-source' || n.lit) {
           expect(n.labelBox, `${n.id} (${n.kind}${n.lit ? ', lit' : ''}) must be drawn`).not.toBeNull()
@@ -97,7 +121,24 @@ describe('Labels-Never-Overlap: no two drawn label boxes overlap, and the centra
     placeLabels(frame, measure)
     const boxes = frame.nodes.map(n => n.labelBox!)
     expect(boxes.every(b => b !== null)).toBe(true)
-    expect(overlappingPairs(boxes)).toBe(0)
+    expect(crowdedPairs(boxes)).toBe(0)
+  })
+
+  it('slides a label that cannot take its spot to the nearer clear side, up or down', () => {
+    const viewport = { width: 390, height: 700 }
+    for (const [offset, way] of [[-10, 'up'], [10, 'down']] as const) {
+      const centre = node({ id: 'centre', kind: 'central', label: 'centre', x: 200, y: 300, depth: 50 })
+      const lit = node({ id: 'lit', kind: 'forest-endpoint', label: 'endpoint', x: 200, y: 300 + offset, depth: 60, lit: true })
+      for (const v of [viewport, null]) {
+        const frame = frameOf([centre, lit])
+        placeLabels(frame, measure, null, { viewport: v })
+        const [c, l] = [centre.labelBox!, lit.labelBox!]
+        expect(l).not.toBeNull()
+        expect(l.x).toBeCloseTo(lit.x - l.w / 2)
+        if (way === 'up') expect(c.y - (l.y + l.h)).toBeCloseTo(LABEL_GAP, 1)
+        else expect(l.y - (c.y + c.h)).toBeCloseTo(LABEL_GAP, 1)
+      }
+    }
   })
 })
 
@@ -140,6 +181,19 @@ describe('Labels-Never-Overlap: where labels crowd, the central word wins, then 
       checked++
     }
     expect(checked).toBe(200)
+  })
+
+  it('ranks a word with no depth (NaN) after every word that has one, the same every time', () => {
+    const rand = mulberry32(0x7a11)
+    for (let trial = 0; trial < 100; trial++) {
+      const nodes: DrawNode[] = []
+      for (let i = 0; i < 16; i++) nodes.push(node({ id: `n${i}`, x: 300, y: 300, label: 'pilepile', depth: rand() < 0.4 ? Number.NaN : 20 + rand() * 400 }))
+      const frame: Frame = { time: 0, nodes, edges: [], glow: 'off' }
+      placeLabels(frame, measure)
+      const drawn = nodes.filter(n => n.labelBox).map(n => n.id).sort()
+      expect(drawn.length).toBeGreaterThan(0)
+      expect(drawn).toEqual(ranked(nodes, null).slice(0, drawn.length).map(n => n.id).sort())
+    }
   })
 })
 
@@ -187,7 +241,7 @@ describe('Labels-Never-Overlap: given the viewport, a label is kept on screen or
   const EDGE = 4
   const inside = (b: LabelBox) => b.x >= EDGE && b.y >= EDGE && b.x + b.w <= viewport.width - EDGE && b.y + b.h <= viewport.height - EDGE
 
-  it('keeps every label that may give way inside the viewport', () => {
+  it('keeps every drawn label inside the viewport, the central word and lit path included', () => {
     let drawn = 0
     let wouldSpill = 0
     for (let seed = 1; seed <= 150; seed++) {
@@ -196,8 +250,10 @@ describe('Labels-Never-Overlap: given the viewport, a label is kept on screen or
       for (const b of naiveBoxes(frame)) if (!inside(b)) wouldSpill++
       placeLabels(frame, measure, null, { viewport })
       expect(overlappingPairs(frame.nodes.flatMap(n => (n.labelBox ? [n.labelBox] : [])))).toBe(0)
+      expect(crowdedPairs(frame.nodes.flatMap(n => (n.labelBox ? [n.labelBox] : [])))).toBe(0)
       for (const n of frame.nodes) {
-        if (!n.labelBox || n.kind === 'central' || n.kind === 'forest-source' || n.lit) continue
+        if (isCentreKind(n)) expect(n.labelBox, 'the central word is always drawn').not.toBeNull()
+        if (!n.labelBox) continue
         expect(inside(n.labelBox), `${n.id} at ${n.x}, ${n.y}`).toBe(true)
         drawn++
       }
@@ -219,8 +275,77 @@ describe('Labels-Never-Overlap: given the viewport, a label is kept on screen or
     expect(inside(pill.labelBox!)).toBe(true)
     expect(pill.labelBox!.x).toBeLessThanOrEqual(pill.x)
     expect(off.labelBox).toBeNull()
-    // The central word is always drawn, on screen or not.
+    // The central word is always drawn: off screen, its pill waits at the edge.
     expect(centre.labelBox).not.toBeNull()
+    expect(inside(centre.labelBox!)).toBe(true)
+  })
+
+  it('gives no label to a word far off screen, and never hangs on one', () => {
+    // At 2^53 and beyond, adding 1 to a number changes nothing, so a grid walk over such a box would never end.
+    for (const far of [1e9, 1e18, -1e18]) {
+      const plain = node({ id: 'plain', x: far, y: 100 })
+      const lit = node({ id: 'lit', kind: 'forest-hop', x: 100, y: far, lit: true })
+      const centre = node({ id: 'centre', kind: 'central', label: 'centre', x: far, y: far })
+      for (const v of [viewport, null]) {
+        const frame = frameOf([plain, lit, centre])
+        placeLabels(frame, measure, null, { viewport: v })
+        expect(plain.labelBox, `${far} ${v ? 'viewport' : 'none'}`).toBeNull()
+        expect(lit.labelBox, `${far} ${v ? 'viewport' : 'none'}`).toBeNull()
+        // With a viewport the central pill waits at its edge; without one there is no edge to wait at.
+        if (v) expect(inside(centre.labelBox!)).toBe(true)
+        else expect(centre.labelBox).toBeNull()
+      }
+    }
+  })
+})
+
+describe('Labels-Never-Overlap: in a pile-up with no free space on screen, the central label stays, and lit labels give way hops first, then farther first', () => {
+  const viewport = { width: 390, height: 260 }
+  const EDGE = 4
+  const inside = (b: LabelBox) => b.x >= EDGE && b.y >= EDGE && b.x + b.w <= viewport.width - EDGE && b.y + b.h <= viewport.height - EDGE
+
+  function pile(seed: number, count: number): Frame {
+    const rand = mulberry32(seed)
+    const nodes: DrawNode[] = [node({ id: 'centre', kind: 'central', label: 'centre', x: 195, y: 130, depth: rand() * 300 })]
+    for (let i = 1; i < count; i++) {
+      const endpoint = rand() < 0.5
+      nodes.push(node({
+        id: `p${i}`, x: 195 + (rand() - 0.5) * 6, y: 130 + (rand() - 0.5) * 6, depth: rand() * 300,
+        label: 'abcdefghijkl'.slice(0, 3 + Math.floor(rand() * 9)),
+        kind: endpoint ? 'forest-endpoint' : 'forest-hop', lit: rand() < 0.8,
+        mark: endpoint && rand() < 0.3 ? '✦' : undefined,
+      }))
+    }
+    return frameOf(nodes)
+  }
+
+  it('keeps every label on screen and apart, always draws the central word, and lets lit labels give way only in rank order', () => {
+    let litGaveWay = 0
+    let litDrawn = 0
+    for (const count of [10, 40, 100]) {
+      for (let seed = 1; seed <= 6; seed++) {
+        const frame = pile(seed * 101 + count, count)
+        placeLabels(frame, measure, null, { viewport })
+        const boxes = frame.nodes.flatMap(n => (n.labelBox ? [n.labelBox] : []))
+        expect(crowdedPairs(boxes)).toBe(0)
+        for (const b of boxes) expect(inside(b)).toBe(true)
+        const centre = frame.nodes.find(isCentreKind)!
+        expect(centre.labelBox).not.toBeNull()
+        for (const n of frame.nodes) if (n.lit) n.labelBox ? litDrawn++ : litGaveWay++
+
+        // A label's fate never depends on a word ranked below it: place the top k alone and they land the same.
+        const order = ranked(frame.nodes, null)
+        const full = new Map(frame.nodes.map(n => [n.id, n.labelBox]))
+        for (let k = 1; k < order.length; k++) {
+          const top = new Set(order.slice(0, k).map(n => n.id))
+          const sub = frameOf(frame.nodes.filter(n => top.has(n.id)).map(n => ({ ...n, labelBox: null })))
+          placeLabels(sub, measure, null, { viewport })
+          for (const n of sub.nodes) expect(n.labelBox, `${count}/${seed}: ${n.id} with the top ${k}`).toEqual(full.get(n.id))
+        }
+      }
+    }
+    expect(litGaveWay).toBeGreaterThan(50)
+    expect(litDrawn).toBeGreaterThan(50)
   })
 })
 
@@ -236,6 +361,23 @@ describe('Labels-Never-Overlap: the cost of placing a label does not grow with t
     expect(frame.nodes.some(n => !n.labelBox && !n.ghost)).toBe(true)
     return stats.comparisons / count
   }
+
+  it('stays flat from 500 to 8,000 words when every word is lit and piled, slides counted, with a viewport or without', () => {
+    for (const viewport of [{ width: 390, height: 700 }, null]) {
+      const perLit = (count: number) => {
+        const frame = randomFrame(count, count, 100, 100)
+        for (const n of frame.nodes) { n.x = 200; n.y = 300; n.lit = true }
+        const stats = { comparisons: 0 }
+        placeLabels(frame, measure, null, { viewport, stats })
+        expect(frame.nodes.some(n => !n.labelBox)).toBe(true)
+        return stats.comparisons / count
+      }
+      const small = perLit(500)
+      const large = perLit(8000)
+      expect(small).toBeGreaterThan(0)
+      expect(large / small, viewport ? 'viewport' : 'none').toBeLessThan(2)
+    }
+  })
 
   it('stays flat from 500 to 8,000 words, spread out or piled on one spot', () => {
     for (const pile of [false, true]) {
