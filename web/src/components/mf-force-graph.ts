@@ -11,6 +11,7 @@ import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS, with
 import { makeLabelRenderer, makeLabelObject, makeGroundLabel, syncLabelVisibility, DEFAULT_LABEL_SIZE, type LabelSizeConfig, type LabelStyle, type BacklinkRow } from '@/graph/label-layer'
 import { forestDepthForce, FOREST_FADE_MS, FOREST_LINK_DISTANCE, FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { arrivals, holdSettled, releaseHeld, seedArrivals, shouldRelease, type SimNode } from '@/graph/growth'
+import { flickerKey, stepFlicker, FLICKER_ALPHA, STREAM_TICK_MS, type FlickerSpell } from '@/graph/flicker'
 import type { ChainRecord, JudgementRecord } from '../types/grading'
 import { normaliseJudgement } from '../types/grading'
 
@@ -38,12 +39,6 @@ const FOREST_FRAME_AT_MS = [900, 3200]
 const FOREST_FRAME_PADDING = { wide: 110, narrow: 30 }
 const LIVE_MARK = '\u2726'
 const GROUND_LABEL_AT = 0.36 // along the link, from its source
-// Streamed forest: unjudged links flicker like lightning. Each one holds a
-// random brightness for a random short spell and sometimes throws a spark.
-const STREAM_TICK_MS = 90
-const FLICKER_HOLD_MS = { min: 60, max: 260 }
-const FLICKER_ALPHA = { min: 0.08, max: 1 }
-const FLICKER_SPARK_CHANCE = 0.35
 // Reduced motion: a pending link is a still, dotted line (particles that never move).
 const STILL_DOTS = 6
 const PARTICLE_SPEED = 0.0045
@@ -313,7 +308,7 @@ export class MfForceGraph extends LitElement {
   private forestFrameTimers: ReturnType<typeof setTimeout>[] = []
   private streamTimer: ReturnType<typeof setTimeout> | null = null
   // Current flicker brightness of each pending link, keyed by its forest ends.
-  private flicker = new Map<string, { alpha: number; until: number }>()
+  private flicker: ReadonlyMap<string, FlickerSpell> = new Map()
   // Steady growth (graph/growth.ts), browse mode: the ids and nodes last fed,
   // the ids held still for the latest arrival, and that arrival's newcomers.
   private fedIds: ReadonlySet<string> = new Set()
@@ -383,10 +378,6 @@ export class MfForceGraph extends LitElement {
     return Math.min(1, Math.max(0, ((fadeUntil ?? 0) - performance.now()) / FOREST_FADE_MS))
   }
 
-  private flickerKey(l: GraphLink): string {
-    return JSON.stringify([l.metaphor!.forestSource, l.metaphor!.forestTarget])
-  }
-
   private nodeColorFn = (n: unknown): string => {
     if (this.mode === 'grade') return GRADE_NODE_COLOURS[(n as GradeNode).role]
     const node = n as GraphNode
@@ -417,7 +408,7 @@ export class MfForceGraph extends LitElement {
       if (link.metaphor?.stream === 'pending') {
         return this.reducedMotion
           ? withAlpha(FOREST_COLOURS.branch, 0.45)
-          : withAlpha(FOREST_COLOURS.spark, this.flicker.get(this.flickerKey(link))?.alpha ?? FLICKER_ALPHA.max)
+          : withAlpha(FOREST_COLOURS.spark, this.flicker.get(flickerKey(link))?.alpha ?? FLICKER_ALPHA.max)
       }
       if (link.metaphor?.stream === 'fading') {
         return withAlpha(FOREST_COLOURS.branch, Math.round(0.85 * this.fadeLeft(link.metaphor.fadeUntil) * 100) / 100)
@@ -575,28 +566,9 @@ export class MfForceGraph extends LitElement {
   private tickStream = (): void => {
     this.streamTimer = null
     if (!this.graph || !this.activeForest) return
-    const now = performance.now()
-    const flicker = new Map<string, { alpha: number; until: number }>()
-    let more = false
-    for (const l of this.graphData.links) {
-      const m = l.metaphor
-      if (m?.stream === 'pending') {
-        more = true
-        const key = this.flickerKey(l)
-        let spell = this.flicker.get(key)
-        if (!spell || now >= spell.until) {
-          spell = {
-            alpha: Math.round((FLICKER_ALPHA.min + Math.random() * (FLICKER_ALPHA.max - FLICKER_ALPHA.min)) * 100) / 100,
-            until: now + FLICKER_HOLD_MS.min + Math.random() * (FLICKER_HOLD_MS.max - FLICKER_HOLD_MS.min),
-          }
-          if (Math.random() < FLICKER_SPARK_CHANCE) this.graph.emitParticle(l)
-        }
-        flicker.set(key, spell)
-      } else if (m?.stream === 'fading' && (m.fadeUntil ?? 0) > now) {
-        more = true
-      }
-    }
-    this.flicker = flicker
+    const { spells, sparks, more } = stepFlicker(this.graphData.links, this.flicker, performance.now())
+    for (const l of sparks) this.graph.emitParticle(l)
+    this.flicker = spells
     this.graph.linkColor(this.linkColorFn).nodeColor(this.nodeColorFn)
     if (more) this.streamTimer = setTimeout(this.tickStream, STREAM_TICK_MS)
   }

@@ -41,6 +41,7 @@ import { resolveEndpoint } from './transform'
 import { ghostAlphas as computeGhostAlphas } from './ghost-fade'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS } from './colours'
+import { flickerKey } from './flicker'
 
 export type GlowMethod = 'full' | 'sprite' | 'off'
 
@@ -183,17 +184,8 @@ export interface FrameInput {
  *  layer, so the hit test sees the same extent the layer paints. */
 export const MIN_MARK_RADIUS = 2
 
-const flickerKeys = new WeakMap<GraphLink, string>()
-
-/** Names a forest link in `FrameInput.flicker`. Worked out once per link, then remembered. */
-export function flickerKey(link: GraphLink): string {
-  let key = flickerKeys.get(link)
-  if (key === undefined) {
-    key = JSON.stringify([link.metaphor!.forestSource, link.metaphor!.forestTarget])
-    flickerKeys.set(link, key)
-  }
-  return key
-}
+/** Names a forest link in `FrameInput.flicker`; one key for both renderers. */
+export { flickerKey }
 
 // The old renderer's constants, so the picture does not change in the switch.
 const NODE_REL_SIZE = 0.5
