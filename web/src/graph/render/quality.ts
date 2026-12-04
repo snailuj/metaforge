@@ -1,0 +1,41 @@
+// Quality steps for slow phones: from recent frame times, choose how the next
+// frames are drawn. Slow frames step the picture down one rung; frames with
+// plenty of room step it back up. The canvas layer never calls this; the
+// component records frame times (lib/frame-timer.ts), calls qualityStep once a
+// window is full, applies the rung (frame glow, pixel ratio cap) and resets the
+// timer whenever the rung changes, since older times were drawn the old way.
+
+import type { GlowMethod } from '../frame'
+import { summarise } from '@/lib/frame-timer'
+import { FRAME_BUDGET_MS, PASS_LIMIT_MS } from '@/perf/verdict'
+
+export interface Rung {
+  glow: GlowMethod
+  /** Largest pixel ratio to draw at; Infinity leaves the screen's own. */
+  pixelRatioCap: number
+}
+
+/** Best picture first, in the order the plan steps down (Low-spec phones). */
+export const QUALITY_LADDER: readonly Rung[] = [
+  { glow: 'full', pixelRatioCap: Infinity },
+  { glow: 'sprite', pixelRatioCap: Infinity },
+  { glow: 'sprite', pixelRatioCap: 2 },
+  { glow: 'off', pixelRatioCap: 2 },
+]
+
+export interface Quality extends Rung {
+  /** Index into QUALITY_LADDER. */
+  rung: number
+}
+
+const atRung = (rung: number): Quality => ({ rung, ...QUALITY_LADDER[rung] })
+
+export const FULL_QUALITY: Quality = atRung(0)
+
+/** The rung for the next frames, given the frame times drawn at `current`. */
+export function qualityStep(samples: readonly number[], current: Quality): Quality {
+  const { p95 } = summarise(samples, FRAME_BUDGET_MS)
+  const last = QUALITY_LADDER.length - 1
+  if (p95 > PASS_LIMIT_MS && current.rung < last) return atRung(current.rung + 1)
+  return current
+}
