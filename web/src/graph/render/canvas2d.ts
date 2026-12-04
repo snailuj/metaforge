@@ -171,6 +171,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   const getContext = options.context ?? defaultContext
   const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
   const sprites = new Map<string, SpriteTarget>()
+  const widths = new Map<string, number>()
   const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
   // A width measured in a fallback font is wrong once the web font arrives.
   const forgetWidths = () => widths.clear()
@@ -179,7 +180,6 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   let width = 0
   let height = 0
   let pixelRatio = 1
-  const widths = new Map<string, number>()
 
   function measure(text: string, kind: NodeKind): number {
     if (!ctx) throw new Error('canvas layer: measure called before mount')
@@ -284,7 +284,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     const box = n.labelBox!
     const inset = n.selected ? SELECT_RING : 0
     const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
-    // Label placement gives a ghost a box only while it is hovered, when it shows in full.
+    // Label placement gives a ghost a box only while it is hovered (or lit), and then it shows in full.
     c.globalAlpha = n.ghost ? 1 : n.labelOpacity
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
