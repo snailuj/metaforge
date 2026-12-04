@@ -67,6 +67,19 @@ export interface DrawNode {
   mark?: string
   /** Opacity of the label alone: ghosts and receded words fade it separately. */
   labelOpacity: number
+  /**
+   * Where the label is drawn, in CSS pixels from the viewport's top left, or
+   * null when it is hidden. buildFrame leaves it null; label placement fills it,
+   * so the canvas and the hit test read the same box.
+   */
+  labelBox: LabelBox | null
+}
+
+export interface LabelBox {
+  x: number
+  y: number
+  w: number
+  h: number
 }
 
 export interface DrawEdge {
@@ -232,6 +245,7 @@ export function buildFrame(input: FrameInput): Frame {
       fading: info?.stream === 'fading',
       mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
       labelOpacity,
+      labelBox: null,
     })
   }
   drawn.sort((p, q) => q.depth - p.depth)
