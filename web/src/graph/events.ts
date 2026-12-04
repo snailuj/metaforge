@@ -28,9 +28,12 @@ export function linkTarget(link: GraphLink | null | undefined): ForestTarget | n
 }
 
 /** Right click or long press: put the word on the clipboard and tell the app. A
- *  refused clipboard is logged; the event still goes, as it always has. */
+ *  refused or missing clipboard (an insecure page has none) is logged; the event
+ *  still goes, as it always has. */
 export function copyWord(el: EventTarget, word: string): void {
-  navigator.clipboard.writeText(word).catch((err: unknown) => console.debug('[graph] clipboard unavailable', err))
+  const clipboard = navigator.clipboard as Clipboard | undefined
+  if (clipboard) clipboard.writeText(word).catch((err: unknown) => console.debug('[graph] clipboard unavailable', err))
+  else console.debug('[graph] no clipboard on this page; the word was not copied', { word })
   emit(el, 'mf-node-copy', { word })
 }
 

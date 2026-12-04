@@ -60,6 +60,17 @@ describe('copyWord', () => {
     expect(writeText).toHaveBeenCalledWith('blaze')
     expect(copies).toEqual([{ detail: { word: 'blaze' }, bubbles: true, composed: true }])
   })
+
+  it('logs, rather than throws, where there is no clipboard (an insecure page), and still sends mf-node-copy', () => {
+    vi.stubGlobal('navigator', {})
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const el = document.createElement('div')
+    const copies = listen(el, 'mf-node-copy')
+    expect(() => copyWord(el, 'blaze')).not.toThrow()
+    expect(debug).toHaveBeenCalled()
+    expect(copies).toEqual([{ detail: { word: 'blaze' }, bubbles: true, composed: true }])
+    debug.mockRestore()
+  })
 })
 
 // Rule: touch never sets a forest hover, and a hover that ends sends one null,
