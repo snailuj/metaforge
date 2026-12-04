@@ -13,11 +13,25 @@
 // is the player's own continuous input, and the guided move a double click
 // starts is the camera's to cut short. So there is no reducedMotion option.
 //
-// CONTROLS (approved)
-//   mouse   drag looks; W A S D or arrows move; wheel moves forward and back;
-//           double click flies; right click copies
-//   touch   one-finger drag looks; pinch moves forward and back; two-finger
-//           drag slides sideways; tap selects; double tap flies; long press copies
+// CONTROLS
+// Approved: the rows of the table in docs/plans/2026-11-19-canvas-graph-switch.md,
+// "Free flight, effects and grade mode", copied as written.
+//
+//   | Input | Look around | Move | Other |
+//   | Mouse and keys | Drag | W A S D or arrow keys, wheel for forward and back | Double click a word to fly to it |
+//   | Touch | One-finger drag | Pinch for forward and back, two-finger drag to slide sideways | Tap a word to select, double tap to fly to it |
+//
+// Added to that table, and where each came from:
+//   - Right click copies a word. Source: the plan's build-step row Pick-Matches-The-Picture
+//     ("click, double click, right-click, long-press to copy"), which keeps today's right click.
+//   - Long press copies a word (touch and pen). Source: the plan's review table, row Touch copy.
+//   - The two-finger slide moves on both screen axes (right and up), not only sideways.
+//     Source: the designer's ruling, pending the user's call.
+//   - Shift with an arrow key looks (Left and Right turn, Up and Down tilt) at `keyLookSpeed`.
+//     Source: the designer's ruling, pending the user's call. It is its own commit, to revert.
+//   - A trackpad pinch (a wheel with ctrl) moves forward and back, five times as far as a
+//     plain wheel, and a sideways wheel delta slides sideways. Source: the coordinator's ruling.
+//   - After a pinch, the finger left looks again, from a fresh slop. Source: the designer's ruling.
 //
 // STATE MACHINE
 // Four small machines run side by side. They share no state, except that a
@@ -31,14 +45,20 @@
 //               effect until it resolves).
 //     LOOKING   one pointer down and past the slop. Every move emits look.
 //     PINCHING  two touch pointers down. Every move emits move: change in finger
-//               spread gives forward, change in midpoint gives right and up.
-//     SPENT     the gesture was used up (a pinch ended, or a long press fired).
-//               Pointers still down are ignored until the last one lifts.
+//               spread gives forward, change in midpoint gives right and up. Each of
+//               the three axes has its own baseline and sends nothing until it has
+//               changed by `deadZone` (2 px), so a pinch does not drift sideways and
+//               a slide does not creep forward; slow movement still adds up.
+//     REJOINED  the one finger left after a pinch. It looks again once it has moved
+//               `touchSlop` from where the pinch ended (look covers that whole
+//               distance), but is never a tap or a long press. A new touch makes
+//               another pinch.
+//     SPENT     a long press fired. The finger is ignored until it lifts.
 //   slop: `dragSlop` CSS px for mouse and pen, `touchSlop` for touch.
 //   events and transitions
 //     pointerdown, mouse button 0 or touch or pen, new pointer id
 //       IDLE                      -> PRESSED. Capture the pointer, focus the element.
-//       PRESSED or LOOKING        -> PINCHING if both pointers are touch: stop
+//       PRESSED, LOOKING or REJOINED -> PINCHING if both pointers are touch: stop
 //                                    the long-press timer, drop any tap, take
 //                                    fresh baselines so nothing jumps. A mouse or
 //                                    pen second pointer, or a different pointer
@@ -57,6 +77,8 @@
 //                                    the press.
 //       LOOKING                   -> LOOKING, look(delta since last move).
 //       PINCHING                  -> PINCHING, move(spread, midpoint deltas).
+//       REJOINED, inside slop     -> REJOINED, nothing. Past `touchSlop` from where the
+//                                    pinch ended: LOOKING, with look for that whole distance.
 //       SPENT                     -> SPENT, nothing.
 //     pointermove, tracked mouse or pen with no button down (its up was lost)
 //                                 -> as pointercancel (no tap), then as an untracked move.
@@ -68,15 +90,16 @@
 //       PRESSED                   -> IDLE. A tap: see machine 2, unless the point is
 //                                    outside the element, which is no click on it.
 //       LOOKING                   -> IDLE. No intent: a drag never selects.
-//       PINCHING                  -> SPENT (the other finger is still down).
-//       SPENT                     -> SPENT while a pointer remains, else IDLE.
+//       PINCHING                  -> REJOINED (the other finger is still down).
+//       REJOINED                  -> IDLE; no tap.
+//       SPENT                     -> IDLE; no tap.
 //       then, for mouse and pen   -> hover(x, y) if the point is inside the
 //                                    element, else hoverEnd if one was showing. Release
 //                                    the capture.
 //     pointercancel, lostpointercapture (tracked pointer, still down)
 //       PRESSED, LOOKING          -> IDLE. Nothing is emitted: no tap, no copy.
-//       PINCHING                  -> SPENT (the other finger is still down).
-//       SPENT                     -> SPENT while a pointer remains, else IDLE; no tap.
+//       PINCHING                  -> REJOINED (the other finger is still down).
+//       REJOINED, SPENT           -> IDLE; no tap.
 //     pointerup or pointercancel on the window, tracked pointer
 //                                 -> as the same event on the element. This ends a
 //                                    drag released outside when capture was refused.
@@ -103,7 +126,8 @@
 //                  -> TAP_IDLE, select(x, y) now. Empty space has nothing to
 //                     double click, so it does not wait.
 //     TAP_IDLE     -> TAP_WAIT. Nothing is emitted yet.
-//     TAP_WAIT, second tap within `doubleTapSlop` of the first
+//     TAP_WAIT, second tap within `doubleTapSlop` (finger) or `doubleClickSlop`
+//               (mouse, pen) of the first
 //                  -> TAP_IDLE, timer stopped, activate(x, y) of the second tap.
 //                     No select is ever emitted for a double. A third tap starts again.
 //     TAP_WAIT, second tap farther away, or on empty space (isTarget false)
@@ -141,14 +165,27 @@
 //                     pressed and released between two ticks still moves for the
 //                     next one. A negative or NaN dt moves nothing. Returns true while a
 //                     key is down: the next frame is needed.
+//   Shift with ArrowLeft, ArrowRight, ArrowUp or ArrowDown
+//                  -> tick emits look(yaw, pitch) of `keyLookSpeed` (1.2 rad/s) times dt
+//                     instead of moving: Left and Right turn, Up and Down tilt. Shift
+//                     is read at each tick (from the last key event), so pressing or
+//                     releasing it mid-hold switches the held arrows between looking
+//                     and moving. W A S D move whatever Shift does. Shift alone is not
+//                     a held key. Blur, focusout and Cmd clear it with the other keys.
 //   Keys use `event.code`, so they sit on the same physical keys on every layout.
 //   "Up" and "down" in space are not bound: no approved key exists for them.
 //
 // 4. Wheel (stateless)
-//   wheel          -> move(forward, 0, 0), preventDefault always, in any pointer
+//   wheel          -> move(forward, right, 0), preventDefault always, in any pointer
 //                     state (so a wheel during a drag adds to it). Scrolling up
-//                     moves forward. deltaX is ignored. A line delta counts 16 px and
-//                     a page delta the element's height.
+//                     moves forward; a positive deltaX slides right, at the same
+//                     `wheelSpeed`. A wheel with ctrl (a trackpad pinch) moves five
+//                     times as far on deltaY. A line delta counts 16 px and a page
+//                     delta the element's height.
+//
+// Options: defaults are first guesses. `lookSpeed` and `slideSpeed` should follow the
+// camera (`speedsFor(height, fov, depth)`: 1 / focal and depth / focal); the component
+// passes them to `setOptions` on the handle at start and on every resize.
 //
 // Right click and the browser's own long-press menu
 //   contextmenu from a mouse        -> context(x, y); preventDefault if it returns true.
