@@ -49,8 +49,10 @@
 //     pointerdown, mouse button 1 or 2 -> ignored. Right click arrives as contextmenu.
 //     pointermove, tracked pointer
 //       PRESSED, inside slop      -> PRESSED, nothing.
-//       PRESSED, past slop        -> LOOKING. Stop the long-press timer. Emit
-//                                    look for the whole distance since the press.
+//       PRESSED, past slop        -> LOOKING. Stop the long-press timer. hoverEnd, so
+//                                    the word under the pointer is not left lit as it
+//                                    moves away. Emit look for the whole distance since
+//                                    the press.
 //       LOOKING                   -> LOOKING, look(delta since last move).
 //       PINCHING                  -> PINCHING, move(spread, midpoint deltas).
 //       SPENT                     -> SPENT, nothing.
@@ -64,7 +66,8 @@
 //       PINCHING                  -> SPENT (the other finger is still down).
 //       SPENT                     -> SPENT while a pointer remains, else IDLE.
 //       then, for mouse and pen   -> hover(x, y) if the point is inside the
-//                                    element, else hoverEnd. Release the capture.
+//                                    element, else hoverEnd if one was showing. Release
+//                                    the capture.
 //     pointercancel, lostpointercapture (tracked pointer, still down)
 //       PRESSED, LOOKING          -> IDLE. Nothing is emitted: no tap, no copy.
 //       PINCHING                  -> SPENT.   SPENT -> as pointerup.
@@ -215,77 +218,169 @@ interface Tracked {
 
 type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'spent'
 
+/** After a touch ends, how long a contextmenu event is still taken as its long press, ms. */
+const TOUCH_MENU_WINDOW_MS = 1000
+
 /** Wire the element's events to the handlers. Returns the detach function. */
 export function attachInput(el: HTMLElement, handlers: InputHandlers, options: InputOptions = {}): () => void {
   const o = { ...DEFAULTS, ...options }
-  const win = el.ownerDocument.defaultView
   const pointers = new Map<number, Tracked>()
   let state: PointerState = 'idle'
+  let longPress: ReturnType<typeof setTimeout> | null = null
+  let waiting: { x: number; y: number; timer: ReturnType<typeof setTimeout> } | null = null
+  let hovering = false
+  let lastTouchAt = -Infinity
 
   const local = (clientX: number, clientY: number): [number, number] => {
     const r = el.getBoundingClientRect()
     return [clientX - r.left, clientY - r.top]
   }
+  const within = (x: number, y: number) => {
+    const r = el.getBoundingClientRect()
+    return x >= 0 && y >= 0 && x <= r.width && y <= r.height
+  }
 
   const release = (p: Tracked) => {
     try { el.releasePointerCapture?.(p.id) } catch { /* capture already gone */ }
   }
-
+  const stopLongPress = () => {
+    if (longPress !== null) clearTimeout(longPress)
+    longPress = null
+  }
   const dropAll = () => {
+    stopLongPress()
     for (const p of pointers.values()) release(p)
     pointers.clear()
     state = 'idle'
   }
-
   const slopFor = (type: string) => (type === 'touch' ? o.touchSlop : o.dragSlop)
+  const hoverCapable = (type: string) => type !== 'touch'
+
+  const endHover = () => {
+    if (!hovering) return
+    hovering = false
+    handlers.hoverEnd?.()
+  }
+  /** `checked`: the point may be off the element (a release after a captured drag). */
+  const hoverAt = (clientX: number, clientY: number, checked: boolean) => {
+    const [x, y] = local(clientX, clientY)
+    if (!checked || within(x, y)) {
+      hovering = true
+      handlers.hover?.(x, y)
+    } else endHover()
+  }
+
+  // The tap machine: a tap waits `doubleTapMs` for a second before it selects.
+  const onTap = (x: number, y: number) => {
+    if (waiting) {
+      const first = waiting
+      clearTimeout(first.timer)
+      waiting = null
+      if (Math.hypot(x - first.x, y - first.y) <= o.doubleTapSlop) {
+        handlers.activate(x, y)
+        return
+      }
+      handlers.select(first.x, first.y)
+    }
+    if (handlers.isTarget && !handlers.isTarget(x, y)) {
+      handlers.select(x, y)
+      return
+    }
+    const timer = setTimeout(() => {
+      waiting = null
+      handlers.select(x, y)
+    }, o.doubleTapMs)
+    waiting = { x, y, timer }
+  }
 
   const onDown = (e: PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
     if (pointers.has(e.pointerId)) dropAll()
-    if (state === 'idle') {
-      if (el.tabIndex >= 0 && el.ownerDocument.activeElement !== el) el.focus({ preventScroll: true })
-      pointers.set(e.pointerId, { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY })
-      try { el.setPointerCapture?.(e.pointerId) } catch { /* the pointer is gone already; the window listeners still end the gesture */ }
-      state = 'pressed'
+    if (state !== 'idle') return
+    if (el.tabIndex >= 0 && el.ownerDocument.activeElement !== el) el.focus({ preventScroll: true })
+    const p: Tracked = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY }
+    pointers.set(p.id, p)
+    try { el.setPointerCapture?.(p.id) } catch { /* the pointer is gone already */ }
+    state = 'pressed'
+    if (p.type !== 'mouse' && o.longPressMs > 0) {
+      longPress = setTimeout(() => {
+        longPress = null
+        const [x, y] = local(p.x, p.y)
+        if (state !== 'pressed' || (handlers.isTarget && !handlers.isTarget(x, y))) return
+        state = 'spent'
+        handlers.copy(x, y)
+      }, o.longPressMs)
     }
   }
 
   const onMove = (e: PointerEvent) => {
     const p = pointers.get(e.pointerId)
-    if (!p) return
+    if (!p) {
+      if (hoverCapable(e.pointerType) && e.buttons === 0 && pointers.size === 0) hoverAt(e.clientX, e.clientY, false)
+      return
+    }
     const dx = e.clientX - p.x
     const dy = e.clientY - p.y
+    p.x = e.clientX
+    p.y = e.clientY
     if (state === 'pressed') {
-      const slop = slopFor(p.type)
-      if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) <= slop) return
+      if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) <= slopFor(p.type)) return
       state = 'looking'
+      stopLongPress()
+      // The word under the pointer is about to move away; do not leave it lit.
+      endHover()
       // The whole distance since the press, so the slop costs the player nothing.
       handlers.look(-(e.clientX - p.startX) * o.lookSpeed, (e.clientY - p.startY) * o.lookSpeed)
     } else if (state === 'looking') {
       handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
     }
-    p.x = e.clientX
-    p.y = e.clientY
   }
 
   const onUp = (e: PointerEvent) => {
     const p = pointers.get(e.pointerId)
     if (!p) return
+    const wasPressed = state === 'pressed'
+    stopLongPress()
     release(p)
-    pointers.delete(e.pointerId)
+    pointers.delete(p.id)
     if (pointers.size === 0) state = 'idle'
+    if (p.type !== 'mouse') lastTouchAt = Date.now()
+    if (wasPressed) {
+      const [x, y] = local(e.clientX, e.clientY)
+      onTap(x, y)
+    }
+    if (pointers.size === 0 && hoverCapable(p.type)) hoverAt(e.clientX, e.clientY, true)
+  }
+
+  const onLeave = (e: PointerEvent) => {
+    if (!hoverCapable(e.pointerType) || pointers.size > 0) return
+    endHover()
+  }
+
+  const onContextMenu = (e: MouseEvent) => {
+    const fromTouch = (e as PointerEvent).pointerType === 'touch' || [...pointers.values()].some(p => p.type !== 'mouse') || Date.now() - lastTouchAt < TOUCH_MENU_WINDOW_MS
+    if (fromTouch) {
+      e.preventDefault()
+      return
+    }
+    const [x, y] = local(e.clientX, e.clientY)
+    if (handlers.context?.(x, y)) e.preventDefault()
   }
 
   el.addEventListener('pointerdown', onDown)
   el.addEventListener('pointermove', onMove)
   el.addEventListener('pointerup', onUp)
+  el.addEventListener('pointerleave', onLeave)
+  el.addEventListener('contextmenu', onContextMenu)
 
   return () => {
     el.removeEventListener('pointerdown', onDown)
     el.removeEventListener('pointermove', onMove)
     el.removeEventListener('pointerup', onUp)
+    el.removeEventListener('pointerleave', onLeave)
+    el.removeEventListener('contextmenu', onContextMenu)
     dropAll()
-    void win
-    void local
+    if (waiting) clearTimeout(waiting.timer)
+    waiting = null
   }
 }

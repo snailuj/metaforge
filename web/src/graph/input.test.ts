@@ -116,3 +116,322 @@ describe('Drag-Looks-Around: a press that moves past the slop turns the camera b
     expect(calls).toEqual([])
   })
 })
+
+const tap = (x: number, y: number, type: 'mouse' | 'touch' | 'pen' = 'mouse', id = 1) => {
+  down({ id, type, x, y })
+  up({ id, type, x, y })
+}
+
+function placeAt(left: number, top: number, width = 800, height = 600) {
+  el.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) })
+}
+
+describe('Tap-Or-Double: a click or tap selects once, after the double-click wait; a second within the slop activates instead and selects nothing', () => {
+  it('selects once, in element coordinates, only after the wait', () => {
+    placeAt(10, 20)
+    attach({ doubleTapMs: 300 })
+    tap(110, 220, 'touch')
+    expect(calls).toEqual([])
+    vi.advanceTimersByTime(299)
+    expect(calls).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(calls).toEqual([['select', 100, 200]])
+    vi.advanceTimersByTime(5000)
+    expect(only('select')).toHaveLength(1)
+  })
+
+  it('a second tap inside the wait and the slop activates at the second point and never selects', () => {
+    attach({ doubleTapMs: 300, doubleTapSlop: 24 })
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(200)
+    tap(110, 108, 'touch')
+    vi.advanceTimersByTime(2000)
+    expect(calls).toEqual([['activate', 110, 108]])
+  })
+
+  it('a second tap after the wait is a new first tap: the first selects, the second waits on its own', () => {
+    attach({ doubleTapMs: 300 })
+    tap(100, 100)
+    vi.advanceTimersByTime(300)
+    tap(100, 100)
+    expect(names()).toEqual(['select'])
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select', 'select'])
+    expect(names()).not.toContain('activate')
+  })
+
+  it('a second tap too far away flushes the first select at once and waits on its own', () => {
+    attach({ doubleTapMs: 300, doubleTapSlop: 24 })
+    tap(100, 100)
+    vi.advanceTimersByTime(100)
+    tap(300, 300)
+    expect(calls).toEqual([['select', 100, 100]])
+    vi.advanceTimersByTime(300)
+    expect(calls).toEqual([['select', 100, 100], ['select', 300, 300]])
+  })
+
+  it('a third tap after a double starts afresh and does not activate again', () => {
+    attach({ doubleTapMs: 300 })
+    tap(100, 100)
+    tap(100, 100)
+    tap(100, 100)
+    expect(names()).toEqual(['activate'])
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['activate', 'select'])
+  })
+
+  it('a tap on nothing selects at once, with no wait', () => {
+    attach({}, { isTarget: () => false })
+    tap(100, 100)
+    expect(calls).toEqual([['select', 100, 100]])
+  })
+
+  it('asks isTarget with element coordinates', () => {
+    placeAt(10, 20)
+    const isTarget = vi.fn(() => true)
+    attach({}, { isTarget })
+    tap(110, 220)
+    expect(isTarget).toHaveBeenCalledWith(100, 200)
+  })
+
+  it('a press that moves more than the slop is a drag, not a tap, for touch and mouse', () => {
+    attach({ dragSlop: 4, touchSlop: 10 })
+    down({ type: 'touch', x: 100, y: 100 })
+    moveTo({ type: 'touch', x: 108, y: 100 }) // inside the finger slop
+    up({ type: 'touch', x: 108, y: 100 })
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['select'])
+    calls = []
+    down({ type: 'mouse', x: 100, y: 100 })
+    moveTo({ type: 'mouse', x: 108, y: 100, buttons: 1 }) // past the mouse slop
+    up({ type: 'mouse', x: 108, y: 100 })
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['look'])
+  })
+
+  it('detach drops a tap that is waiting', () => {
+    const detach = attach({ doubleTapMs: 300 })
+    tap(100, 100)
+    detach()
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+
+  it('a drag between two taps does not turn the first tap into a double', () => {
+    attach({ doubleTapMs: 300, dragSlop: 4 })
+    tap(100, 100)
+    down({ x: 100, y: 100 })
+    moveTo({ x: 160, y: 100, buttons: 1 })
+    up({ x: 160, y: 100 })
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['look', 'select'])
+  })
+})
+
+describe('Long-Press-Copies: a touch or pen press held still copies once and never also selects', () => {
+  it('copies after the hold, in element coordinates', () => {
+    placeAt(10, 20)
+    attach({ longPressMs: 500 })
+    down({ type: 'touch', x: 110, y: 220 })
+    vi.advanceTimersByTime(499)
+    expect(calls).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(calls).toEqual([['copy', 100, 200]])
+  })
+
+  it('lifting after the copy emits nothing more, and the next tap is a fresh first tap', () => {
+    attach({ longPressMs: 500, doubleTapMs: 300 })
+    down({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(600)
+    up({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['copy'])
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(300)
+    expect(names()).toEqual(['copy', 'select'])
+  })
+
+  it('movement past the slop cancels it, and the press becomes a look', () => {
+    attach({ longPressMs: 500, touchSlop: 10 })
+    down({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(300)
+    moveTo({ type: 'touch', x: 130, y: 100, buttons: 1 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['look'])
+  })
+
+  it('movement inside the slop does not cancel it', () => {
+    attach({ longPressMs: 500, touchSlop: 10 })
+    down({ type: 'touch', x: 100, y: 100 })
+    moveTo({ type: 'touch', x: 104, y: 103, buttons: 1 })
+    vi.advanceTimersByTime(500)
+    expect(names()).toEqual(['copy'])
+  })
+
+  it('lifting early cancels it', () => {
+    attach({ longPressMs: 500, doubleTapMs: 300 })
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('on nothing it does not copy and the lift is an ordinary tap', () => {
+    attach({ longPressMs: 500 }, { isTarget: () => false })
+    down({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(600)
+    up({ type: 'touch', x: 100, y: 100 })
+    expect(calls).toEqual([['select', 100, 100]])
+  })
+
+  it('a mouse press held still does not copy', () => {
+    attach({ longPressMs: 500 })
+    down({ x: 100, y: 100 })
+    vi.advanceTimersByTime(2000)
+    expect(calls).toEqual([])
+  })
+
+  it('works for a pen as for a finger', () => {
+    attach({ longPressMs: 500 })
+    down({ type: 'pen', x: 100, y: 100 })
+    vi.advanceTimersByTime(500)
+    expect(names()).toEqual(['copy'])
+  })
+
+  it('detach cancels a hold in progress', () => {
+    const detach = attach({ longPressMs: 500 })
+    down({ type: 'touch', x: 100, y: 100 })
+    detach()
+    vi.advanceTimersByTime(1000)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('Right-Click-Copies: a right click asks the component, and the browser menu stays unless the component says it handled it', () => {
+  const contextmenu = (x: number, y: number, init: MouseEventInit = {}) => {
+    const e = new MouseEvent('contextmenu', { clientX: x, clientY: y, bubbles: true, cancelable: true, ...init })
+    el.dispatchEvent(e)
+    return e
+  }
+
+  it('reports the point and suppresses the menu when the handler returns true', () => {
+    placeAt(10, 20)
+    const context = vi.fn(() => true)
+    attach({}, { context })
+    const e = contextmenu(110, 220)
+    expect(context).toHaveBeenCalledWith(100, 200)
+    expect(e.defaultPrevented).toBe(true)
+  })
+
+  it('leaves the browser menu when the handler returns false or is absent', () => {
+    attach({}, { context: () => false })
+    expect(contextmenu(5, 5).defaultPrevented).toBe(false)
+    const bare = document.createElement('div')
+    document.body.appendChild(bare)
+    attachInput(bare, recorder())
+    const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true })
+    bare.dispatchEvent(e)
+    expect(e.defaultPrevented).toBe(false)
+  })
+
+  it('swallows the menu a long press raises, and does not copy a second time', () => {
+    const context = vi.fn(() => true)
+    attach({ longPressMs: 500 }, { context })
+    down({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(500)
+    const e = contextmenu(100, 100)
+    expect(e.defaultPrevented).toBe(true)
+    expect(context).not.toHaveBeenCalled()
+    expect(names()).toEqual(['copy'])
+  })
+
+  it('still swallows it when the browser raises it just after the finger lifts', () => {
+    const context = vi.fn(() => true)
+    attach({ longPressMs: 500 }, { context })
+    down({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(500)
+    up({ type: 'touch', x: 100, y: 100 })
+    vi.advanceTimersByTime(200)
+    expect(contextmenu(100, 100).defaultPrevented).toBe(true)
+    expect(context).not.toHaveBeenCalled()
+    // A real right click much later is a mouse's again.
+    vi.advanceTimersByTime(2000)
+    contextmenu(100, 100)
+    expect(context).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a gesture from the right button, so no select follows', () => {
+    attach({}, { context: () => true })
+    down({ x: 100, y: 100, button: 2, buttons: 2 })
+    contextmenu(100, 100)
+    up({ x: 100, y: 100, button: 2 })
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual([])
+  })
+})
+
+describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the element; touch never does', () => {
+  it('reports a moving mouse in element coordinates', () => {
+    placeAt(10, 20)
+    attach()
+    moveTo({ x: 60, y: 70 })
+    expect(calls).toEqual([['hover', 50, 50]])
+  })
+
+  it('reports a hovering pen but never a touch', () => {
+    attach()
+    moveTo({ type: 'pen', x: 5, y: 5 })
+    moveTo({ type: 'touch', id: 2, x: 9, y: 9 })
+    expect(calls).toEqual([['hover', 5, 5]])
+  })
+
+  it('reports nothing while a button is down on an unrelated pointer move', () => {
+    attach()
+    moveTo({ x: 5, y: 5, buttons: 2 })
+    expect(calls).toEqual([])
+  })
+
+  it('a drag clears the hover, reports none while it runs, and hover resumes at the release point inside the element', () => {
+    placeAt(0, 0, 800, 600)
+    attach({ dragSlop: 4 })
+    moveTo({ x: 100, y: 100 })
+    down({ x: 100, y: 100 })
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    moveTo({ x: 300, y: 100, buttons: 1 })
+    expect(names()).toEqual(['hover', 'hoverEnd', 'look', 'look'])
+    up({ x: 300, y: 100 })
+    expect(calls[calls.length - 1]).toEqual(['hover', 300, 100])
+  })
+
+  it('a drag released outside the element leaves no hover', () => {
+    placeAt(0, 0, 800, 600)
+    attach({ dragSlop: 4 })
+    moveTo({ x: 700, y: 100 })
+    down({ x: 700, y: 100 })
+    moveTo({ x: 900, y: 100, buttons: 1 })
+    up({ x: 900, y: 100 })
+    expect(names()).toEqual(['hover', 'hoverEnd', 'look'])
+  })
+
+  it('ends the hover when the mouse leaves, once, and not again until it hovers again', () => {
+    attach()
+    moveTo({ x: 5, y: 5 })
+    el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 }))
+    el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 }))
+    expect(names()).toEqual(['hover', 'hoverEnd'])
+  })
+
+  it('a tap with a finger leaves no hover behind', () => {
+    attach()
+    tap(100, 100, 'touch')
+    vi.advanceTimersByTime(1000)
+    expect(names()).toEqual(['select'])
+  })
+
+  it('a mouse leaving while a button is held does not end the gesture', () => {
+    attach({ dragSlop: 4 })
+    down({ x: 100, y: 100 })
+    el.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', pointerId: 1 }))
+    moveTo({ x: 200, y: 100, buttons: 1 })
+    expect(names()).toEqual(['look'])
+  })
+})
