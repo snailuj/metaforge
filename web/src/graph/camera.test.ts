@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, look, project, MAX_PITCH } from './camera'
+import { createCamera, look, move, project, MAX_PITCH } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -93,5 +93,46 @@ describe('Camera-Projects-Once: turning by an angle and back returns every word 
     const copy = { ...start }
     look(start, 1, 0.1)
     expect(start).toEqual(copy)
+  })
+})
+
+describe('Camera-Projects-Once: a move is in the camera\'s own frame', () => {
+  // Independent oracle: rotate the camera axes by pitch about x, then yaw about y (positive yaw turns right).
+  const rotate = (v: [number, number, number], yaw: number, pitch: number): [number, number, number] => {
+    const [x, y0, z0] = v
+    const y = y0 * Math.cos(pitch) - z0 * Math.sin(pitch)
+    const z = y0 * Math.sin(pitch) + z0 * Math.cos(pitch)
+    return [x * Math.cos(yaw) - z * Math.sin(yaw), y, x * Math.sin(yaw) + z * Math.cos(yaw)]
+  }
+
+  it('moves forward, right and up along the axes the picture is drawn with', () => {
+    let checked = 0
+    for (let i = 0; i < 300; i++) {
+      const cam = createCamera({ ...randomPoint(100), yaw: between(-6, 6), pitch: between(-1.4, 1.4), width: 800, height: 600 })
+      const [f, r, u] = [between(5, 80), between(-40, 40), between(-40, 40)]
+      const to = move(cam, f, r, u)
+      const F = rotate([0, 0, -1], cam.yaw, cam.pitch)
+      const R = rotate([1, 0, 0], cam.yaw, cam.pitch)
+      const U = rotate([0, 1, 0], cam.yaw, cam.pitch)
+      expect(to.x).toBeCloseTo(cam.x + f * F[0] + r * R[0] + u * U[0], 6)
+      expect(to.y).toBeCloseTo(cam.y + f * F[1] + r * R[1] + u * U[1], 6)
+      expect(to.z).toBeCloseTo(cam.z + f * F[2] + r * R[2] + u * U[2], 6)
+      // And the picture agrees: from where the camera was, the spot it moved to
+      // sits f ahead, offset right and up by the same ratios.
+      const p = project(cam, to.x, to.y, to.z, 1)!
+      const k = 600 / 2 / Math.tan(Math.PI / 6) / f
+      expect(p.depth).toBeCloseTo(f, 6)
+      expect(p.x).toBeCloseTo(400 + r * k, 4)
+      expect(p.y).toBeCloseTo(300 - u * k, 4)
+      checked++
+    }
+    expect(checked).toBe(300)
+  })
+
+  it('keeps the way it faces and cancels a guided move', () => {
+    const cam = { ...createCamera({ yaw: 1, pitch: 0.2 }), flight: { from: createCamera(), to: createCamera(), start: 0, duration: 1 } as never }
+    const moved = move(cam, 1, 1, 1)
+    expect([moved.yaw, moved.pitch]).toEqual([1, 0.2])
+    expect(moved.flight).toBeNull()
   })
 })

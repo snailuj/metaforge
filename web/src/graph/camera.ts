@@ -116,3 +116,16 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 export function look(cam: Camera, dYaw: number, dPitch: number): Camera {
   return { ...cam, yaw: cam.yaw + dYaw, pitch: clamp(cam.pitch + dPitch, -MAX_PITCH, MAX_PITCH), flight: null }
 }
+
+/** Shift along the camera's own forward, right and up axes. Takes over from a guided move. */
+export function move(cam: Camera, forward: number, right: number, up: number): Camera {
+  const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw)
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch)
+  return {
+    ...cam,
+    x: cam.x + forward * cp * sy + right * cy - up * sp * sy,
+    y: cam.y + forward * sp + up * cp,
+    z: cam.z - forward * cp * cy + right * sy + up * sp * cy,
+    flight: null,
+  }
+}
