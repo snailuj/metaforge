@@ -109,7 +109,8 @@ export function projector(cam: Camera): (x: number, y: number, z: number, worldR
   return (x, y, z, worldRadius, out) => {
     const dx = x - px, dy = y - py, dz = z - pz
     const depth = dx * fx + dy * fy + dz * fz
-    if (!(depth >= near)) return false
+    // An infinite depth is a word infinitely far ahead: k would be 0 and 0 * Infinity is NaN.
+    if (!(depth >= near && depth < Infinity)) return false
     const k = focal / depth
     out.x = width / 2 + (dx * rx + dz * rz) * k
     out.y = height / 2 - (dx * ux + dy * uy + dz * uz) * k

@@ -408,3 +408,15 @@ describe('Camera-Projects-Once: a line with an end that is not a finite place is
     expect(out).toEqual({ x1: -7, y1: -7, x2: -7, y2: -7 })
   })
 })
+
+describe('Camera-Projects-Once: a word that is not at a finite place is never drawn', () => {
+  it('gives null for a NaN or infinite position, even one that is infinitely far ahead', () => {
+    const cam = createCamera({ z: 100 })
+    expect(project(cam, 0, 0, 0, 1)).not.toBeNull() // premise: a finite word ahead is drawn
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      expect(project(cam, bad, 0, 0, 1)).toBeNull()
+      expect(project(cam, 0, bad, 0, 1)).toBeNull()
+      expect(project(cam, 0, 0, bad, 1)).toBeNull()
+    }
+  })
+})
