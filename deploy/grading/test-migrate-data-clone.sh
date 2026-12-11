@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Tests migrate-data-clone.sh against scratch repos with sudo, systemctl, curl and
 # deploy.sh faked:  deploy/grading/test-migrate-data-clone.sh
 set -uo pipefail

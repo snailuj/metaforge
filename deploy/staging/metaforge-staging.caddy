@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 metaforge-next.julianit.me {
     # Shared access-log block defined in /etc/caddy/Caddyfile; every site imports it.
     import access_log

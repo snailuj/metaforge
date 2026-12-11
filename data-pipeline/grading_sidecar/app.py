@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """FastAPI app factory.
 
 Host-header allowlist defends against DNS-rebinding on 127.0.0.1:53775

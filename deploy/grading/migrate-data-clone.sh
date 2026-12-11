@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # One-off cutover: move grading data from the .worktrees/grading-data git worktree
 # to a standalone clone, then redeploy the sidecar with the sandboxed unit.
 #

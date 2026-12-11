@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Tests for deploy/lib/grading-host.sh against scratch files; useradd and usermod
 # are faked and logged, chown and chmod are real (needs sudo and the
 # metaforge-grading user, which deploy/grading/check-sandbox.sh creates):

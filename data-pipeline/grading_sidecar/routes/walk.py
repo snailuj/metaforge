@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/walk — the signal-prioritised grading walk.
 
 Pure IO wiring over grading_sidecar.walk. Joins the chain rounds with triage

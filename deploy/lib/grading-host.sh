@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Host setup for the grading sidecar's own user. Source, do not execute. Each function
 # is idempotent. GRADING_USER is overridable for deploy/lib/test-grading-host.sh.
 

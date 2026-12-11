@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Canonical filesystem paths for grading data.
 
 Resolved relative to the repo root at import time so tests can monkey-patch

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Blind re-grade routes — the intra-rater reliability floor.
 
   GET  /api/grading/regrade/sample     → a class-stratified BLIND sample

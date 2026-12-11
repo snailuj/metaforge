@@ -1,3 +1,4 @@
+# SHARED (not deprecated: chain generation imports this). Grade mode is retired; the chain generators still use this module.
 """Pydantic models matching the JSONL schemas defined in
 docs/superpowers/specs/2026-05-30-metaphor-grading-tool-design.md
 

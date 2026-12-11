@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """15-min auto-commit of data-pipeline/grading/ — see spec → Sidecar → Auto-commit timer.
 
 Does NOT push (would require VPS credentials). Julian pushes from his dev box.

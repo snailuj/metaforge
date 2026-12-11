@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Shared loader for the generated metaphor chains.
 
 Extracted from walk._load_chains — the walk, the /chains route, and the blind

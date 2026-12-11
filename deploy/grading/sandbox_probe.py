@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Runs INSIDE the transient sandbox started by deploy/grading/check-sandbox.sh.
 
 Prints one line per probe, "can:<name>" or "cannot:<name>"; the caller asserts which
