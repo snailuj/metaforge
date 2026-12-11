@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, flickerKey, MIN_MARK_RADIUS, type FrameFilters, type LayoutView } from './frame'
+import { buildFrame, flickerKey, GROUND_AT, MIN_MARK_RADIUS, type FrameFilters, type LayoutView } from './frame'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 import { ghostAlphas } from './ghost-fade'
@@ -650,5 +650,68 @@ describe('Edge-Knows-Its-Link: each line carries the index of its link in the in
       }
     }
     expect(checked).toBeGreaterThan(200)
+  })
+})
+
+describe('Forest-Looks-The-Same: a lit line carries the point its grounds hang from, 0.36 of the way from its source word', () => {
+  /** Where the old renderer put a ground label: GROUND_AT along the link from its source, in world units. */
+  const groundPoint = (layout: LayoutView, link: GraphLink) => {
+    const p = layout.positions()
+    const [a, b] = [layout.indexOf(link.source), layout.indexOf(link.target)]
+    return [0, 1, 2].map(k => p[3 * a + k] + (p[3 * b + k] - p[3 * a + k]) * GROUND_AT) as [number, number, number]
+  }
+
+  it('anchors the grounds of each lit line, and of no other, at the projection of that point', () => {
+    const scene = forestScene()
+    let anchored = 0
+    let unlit = 0
+    for (let trial = 0; trial < 30; trial++) {
+      const layout = fakeLayout(scene.nodes)
+      const camera = createCamera({ x: between(-50, 50), y: between(-50, 50), z: between(600, 1500), width: 900, height: 700 })
+      const litSet = new Set(PATHS.filter(() => rand() < 0.5))
+      const frame = buildFrame({ nodes: scene.nodes, links: scene.links, layout, filters: noFilters, camera, time: 0, forest: scene.info, lit: litSet })
+      for (const e of frame.edges) {
+        const link = scene.links[e.link]
+        if (!e.lit) {
+          expect(e.groundAt ?? null).toBeNull()
+          unlit++
+          continue
+        }
+        const [x, y, z] = groundPoint(layout, link)
+        const p = project(camera, x, y, z, 0)!
+        expect(e.groundAt).not.toBeNull()
+        expect(e.groundAt!.x).toBeCloseTo(p.x, 6)
+        expect(e.groundAt!.y).toBeCloseTo(p.y, 6)
+        expect(e.groundAt!.depth).toBeCloseTo(p.depth, 6)
+        anchored++
+      }
+    }
+    expect(anchored).toBeGreaterThan(100)
+    expect(unlit).toBeGreaterThan(100)
+  })
+
+  it('gives no anchor when that point is behind the viewer, though the line is still drawn', () => {
+    const nodes: GraphNode[] = [
+      { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+      { id: 'far', word: 'far', relationType: 'metaphor', val: 1, order: 1 },
+    ]
+    const links: GraphLink[] = [{
+      source: 'src', target: 'far', relationType: 'metaphor', order: 1,
+      metaphor: { grounds: ['steady'], pathKeys: ['p0'], forestSource: 'src', forestTarget: 'far' },
+    }]
+    const forest = new Map<string, ForestNodeInfo>([
+      ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: ['p0'], live: false }],
+      ['far', { role: 'endpoint', forestId: 'far', depth: 1, pathKeys: ['p0'], live: false }],
+    ])
+    // The source sits 100 behind the camera and the far word 100 ahead: the 0.36 point is 28 behind.
+    const positions = Float32Array.from([0, 0, 100, 0, 0, -100])
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: 2 }
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0 }), time: 0, forest, lit: new Set(['p0']) })
+    expect(frame.edges.length).toBe(1)
+    expect(frame.edges[0].lit).toBe(true)
+    expect(frame.edges[0].groundAt).toBeNull()
+    // Turned round, the same point is ahead and anchors the grounds.
+    const back = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0, yaw: Math.PI }), time: 0, forest, lit: new Set(['p0']) })
+    expect(back.edges[0].groundAt).not.toBeNull()
   })
 })

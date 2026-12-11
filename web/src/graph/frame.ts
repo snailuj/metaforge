@@ -14,7 +14,7 @@
 //   linkWidth                            -> DrawEdge.width (the accessor's number, now flat CSS pixels)
 //   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed (per millisecond; the library's is per 60 Hz frame)
 //   linkDirectionalArrowLength           -> DrawEdge.arrow (likewise flat CSS pixels)
-//   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each)
+//   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each) and .groundAt (where they hang)
 //   the flicker map behind linkColor     -> DrawEdge.flicker
 //   forestLit / emphasis()               -> DrawNode.lit, DrawEdge.lit and the dimming of both
 //
@@ -29,7 +29,8 @@
 //
 // Cost per frame: one pass over the words (a projection each), a sort of the
 // drawn words by depth, then one pass over the links. That is O(N log N + L) time.
-// Allocation per frame: one DrawNode per drawn word, one DrawEdge per drawn link,
+// Allocation per frame: one DrawNode per drawn word, one DrawEdge per drawn link
+// (and an anchor for the grounds of each lit one),
 // the array that holds and sorts the words, an Int32Array and a Uint8Array of the
 // layout's size, and a few small closures and scratch objects. Ghost levels and
 // flicker keys are remembered, not rebuilt. At about 1,000 words and 1,500 links
@@ -117,6 +118,16 @@ export interface DrawEdge {
   width: number
   /** The shared qualities written along a forest link, one row each. */
   label?: readonly string[]
+  /**
+   * Where a lit line's grounds hang from: the point GROUND_AT along its link from
+   * the source word, on screen. Null on any other line, and when that point is
+   * behind the viewer.
+   */
+  groundAt?: GroundAnchor | null
+  /** Where the grounds are drawn, in CSS pixels, or null when they are hidden. buildFrame leaves it null; label placement fills it. */
+  labelBox?: LabelBox | null
+  /** The grounds as drawn in `labelBox`, one string per row, wrapped to its width. Filled with `labelBox`. */
+  labelRows?: readonly string[] | null
   lit: boolean
   /** Arrowhead length toward `b`, flat CSS pixels, not scaled by perspective; 0 for none. */
   arrow: number
@@ -126,6 +137,13 @@ export interface DrawEdge {
   particleSpeed: number
   /** Current brightness, 0 to 1, of a link still being judged: multiply it into `opacity`. Absent on every other link. */
   flicker?: number
+}
+
+/** A point on screen, CSS pixels from the viewport's top left, with its distance along the view direction. */
+export interface GroundAnchor {
+  x: number
+  y: number
+  depth: number
 }
 
 export interface Frame {
@@ -188,6 +206,9 @@ export const MIN_MARK_RADIUS = 2
 
 /** Names a forest link in `FrameInput.flicker`; one key for both renderers. */
 export { flickerKey }
+
+/** Where a lit line's grounds hang from, as a share of its link from the source word (the old renderer's GROUND_LABEL_AT). */
+export const GROUND_AT = 0.36
 
 // The old renderer's constants, so the picture does not change in the switch.
 const NODE_REL_SIZE = 0.5
@@ -383,12 +404,24 @@ function lineLookOf(link: GraphLink, sourceId: string, targetId: string, s: Scen
 /** Everything a line needs from the build that is not the line itself. */
 interface LineContext {
   s: Scene
+  project: Projector
+  /** Scratch for the grounds' anchor. */
+  at: Projected
   layout: LayoutView
   pos: Float32Array
   allowed: Uint8Array
   slot: Int32Array
   cut: ReturnType<typeof segmentProjector>
   seg: Segment
+}
+
+/** Where a lit line's grounds hang from, or null when the point is behind the viewer. */
+function groundAnchor(a: number, b: number, c: LineContext): GroundAnchor | null {
+  const { pos, at } = c
+  const x = pos[3 * a] + (pos[3 * b] - pos[3 * a]) * GROUND_AT
+  const y = pos[3 * a + 1] + (pos[3 * b + 1] - pos[3 * a + 1]) * GROUND_AT
+  const z = pos[3 * a + 2] + (pos[3 * b + 2] - pos[3 * a + 2]) * GROUND_AT
+  return c.project(x, y, z, 0, at) ? { x: at.x, y: at.y, depth: at.depth } : null
 }
 
 /** The line as drawn, or null when the filters hide it or no part of it is in front of the viewer. */
@@ -405,6 +438,7 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
 
   const look = lineLook
   lineLookOf(link, sourceId, targetId, s, look)
+  const lit = look.emphasis === 'lit'
   return {
     a: c.slot[a],
     b: c.slot[b],
@@ -417,7 +451,10 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
     opacity: look.alpha * LINK_OPACITY,
     width: look.width,
     label: m?.grounds,
-    lit: look.emphasis === 'lit',
+    groundAt: lit && m!.grounds.length > 0 ? groundAnchor(a, b, c) : null,
+    labelBox: null,
+    labelRows: null,
+    lit,
     arrow: s.reducedMotion && m ? ARROW_LENGTH : 0,
     particles: look.particles,
     particleSpeed: s.reducedMotion && m?.stream === 'pending' ? 0 : PARTICLE_SPEED,
@@ -450,7 +487,9 @@ export function buildFrame(input: FrameInput): Frame {
   // Layout index to frame index, so a line finds its two words without a lookup by name.
   const slot = new Int32Array(layout.size).fill(-1)
   for (let k = 0; k < drawn.length; k++) slot[drawn[k].index] = k
-  const c: LineContext = { s, layout, pos, allowed, slot, cut: segmentProjector(camera), seg: { x1: 0, y1: 0, x2: 0, y2: 0 } }
+  const c: LineContext = {
+    s, project, at: { x: 0, y: 0, depth: 0, radius: 0 }, layout, pos, allowed, slot, cut: segmentProjector(camera), seg: { x1: 0, y1: 0, x2: 0, y2: 0 },
+  }
   const edges: DrawEdge[] = []
   for (let li = 0; li < links.length; li++) {
     const line = drawLine(links[li], li, c)
