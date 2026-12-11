@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, flickerKey, GROUND_AT, MIN_MARK_RADIUS, SPARK_MS, type Frame, type FrameFilters, type LayoutView } from './frame'
+import { buildFrame, flickerKey, MIN_MARK_RADIUS, SPARK_MS, type Frame, type FrameFilters, type LayoutView } from './frame'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 import { ghostAlphas } from './ghost-fade'
@@ -654,11 +654,11 @@ describe('Edge-Knows-Its-Link: each line carries the index of its link in the in
 })
 
 describe('Forest-Looks-The-Same: a lit line carries the point its grounds hang from, 0.36 of the way from its source word', () => {
-  /** Where the old renderer put a ground label: GROUND_AT along the link from its source, in world units. */
+  /** Where the old renderer put a ground label: 0.36 along the link from its source, in world units. */
   const groundPoint = (layout: LayoutView, link: GraphLink) => {
     const p = layout.positions()
     const [a, b] = [layout.indexOf(link.source), layout.indexOf(link.target)]
-    return [0, 1, 2].map(k => p[3 * a + k] + (p[3 * b + k] - p[3 * a + k]) * GROUND_AT) as [number, number, number]
+    return [0, 1, 2].map(k => p[3 * a + k] + (p[3 * b + k] - p[3 * a + k]) * 0.36) as [number, number, number]
   }
 
   it('anchors the grounds of each lit line, and of no other, at the projection of that point', () => {

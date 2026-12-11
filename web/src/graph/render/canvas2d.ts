@@ -222,8 +222,7 @@ function drawSparks(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number): vo
   c.fill()
 }
 
-/** A lit line's grounds, as the old renderer's .mf-ground-label: a dark plate with a branch bar down its start edge, a centred row per ground. */
-/** The bar sits at the box's inline start, as the old label's border-inline-start did. */
+/** A lit line's grounds, as the old renderer's .mf-ground-label: a dark plate with a branch bar down its start edge, a centred row per ground. The bar sits at the box's inline start, as the old label's border-inline-start did. */
 function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly string[], rtl: boolean): void {
   c.globalAlpha = 1
   roundedBox(c, box.x, box.y, box.w, box.h, GROUND_RADIUS)
