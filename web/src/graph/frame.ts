@@ -35,7 +35,7 @@
 // flicker keys are remembered, not rebuilt. At about 1,000 words and 1,500 links
 // that is a few thousand small objects, which the engine reclaims young.
 
-import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
+import type { GraphLink, GraphNode, MetaphorLinkInfo, Rarity, RelationType } from './types'
 import { projector, segmentProjector, type Camera, type Projected, type Segment } from './camera'
 import { resolveEndpoint } from './transform'
 import { ghostAlphas as computeGhostAlphas } from './ghost-fade'
@@ -203,6 +203,8 @@ const STILL_DOTS = 6
 const ARROW_LENGTH = 3.5
 
 type Emphasis = 'lit' | 'dim' | 'normal'
+type Fade = 'recede' | 'dim' | 'lit' | null
+type Projector = ReturnType<typeof projector>
 
 /** Whether the filters let a word into the frame. The component reads it too, to frame what is shown. */
 export function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, forestOn: boolean, filters: FrameFilters): boolean {
@@ -215,8 +217,9 @@ export function isVisible(node: GraphNode, info: ForestNodeInfo | undefined, for
 // Fades move in steps of 0.05 (ghost-fade.ts), so only about 21 levels ever occur.
 // Remembering them keeps a ghost from costing an object per frame. The cap is for
 // unstepped input.
-const ghostLevels = new Map<number, ReturnType<typeof computeGhostAlphas>>()
-function ghostAlphas(fade: number): ReturnType<typeof computeGhostAlphas> {
+type GhostLevels = ReturnType<typeof computeGhostAlphas>
+const ghostLevels = new Map<number, GhostLevels>()
+function ghostAlphas(fade: number): GhostLevels {
   let levels = ghostLevels.get(fade)
   if (levels === undefined) {
     levels = computeGhostAlphas(fade)
@@ -226,14 +229,206 @@ function ghostAlphas(fade: number): ReturnType<typeof computeGhostAlphas> {
 }
 
 const round2 = (v: number) => Math.round(v * 100) / 100
+const round3 = (v: number) => Math.round(v * 1000) / 1000
+
+/** What one build reads for every word and line. */
+interface Scene {
+  input: FrameInput
+  forest: ReadonlyMap<string, ForestNodeInfo> | null
+  /** Null when nothing is lit. */
+  litSet: ReadonlySet<string> | null
+  reducedMotion: boolean
+}
+
+/** Share of a dropped mark's fade still to run at `time`: 1 when it starts, 0 when it is gone. */
+const fadeLeft = (time: number, until: number | undefined) => Math.min(1, Math.max(0, ((until ?? 0) - time) / FOREST_FADE_MS))
+const emphasisOf = (litSet: ReadonlySet<string> | null, pathKeys: readonly string[]): Emphasis =>
+  (!litSet ? 'normal' : pathKeys.some(k => litSet.has(k)) ? 'lit' : 'dim')
+
+/** A word's look. One object, filled for each word in turn, so a word costs no extra object. */
+interface WordLook {
+  colour: string
+  alpha: number
+  kind: NodeKind
+  fade: Fade
+}
+const wordLook: WordLook = { colour: DEFAULT_NODE_COLOUR, alpha: 1, kind: 'common', fade: null }
+
+/** The forest's look for a word, over the thesaurus look already in `look`. */
+function forestWordLook(info: ForestNodeInfo | undefined, central: boolean, s: Scene, look: WordLook): void {
+  if (!info) {
+    look.alpha = round2((s.litSet ? 0.18 : 0.55) * look.alpha)
+    if (!central) look.fade = s.litSet ? 'dim' : 'recede'
+    return
+  }
+  if (info.role === 'source') {
+    look.colour = NODE_COLOURS.central
+    look.alpha = 1
+    look.kind = 'forest-source'
+    return
+  }
+  const endpoint = info.role === 'endpoint'
+  look.colour = endpoint ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hop
+  look.kind = endpoint ? 'forest-endpoint' : 'forest-hop'
+  const e = emphasisOf(s.litSet, info.pathKeys)
+  look.alpha = info.stream === 'fading' ? round2(fadeLeft(s.input.time, info.fadeUntil)) : info.stream === 'pending' ? 0.7 : e === 'dim' ? 0.22 : 1
+  look.fade = e === 'normal' ? null : e
+}
+
+// A thesaurus ghost that is also a pending forest word now gets 0.75 here; today the ghost's inline
+// opacity wins. Rare, and accepted.
+/** The stylesheet's order: an unjudged label sits at 0.75 over any dimming, and a dropped one runs its fade. */
+function labelOpacityOf(info: ForestNodeInfo | undefined, fade: Fade, ghostLabel: number, s: Scene): number {
+  if (info?.stream === 'fading') return round3(fadeLeft(s.input.time, info.fadeUntil))
+  if (info?.stream === 'pending') return LABEL_PENDING
+  return round3(ghostLabel * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1))
+}
+
+/** The thesaurus look of a word: its rarity's colour, or gold for the central word, faded if it is a ghost. */
+function thesaurusLook(node: GraphNode, central: boolean, ghostAlpha: GhostLevels | null, look: WordLook): void {
+  const rarity = node.rarity ?? 'unusual'
+  look.colour = central ? NODE_COLOURS.central : RARITY_COLOURS[rarity] ?? DEFAULT_NODE_COLOUR
+  look.alpha = ghostAlpha?.node ?? 1
+  look.kind = central ? 'central' : rarity
+  look.fade = null
+}
+
+/** The word as drawn, or null when it is behind the viewer or has no real position. */
+function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, s: Scene, project: Projector, pos: Float32Array, at: Projected): DrawNode | null {
+  const role = info?.role
+  const val = role === 'endpoint' || role === 'hop' ? FOREST_NODE_VAL[role] : node.val
+  if (!project(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], NODE_REL_SIZE * Math.cbrt(val), at)) return null
+  const central = node.relationType === 'central'
+  const ghostAlpha = node.ghost ? ghostAlphas(s.input.ghostFades?.get(node.id) ?? 0) : null
+  const look = wordLook
+  thesaurusLook(node, central, ghostAlpha, look)
+  if (s.forest) forestWordLook(info, central, s, look)
+  const selectedId = s.input.selectedForestId
+  return {
+    id: node.id,
+    index: i,
+    x: at.x,
+    y: at.y,
+    depth: at.depth,
+    radius: Math.max(at.radius, MIN_MARK_RADIUS),
+    kind: look.kind,
+    label: node.word,
+    colour: look.colour,
+    opacity: look.alpha * NODE_OPACITY,
+    lit: look.fade === 'lit',
+    ghost: !!node.ghost,
+    selected: !!selectedId && info?.forestId === selectedId,
+    pressed: node.id === (s.input.pressedId ?? null),
+    pending: info?.stream === 'pending',
+    fading: info?.stream === 'fading',
+    mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
+    labelOpacity: labelOpacityOf(info, look.fade, ghostAlpha?.label ?? 1, s),
+    labelBox: null,
+  }
+}
+
+/** A line's look. One object, filled for each line in turn. */
+interface LineLook {
+  colour: string
+  alpha: number
+  width: number
+  particles: number
+  flicker: number | undefined
+  emphasis: Emphasis
+}
+const lineLook: LineLook = { colour: DEFAULT_NODE_COLOUR, alpha: 0.15, width: 1, particles: 0, flicker: undefined, emphasis: 'normal' }
+
+/** The look of a forest line: lit, dimmed, unjudged (flickering), dropped (fading) or kept. */
+function forestLineLook(link: GraphLink, m: MetaphorLinkInfo, s: Scene, look: LineLook): void {
+  const e = emphasisOf(s.litSet, m.pathKeys)
+  look.emphasis = e
+  look.width = e === 'lit' ? 2.4 : 1.1
+  look.colour = FOREST_COLOURS.branch
+  if (m.stream === 'pending') {
+    if (s.reducedMotion) {
+      look.alpha = 0.45
+      look.particles = STILL_DOTS
+    } else {
+      look.colour = FOREST_COLOURS.spark
+      look.alpha = 1
+      look.flicker = s.input.flicker?.get(flickerKey(link)) ?? 1
+    }
+  } else if (m.stream === 'fading') {
+    look.alpha = round2(0.85 * fadeLeft(s.input.time, m.fadeUntil))
+  } else {
+    look.alpha = e === 'lit' ? 1 : e === 'dim' ? 0.16 : 0.85
+    if (e === 'lit') look.colour = FOREST_COLOURS.spark
+    look.particles = s.reducedMotion ? 0 : e === 'lit' ? 4 : e === 'dim' ? 0 : 2
+  }
+}
+
+function lineLookOf(link: GraphLink, sourceId: string, targetId: string, s: Scene, look: LineLook): void {
+  look.colour = DEFAULT_NODE_COLOUR
+  look.alpha = 0.15
+  look.width = 1
+  look.particles = 0
+  look.flicker = undefined
+  look.emphasis = 'normal'
+  const m = link.metaphor
+  if (m) {
+    forestLineLook(link, m, s, look)
+    return
+  }
+  const fades = s.input.ghostFades
+  if (s.forest) look.alpha = link.ghost || s.litSet ? 0.03 : 0.05
+  else if (link.ghost) look.alpha = ghostAlphas(Math.max(fades?.get(sourceId) ?? -1, fades?.get(targetId) ?? -1, 0)).edge
+  if (link.ghost) look.width = 0.3
+}
+
+/** Everything a line needs from the build that is not the line itself. */
+interface LineContext {
+  s: Scene
+  layout: LayoutView
+  pos: Float32Array
+  allowed: Uint8Array
+  slot: Int32Array
+  cut: ReturnType<typeof segmentProjector>
+  seg: Segment
+}
+
+/** The line as drawn, or null when the filters hide it or no part of it is in front of the viewer. */
+function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null {
+  const { s, pos, seg } = c
+  const m = link.metaphor
+  if (m ? s.forest === null : s.input.filters.hiddenRelations.has(link.relationType)) return null
+  const sourceId = resolveEndpoint(link.source)
+  const targetId = resolveEndpoint(link.target)
+  const a = c.layout.indexOf(sourceId)
+  const b = c.layout.indexOf(targetId)
+  if (a < 0 || b < 0 || !c.allowed[a] || !c.allowed[b]) return null
+  if (!c.cut(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2], pos[3 * b], pos[3 * b + 1], pos[3 * b + 2], seg)) return null
+
+  const look = lineLook
+  lineLookOf(link, sourceId, targetId, s, look)
+  return {
+    a: c.slot[a],
+    b: c.slot[b],
+    link: li,
+    x1: seg.x1,
+    y1: seg.y1,
+    x2: seg.x2,
+    y2: seg.y2,
+    colour: look.colour,
+    opacity: look.alpha * LINK_OPACITY,
+    width: look.width,
+    label: m?.grounds,
+    lit: look.emphasis === 'lit',
+    arrow: s.reducedMotion && m ? ARROW_LENGTH : 0,
+    particles: look.particles,
+    particleSpeed: s.reducedMotion && m?.stream === 'pending' ? 0 : PARTICLE_SPEED,
+    flicker: look.flicker,
+  }
+}
 
 export function buildFrame(input: FrameInput): Frame {
   const { nodes, links, layout, filters, camera, time } = input
   const forest = input.forest ?? null
-  const litSet = input.lit && input.lit.size > 0 ? input.lit : null
-  const reducedMotion = input.reducedMotion ?? false
-  const fadeLeft = (until: number | undefined) => Math.min(1, Math.max(0, ((until ?? 0) - time) / FOREST_FADE_MS))
-  const emphasis = (pathKeys: readonly string[]): Emphasis => (!litSet ? 'normal' : pathKeys.some(k => litSet.has(k)) ? 'lit' : 'dim')
+  const s: Scene = { input, forest, litSet: input.lit && input.lit.size > 0 ? input.lit : null, reducedMotion: input.reducedMotion ?? false }
 
   const project = projector(camera)
   const pos = layout.positions()
@@ -247,131 +442,19 @@ export function buildFrame(input: FrameInput): Frame {
     const i = layout.indexOf(node.id)
     if (i < 0) continue
     allowed[i] = 1
-    const role = info?.role
-    const val = role === 'endpoint' || role === 'hop' ? FOREST_NODE_VAL[role] : node.val
-    if (!project(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], NODE_REL_SIZE * Math.cbrt(val), scratch)) continue
-
-    const rarity = node.rarity ?? 'unusual'
-    const central = node.relationType === 'central'
-    const base = central ? NODE_COLOURS.central : RARITY_COLOURS[rarity] ?? DEFAULT_NODE_COLOUR
-    const ghostAlpha = node.ghost ? ghostAlphas(input.ghostFades?.get(node.id) ?? 0) : null
-    let colour = base
-    let alpha = ghostAlpha?.node ?? 1
-    let kind: NodeKind = central ? 'central' : rarity
-    let fade: 'recede' | 'dim' | 'lit' | null = null
-    if (forest) {
-      if (!info) {
-        alpha = round2((litSet ? 0.18 : 0.55) * alpha)
-        if (!central) fade = litSet ? 'dim' : 'recede'
-      } else if (role === 'source') {
-        colour = NODE_COLOURS.central
-        alpha = 1
-        kind = 'forest-source'
-      } else {
-        colour = role === 'endpoint' ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hop
-        kind = role === 'endpoint' ? 'forest-endpoint' : 'forest-hop'
-        const e = emphasis(info.pathKeys)
-        alpha = info.stream === 'fading' ? round2(fadeLeft(info.fadeUntil)) : info.stream === 'pending' ? 0.7 : e === 'dim' ? 0.22 : 1
-        fade = e === 'normal' ? null : e
-      }
-    }
-    // A thesaurus ghost that is also a pending forest word now gets 0.75 here; today the ghost's inline
-    // opacity wins. Rare, and accepted.
-    // The stylesheet's order: an unjudged label sits at 0.75 over any dimming, and a dropped one runs its fade.
-    const labelOpacity = info?.stream === 'fading' ? Math.round(fadeLeft(info.fadeUntil) * 1000) / 1000
-      : info?.stream === 'pending' ? LABEL_PENDING
-        : Math.round((ghostAlpha?.label ?? 1) * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1) * 1000) / 1000
-    drawn.push({
-      id: node.id,
-      index: i,
-      x: scratch.x,
-      y: scratch.y,
-      depth: scratch.depth,
-      radius: Math.max(scratch.radius, MIN_MARK_RADIUS),
-      kind,
-      label: node.word,
-      colour,
-      opacity: alpha * NODE_OPACITY,
-      lit: fade === 'lit',
-      ghost: !!node.ghost,
-      selected: !!info && !!input.selectedForestId && info.forestId === input.selectedForestId,
-      pressed: input.pressedId != null && node.id === input.pressedId,
-      pending: info?.stream === 'pending',
-      fading: info?.stream === 'fading',
-      mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
-      labelOpacity,
-      labelBox: null,
-    })
+    const word = drawWord(node, i, info, s, project, pos, scratch)
+    if (word) drawn.push(word)
   }
   drawn.sort((p, q) => q.depth - p.depth)
 
   // Layout index to frame index, so a line finds its two words without a lookup by name.
   const slot = new Int32Array(layout.size).fill(-1)
   for (let k = 0; k < drawn.length; k++) slot[drawn[k].index] = k
+  const c: LineContext = { s, layout, pos, allowed, slot, cut: segmentProjector(camera), seg: { x1: 0, y1: 0, x2: 0, y2: 0 } }
   const edges: DrawEdge[] = []
-  const cut = segmentProjector(camera)
-  const seg: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
   for (let li = 0; li < links.length; li++) {
-    const link = links[li]
-    const m = link.metaphor
-    if (m ? forest === null : filters.hiddenRelations.has(link.relationType)) continue
-    const sourceId = resolveEndpoint(link.source)
-    const targetId = resolveEndpoint(link.target)
-    const a = layout.indexOf(sourceId)
-    const b = layout.indexOf(targetId)
-    if (a < 0 || b < 0 || !allowed[a] || !allowed[b]) continue
-    if (!cut(pos[3 * a], pos[3 * a + 1], pos[3 * a + 2], pos[3 * b], pos[3 * b + 1], pos[3 * b + 2], seg)) continue
-
-    let colour = DEFAULT_NODE_COLOUR
-    let alpha = 0.15
-    let width = 1
-    let particles = 0
-    let flicker: number | undefined
-    let e: Emphasis = 'normal'
-    if (m) {
-      e = emphasis(m.pathKeys)
-      width = e === 'lit' ? 2.4 : 1.1
-      colour = FOREST_COLOURS.branch
-      if (m.stream === 'pending') {
-        if (reducedMotion) {
-          alpha = 0.45
-          particles = STILL_DOTS
-        } else {
-          colour = FOREST_COLOURS.spark
-          alpha = 1
-          flicker = input.flicker?.get(flickerKey(link)) ?? 1
-        }
-      } else if (m.stream === 'fading') {
-        alpha = round2(0.85 * fadeLeft(m.fadeUntil))
-      } else {
-        alpha = e === 'lit' ? 1 : e === 'dim' ? 0.16 : 0.85
-        if (e === 'lit') colour = FOREST_COLOURS.spark
-        particles = reducedMotion ? 0 : e === 'lit' ? 4 : e === 'dim' ? 0 : 2
-      }
-    } else if (forest) {
-      alpha = link.ghost || litSet ? 0.03 : 0.05
-    } else if (link.ghost) {
-      alpha = ghostAlphas(Math.max(input.ghostFades?.get(sourceId) ?? -1, input.ghostFades?.get(targetId) ?? -1, 0)).edge
-    }
-    if (!m && link.ghost) width = 0.3
-    edges.push({
-      a: slot[a],
-      b: slot[b],
-      link: li,
-      x1: seg.x1,
-      y1: seg.y1,
-      x2: seg.x2,
-      y2: seg.y2,
-      colour,
-      opacity: alpha * LINK_OPACITY,
-      width,
-      label: m?.grounds,
-      lit: !!m && e === 'lit',
-      arrow: reducedMotion && m ? ARROW_LENGTH : 0,
-      particles,
-      particleSpeed: reducedMotion && m?.stream === 'pending' ? 0 : PARTICLE_SPEED,
-      flicker,
-    })
+    const line = drawLine(links[li], li, c)
+    if (line) edges.push(line)
   }
   return { time, nodes: drawn, edges, glow: input.glow ?? 'full' }
 }
