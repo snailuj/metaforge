@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { DrawEdge, DrawNode, Frame, GlowMethod, NodeKind } from '../frame'
-import { LABEL_STYLES, SELECT_RING, placeLabels, type MeasureText } from '../labels'
+import { GROUND, LABEL_STYLES, SELECT_RING, placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
 import { createCanvasLayer, type CanvasLayer } from './canvas2d'
 import { pick } from '../pick'
@@ -748,5 +748,69 @@ describe('Labels-Keep-Their-Ring-Clear: a selected label draws inside its box le
       expect(fill).toBeGreaterThan(i)
       expect(fill).toBeLessThan(text)
     }
+  })
+})
+
+/** Each fillText, with the state in force when it ran. */
+function textsPainted(log: unknown[][]) {
+  const state: Record<string, unknown> = { globalAlpha: 1 }
+  const out: Array<{ text: string; x: number; y: number; font: string; fill: string; alpha: number; align: string; at: number }> = []
+  log.forEach((e, at) => {
+    if (e[0] === '=') state[e[1] as string] = e[2]
+    else if (e[0] === 'fillText') {
+      out.push({
+        text: e[1] as string, x: e[2] as number, y: e[3] as number, at,
+        font: String(state.font), fill: String(state.fillStyle), alpha: state.globalAlpha as number, align: String(state.textAlign),
+      })
+    }
+  })
+  return out
+}
+
+// --colour-forest-ground in styles/tokens.css.
+const GROUND_INK = '#9fd9e6'
+
+describe('Forest-Looks-The-Same: a lit line\'s grounds are painted in their box, a row at a time, on a dark plate with a branch bar', () => {
+  it('paints each row centred in its box, in the ground font and colour, at full strength, after the marks', () => {
+    const { layer, main } = mounted()
+    const frame = richFrame(layer.measure)
+    const lit = frame.edges.find(e => e.lit)!
+    lit.label = ['slow to catch', 'and then stays alight for a very long while']
+    lit.groundAt = { x: 420, y: 150, depth: 200 }
+    placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
+    const box = lit.labelBox!
+    const rows = lit.labelRows!
+    expect(rows.length).toBeGreaterThan(2) // the long ground wrapped
+    const log = drawLog(layer, main, frame)
+    const painted = textsPainted(log).filter(t => rows.includes(t.text))
+    expect(painted.map(t => t.text)).toEqual(rows)
+    for (const t of painted) {
+      expect([t.font, t.fill, t.alpha, t.align]).toEqual([GROUND.font, GROUND_INK, 1, 'center'])
+      expect(t.x).toBeGreaterThan(box.x)
+      expect(t.x).toBeLessThan(box.x + box.w)
+      expect(t.y).toBeGreaterThan(box.y)
+      expect(t.y).toBeLessThan(box.y + box.h)
+    }
+    // Rows run down the box, one row height apart.
+    for (let k = 1; k < painted.length; k++) expect(painted[k].y - painted[k - 1].y).toBeCloseTo(GROUND.row, 6)
+    // The plate and the bar fill inside the box, before any of its text.
+    const { paths } = paintedPaths(log.slice(0, painted[0].at))
+    const plate = paths.find(p => p.op === 'fill' && p.points.length > 0 && p.points.every(([x, y]) => x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h))
+    expect(plate?.colour).toBe('rgba(8, 18, 30, 0.94)')
+    expect(log.slice(0, painted[0].at).some(e => e[0] === 'fillRect' && e[1] === box.x && e[3] === GROUND.bar)).toBe(true)
+    // Labels sit over marks: the first row comes after the last mark (the near word's arc).
+    const near = frame.nodes.find(n => n.id === 'near')!
+    const lastMark = log.findLastIndex(e => e[0] === 'arc' && e[1] === near.x && e[2] === near.y)
+    expect(painted[0].at).toBeGreaterThan(lastMark)
+  })
+
+  it('paints no grounds for a line with no box', () => {
+    const { layer, main } = mounted()
+    const frame = richFrame(layer.measure)
+    const lit = frame.edges.find(e => e.lit)!
+    lit.label = ['unseen ground']
+    lit.groundAt = null
+    placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
+    expect(textsPainted(drawLog(layer, main, frame)).some(t => t.text === 'unseen ground')).toBe(false)
   })
 })

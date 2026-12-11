@@ -4,6 +4,7 @@
 //
 // Order: lines (lit ones last), then word marks far to near, then labels at the
 // boxes label placement chose (labels.ts), so text is never under a line or a mark.
+// The grounds of lit lines go first among the labels.
 // Every drawn word paints its mark, a pill word too (the pill covers it).
 //
 // Extent: a mark paints inside its word's radius, strokes and rings included, so
@@ -20,7 +21,7 @@
 // cut at the near plane would take its scale from a point at the viewer's eye.
 // Thin flat lines are also the mockup's look. Depth reads from the fade instead.
 
-import type { DrawEdge, DrawNode, GlowMethod, Layer, NodeKind } from '../frame'
+import type { DrawEdge, DrawNode, Frame, GlowMethod, LabelBox, Layer, NodeKind } from '../frame'
 import { GROUND, LABEL_STYLES, SELECT_RING, type LabelKind, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, withAlpha } from '../colours'
 
@@ -53,6 +54,7 @@ const INK = {
   plate: 'rgba(8, 18, 30, 0.94)', // --colour-forest-label-bg-strong
   halo: 'rgba(10, 22, 36, 0.86)', // --colour-forest-label-bg
   branchDim: 'rgba(92, 200, 224, 0.4)', // --colour-forest-branch-dim
+  ground: '#9fd9e6', // --colour-forest-ground
 } as const
 
 /** Opacity left on the farthest mark and line, as a share of their own. */
@@ -64,6 +66,8 @@ const RING_GAP = 1
 /** How far a pressed pill's outline sits inside the pill, and its width. */
 const PRESS_INSET = 2.5
 const PRESS_WIDTH = 1.5
+/** Corner radius of the box the grounds sit in, CSS pixels. */
+const GROUND_RADIUS = 3
 /** Shortest arrowhead drawn, CSS pixels: the frame's 3.5 is too small to read flat. */
 const MIN_ARROW = 6
 /** Where along a line its arrowhead sits, as the old renderer placed it. */
@@ -99,8 +103,9 @@ const MAX_SPRITES = 64
 const TAU = Math.PI * 2
 const isCentre = (kind: NodeKind) => kind === 'central' || kind === 'forest-source'
 
-function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
-  const r = Math.min(h, w) / 2
+/** A box with rounded corners; a pill by default. */
+function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, radius = Math.min(h, w) / 2): void {
+  const r = Math.min(radius, h / 2, w / 2)
   c.beginPath()
   c.moveTo(x + r, y)
   c.arcTo(x + w, y, x + w, y + h, r)
@@ -201,6 +206,25 @@ function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number
   if (halo) c.strokeText(n.label, x + w - style.padX, mid)
   c.fillStyle = colour
   c.fillText(n.label, x + w - style.padX, mid)
+}
+
+/** A lit line's grounds, as the old renderer's .mf-ground-label: a dark plate with a branch bar down its start edge, a centred row per ground. */
+function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly string[]): void {
+  c.globalAlpha = 1
+  roundedBox(c, box.x, box.y, box.w, box.h, GROUND_RADIUS)
+  c.fillStyle = INK.plate
+  c.fill()
+  c.save()
+  c.clip()
+  c.fillStyle = FOREST_COLOURS.branch
+  c.fillRect(box.x, box.y, GROUND.bar, box.h)
+  c.restore()
+  c.font = GROUND.font
+  c.textAlign = 'center'
+  c.textBaseline = 'middle'
+  c.fillStyle = INK.ground
+  const mid = box.x + GROUND.bar + (box.w - GROUND.bar) / 2
+  for (let k = 0; k < rows.length; k++) c.fillText(rows[k], mid, box.y + GROUND.padTop + (k + 0.5) * GROUND.row)
 }
 
 const defaultContext = (canvas: HTMLCanvasElement) => canvas.getContext('2d')
@@ -348,6 +372,19 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     }
   }
 
+  /** Two passes, unlit then lit, so lit lines sit over the rest. */
+  function drawLines(c: CanvasRenderingContext2D, frame: Frame): void {
+    const nodes = frame.nodes
+    for (let pass = 0; pass < 2; pass++) {
+      const lit = pass === 1
+      for (const e of frame.edges) {
+        if (e.lit !== lit) continue
+        const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
+        if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
+      }
+    }
+  }
+
   function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, method: GlowMethod): void {
     const box = n.labelBox!
     const inset = n.selected ? SELECT_RING : 0
@@ -437,17 +474,11 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       c.save()
       c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
       c.clearRect(0, 0, width, height)
-      // Two passes, unlit then lit, so lit lines sit over the rest.
-      for (let pass = 0; pass < 2; pass++) {
-        const lit = pass === 1
-        for (const e of frame.edges) {
-          if (e.lit !== lit) continue
-          const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
-          if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
-        }
-      }
+      drawLines(c, frame)
       // A word at zero opacity is not drawn at all, rings and label included, as pick.ts skips it.
       for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
+      // Grounds before word labels: the old renderer kept lit words above them.
+      for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows)
       for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame.glow)
       c.restore()
     },
