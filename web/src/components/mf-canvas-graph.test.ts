@@ -255,31 +255,6 @@ describe('Return-To-Word', () => {
   })
 })
 
-// Rule: grade mode is retired. Its properties are taken and ignored, and the
-// first one set brings one warning, never more.
-describe('Grade-Mode-Deprecated', () => {
-  it('warns once, ignores grade properties and keeps drawing the browse graph', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    m = await mountCanvasGraph({ graphData: fire })
-    expect(warn).not.toHaveBeenCalled()
-    const seen = events(m.el, 'chain-selected', 'mf-node-select')
-    m.el.mode = 'grade'
-    m.el.gradeChains = [{ chain_signature: 's', chain: [] } as never]
-    await m.el.updateComplete
-    m.el.pathFilter = 'graded'
-    m.el.judgements = []
-    await m.el.updateComplete
-    m.frames.runUntilIdle()
-    expect(warn).toHaveBeenCalledTimes(1)
-    expect(String(warn.mock.calls[0][0])).toMatch(/grade mode is retired/)
-    expect(m.el.__test_frame!.nodes.map(n => n.id).sort()).toEqual(['blaze', 'ember', 'fire', 'flame'])
-    const at = screenOf(m.el, 'blaze')
-    tapAt(m.stage, at.x, at.y)
-    vi.advanceTimersByTime(300)
-    expect(seen.map(([name]) => name)).toEqual(['mf-node-select'])
-  })
-})
-
 // Rule: a physics module that will not load is logged and reaches the caller as
 // mf-graph-error; the element asks for no frames and shows no controls after it.
 describe('Load-Failure-Reaches-The-Caller', () => {

@@ -16,8 +16,6 @@
 // keeps the loop running until it reaches the end of its line (SPARK_MS). A
 // pointer move is picked against the last frame and draws only on a change.
 //
-// Grade mode is retired. Its properties are accepted and ignored, with one warning.
-//
 // STATE MACHINE (input.ts holds the approved pointer, tap, key and wheel machines)
 //
 // Load
@@ -80,7 +78,6 @@ import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/graph/types'
 import type { LabelSizeConfig } from '@/graph/label-layer'
-import type { ChainRecord, JudgementRecord } from '../types/grading'
 import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
@@ -240,14 +237,6 @@ export class MfCanvasGraph extends LitElement {
   @property({ attribute: false }) holdOnArrival = false
   /** Accepted for the contract; the canvas draws labels at fixed sizes (graph/labels.ts). */
   @property({ attribute: false }) labelSize: LabelSizeConfig | null = null
-  /** @deprecated Grade mode is retired; the canvas graph ignores it and warns once. */
-  @property({ attribute: false }) mode: 'browse' | 'grade' = 'browse'
-  /** @deprecated Grade mode is retired; ignored. */
-  @property({ attribute: false }) gradeChains: ChainRecord[] = []
-  /** @deprecated Grade mode is retired; ignored. */
-  @property({ attribute: false }) judgements: JudgementRecord[] = []
-  /** @deprecated Grade mode is retired; ignored. */
-  @property({ attribute: false }) pathFilter: 'both' | 'ungraded' | 'graded' = 'both'
 
   /** Set before the element connects; read once, when it first renders. */
   deps: Partial<CanvasGraphDeps> = {}
@@ -314,7 +303,6 @@ export class MfCanvasGraph extends LitElement {
   private qualityWindow: FrameTimer = createFrameTimer(MIN_SAMPLES)
   private qualityCount = 0
   private report: { physics: FrameTimer; draw: FrameTimer; count: number } | null = null
-  private gradeWarned = false
 
   /** Test hook: the last frame drawn. */
   get __test_frame(): Frame | null {
@@ -326,7 +314,7 @@ export class MfCanvasGraph extends LitElement {
     return this.layout
   }
 
-  /** The forest in force: none while it is hidden. Grade mode has none either. */
+  /** The forest in force: none while it is hidden. */
   private get activeForest(): ForestOverlay | null {
     return this.forestVisible ? this.forest : null
   }
@@ -497,7 +485,6 @@ export class MfCanvasGraph extends LitElement {
   }
 
   updated(changed: PropertyValues<this>): void {
-    this.warnIfGrade()
     if (!this.live) return
     if (changed.has('holdOnArrival') && this.layout) this.layout.holdOnArrival = this.holdOnArrival
     if (changed.has('graphData') || changed.has('forest') || changed.has('forestVisible')) this.streamAt = -Infinity
@@ -509,13 +496,6 @@ export class MfCanvasGraph extends LitElement {
     if (changed.has('loading') && !this.loading) this.layout?.releaseHeld('loading finished')
     this.hoverDirty = true
     this.requestDraw()
-  }
-
-  private warnIfGrade(): void {
-    if (this.gradeWarned) return
-    if (this.mode === 'browse' && this.gradeChains.length === 0 && this.judgements.length === 0 && this.pathFilter === 'both') return
-    this.gradeWarned = true
-    console.warn(`[${TAG}] grade mode is retired: mode, gradeChains, judgements and pathFilter are ignored`)
   }
 
   // --- Layout and camera ---

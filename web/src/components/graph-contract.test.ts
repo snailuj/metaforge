@@ -354,7 +354,7 @@ const drivers = [['old renderer (mf-force-graph)', oldDriver], ['new renderer (m
 
 function listen(el: EventTarget) {
   const seen: Array<[string, unknown]> = []
-  for (const name of ['mf-node-select', 'mf-node-navigate', 'mf-node-copy', 'mf-forest-hover', 'mf-forest-select', 'chain-selected']) {
+  for (const name of ['mf-node-select', 'mf-node-navigate', 'mf-node-copy', 'mf-forest-hover', 'mf-forest-select']) {
     el.addEventListener(name, e => seen.push([name, (e as CustomEvent).detail]))
   }
   return seen
@@ -623,17 +623,6 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       const seen = listen(g.el)
       g.clickBackground()
       expect(seen).toEqual([])
-    })
-
-    it('chain-selected: never sent while browsing, whatever is clicked', async () => {
-      const c = withForest()
-      g = await make({ graphData: c.data, forest: c.overlay })
-      const seen = listen(g.el)
-      g.click('syn:tolerance')
-      g.click('keloid')
-      g.clickLink('lake sediment', 'varve')
-      expect(seen.filter(([name]) => name === 'chain-selected')).toEqual([])
-      expect(seen.filter(([name]) => name !== 'mf-forest-hover').length).toBe(3)
     })
   })
 })
