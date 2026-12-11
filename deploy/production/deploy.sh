@@ -8,6 +8,15 @@
 #
 # Usage: ./deploy.sh
 #
+# The physics engine for the canvas renderer is built from source when the Rust toolchain
+# pinned in web/physics-wasm/rust-toolchain.toml is installed for the user running this.
+# Without it the deploy warns and carries on: the canvas renderer is off by default (it
+# needs localStorage mf-canvas-graph set to 1), so only that renderer will not load. To
+# build it, set up the toolchain once as that user (as in deploy/staging/README.md):
+#   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+#   . "$HOME/.cargo/env"
+#   cd web/physics-wasm && rustup show     # installs the pinned toolchain and wasm target
+#
 # Rollback to the last unit that ran as agent (65138329), run from the worktree root.
 # This deploy hands /var/lib/metaforge to metaforge, and the agent unit cannot open
 # the ledger there until it is given back, so ownership is restored first:
@@ -22,6 +31,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/api-host.sh
 . "${SCRIPT_DIR}/../lib/api-host.sh"
+# shellcheck source=../lib/wasm-host.sh
+. "${SCRIPT_DIR}/../lib/wasm-host.sh"
 WORKTREE="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 CADDY_SNIPPETS="/etc/caddy/conf.d"
 DOMAIN="metaforge.julianit.me"
@@ -50,6 +61,8 @@ echo ""
 echo "--- Build frontend ---"
 cd "${WORKTREE}/web"
 npm ci --prefer-offline
+# Before the build, which bundles the physics module only if it is there.
+build_wasm_or_warn "${WORKTREE}/web"
 npm run build
 echo ""
 

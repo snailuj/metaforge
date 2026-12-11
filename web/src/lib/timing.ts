@@ -38,8 +38,12 @@ export function makeTimer(
   }
 }
 
-export const startTimer: StartTimer = makeTimer(timingEnabled({
+/** The timing flag as read at load. Code that keeps its own timings (the canvas
+ *  graph's frame timer) checks it so it does nothing while timing is off. */
+export const timingOn: boolean = timingEnabled({
   prod: import.meta.env.PROD,
   envFlag: import.meta.env.VITE_MF_TIMING,
   stored: () => localStorage.getItem(STORAGE_KEY),
-}))
+})
+
+export const startTimer: StartTimer = makeTimer(timingOn)

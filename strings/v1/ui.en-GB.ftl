@@ -54,6 +54,12 @@ undo-action = Undo
 undo-recentred = Re-centred on { $word }
 undo-started-over = Started afresh at { $word }
 
+## Canvas graph (the mf-canvas-graph renderer)
+graph-label = Word graph
+graph-keys = Drag to look around. Move with W, A, S and D or the arrow keys. Hold Shift and press an arrow key to turn. Every word is also listed in the panel.
+graph-return = Return to { $word }
+graph-load-failed = The graph could not load. Reload the page to try again.
+
 ## Metaphor forest panel
 forest-heading = Metaphor forest
 forest-intro = Grow fresh metaphors for “{ $word }”. Each one is a path of shared qualities, drawn on the graph.

@@ -32,3 +32,35 @@ export function ghostAlphas(fade: number): { node: number; label: number; edge: 
     edge: lerp(0.04, 0.15, fade),
   }
 }
+
+interface Point { x: number; y: number; z: number }
+const scratch: Point = { x: 0, y: 0, z: 0 }
+
+/**
+ * Each placed ghost's fade for an eye at `eye`, by id, or null when every ghost
+ * is on the same step as in `previous` (and none came or went). `at` writes a
+ * word's position into `out` and returns false for a word not placed yet, so a
+ * renderer can read positions from wherever it keeps them. `into` is cleared and
+ * filled, so a caller that keeps two maps and swaps them allocates nothing; it
+ * must not be `previous`, which is read while it fills. O(n).
+ */
+export function ghostFadesFor<T extends { id: string; ghost?: boolean }>(
+  nodes: Iterable<T>,
+  at: (node: T, out: Point) => boolean,
+  eye: Point,
+  refDistance: number,
+  previous: ReadonlyMap<string, number>,
+  into: Map<string, number> = new Map(),
+): Map<string, number> | null {
+  if (into === previous) throw new Error('ghostFadesFor: the map to fill must not be the previous one')
+  const fades = into
+  fades.clear()
+  let changed = false
+  for (const n of nodes) {
+    if (!n.ghost || !at(n, scratch)) continue
+    const fade = ghostFade(Math.hypot(scratch.x - eye.x, scratch.y - eye.y, scratch.z - eye.z), refDistance)
+    fades.set(n.id, fade)
+    if (previous.get(n.id) !== fade) changed = true
+  }
+  return changed || fades.size !== previous.size ? fades : null
+}

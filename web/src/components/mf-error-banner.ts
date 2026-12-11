@@ -19,7 +19,7 @@ export class MfErrorBanner extends LitElement {
 
     render() {
         if (!this.message) return html``;
-        return html`<div class="banner ${this.level}">${this.message}</div>`;
+        return html`<div class="banner ${this.level}" role="alert">${this.message}</div>`;
     }
 }
 
