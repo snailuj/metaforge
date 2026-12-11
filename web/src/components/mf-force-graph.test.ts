@@ -836,6 +836,17 @@ describe('Sparks-Run-Their-Line', () => {
     expect(ran).toBeGreaterThanOrEqual(3)
   })
 
+  // Rule: a spark that has run its line is forgotten, so the record does not grow while the forest is open.
+  it('forgets a spark once SPARK_MS has passed with no new spell throwing one', async () => {
+    const clock = { t: 5000 }
+    const rolls = [0.5, 0.5, 0.1] // one spark, then none
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => rolls.shift() ?? 0.5 } })
+    const sparks = (m.el as unknown as { sparks: Map<string, number[]> }).sparks
+    expect(sparks.size).toBe(1) // the baseline is real: a spark is on record
+    screen(m, clock, SPARK_MS + 500)
+    expect(sparks.size).toBe(0)
+  })
+
   it('drops the sparks of a line once it is judged', async () => {
     const clock = { t: 5000 }
     m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => 0.1 } })
