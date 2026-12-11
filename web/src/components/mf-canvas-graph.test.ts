@@ -3,6 +3,7 @@ import type { GraphData } from '@/graph/types'
 import { FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
+import { SPARK_MS } from '@/graph/frame'
 
 vi.mock('@/lib/strings', () => ({
   getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
@@ -666,8 +667,9 @@ const streamOnly = () => ({ byNodeId: new Map(), nodeIdByForestId: new Map(), fo
 
 // Rule: a resting graph redraws only when what it shows changes. An unjudged
 // link's flicker changes at most once a stream tick, so it is drawn no more
-// often; a pointer moving over the graph is picked against the last frame and
-// draws only when the word or line under it changes.
+// often while no spark runs along it (Sparks-Run-Their-Line has those); a
+// pointer moving over the graph is picked against the last frame and draws
+// only when the word or line under it changes.
 describe('Rest-Draws-Only-On-Change', () => {
   /** A 60 Hz screen for `ms`: the clock and timers move 16 ms, then any frame asked for runs. */
   function screen(mm: Mounted, clock: { t: number }, ms: number): void {
@@ -680,7 +682,8 @@ describe('Rest-Draws-Only-On-Change', () => {
 
   it('draws an unjudged link about once per stream tick, not every frame, and stops waking once the forest is hidden', async () => {
     const clock = { t: 5000 }
-    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t } })
+    // Every roll 0.5: spells of 160 ms, and no spark (thrown below 0.35).
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => 0.5 } })
     screen(m, clock, 500)
     const draws = m.drawn.draws
     screen(m, clock, 1000)
@@ -709,7 +712,7 @@ describe('Rest-Draws-Only-On-Change', () => {
 
   it('clears the flicker wake-up when removed', async () => {
     const clock = { t: 5000 }
-    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t } })
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => 0.5 } })
     screen(m, clock, 300)
     m.el.remove()
     expect(vi.getTimerCount()).toBe(0)
@@ -818,5 +821,72 @@ describe('Ghost-Label-Shows-On-Hover', () => {
     m.frames.runUntilIdle()
     expect(ghost().labelOpacity).toBe(faded)
     expect(ghost().labelBox).toBeNull()
+  })
+})
+
+// Rule: a new flicker spell on an unjudged line may throw a spark, as the old
+// renderer's emitParticle did; the spark runs the line once, frame by frame,
+// and is dropped when the line is judged. Reduced motion throws none.
+describe('Sparks-Run-Their-Line', () => {
+  function screen(mm: Mounted, clock: { t: number }, ms: number): number {
+    let ran = 0
+    for (let t = 0; t < ms; t += 16) {
+      clock.t += 16
+      vi.advanceTimersByTime(16)
+      if (mm.frames.pending) {
+        mm.frames.run(1)
+        ran++
+      }
+    }
+    return ran
+  }
+  const sparksNow = (mm: Mounted) => mm.el.__test_frame!.edges.find(e => e.sparks)?.sparks ?? []
+
+  it('runs a thrown spark along the line every frame until it reaches the far end, then rests between spells', async () => {
+    const clock = { t: 5000 }
+    // The first spell throws a spark (its third roll is under 0.35); no spell after it does.
+    const rolls = [0.5, 0.5, 0.1]
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => rolls.shift() ?? 0.5 } })
+    expect(sparksNow(m)).toEqual([0])
+    // In flight: a frame on every 16 ms of screen, and the spark moves on.
+    expect(screen(m, clock, 1000)).toBeGreaterThanOrEqual(60)
+    const halfway = sparksNow(m)[0]
+    expect(halfway).toBeGreaterThan(0.2)
+    expect(halfway).toBeLessThan(1)
+    // It reaches the far end and is gone; then only the flicker spells draw.
+    screen(m, clock, SPARK_MS)
+    expect(sparksNow(m)).toEqual([])
+    const ran = screen(m, clock, 1000)
+    expect(ran).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
+    expect(ran).toBeGreaterThanOrEqual(3)
+  })
+
+  it('drops the sparks of a line once it is judged', async () => {
+    const clock = { t: 5000 }
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => 0.1 } })
+    screen(m, clock, 300)
+    expect(sparksNow(m).length).toBeGreaterThan(0)
+    m.el.graphData = judging('kept')
+    await m.el.updateComplete
+    screen(m, clock, 200)
+    expect(m.el.__test_frame!.edges.every(e => !e.sparks || e.sparks.length === 0)).toBe(true)
+    // Judged again as unjudged, nothing from before comes back.
+    m.el.graphData = judging('pending')
+    await m.el.updateComplete
+    m.frames.run(1)
+    expect(sparksNow(m).every(t => t === 0)).toBe(true)
+  })
+
+  it('throws none under reduced motion', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    try {
+      const clock = { t: 5000 }
+      m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => 0.1 } })
+      screen(m, clock, 1000)
+      expect(m.el.__test_frame!.edges.some(e => e.sparks && e.sparks.length > 0)).toBe(false)
+      expect(m.frames.pending).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

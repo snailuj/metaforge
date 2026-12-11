@@ -12,7 +12,9 @@
 // (the layout ticks, the camera flies, a direction key is held, sparks or a fade
 // run). Otherwise a change asks for one frame and the canvas rests. An unjudged
 // link's flicker changes only when a spell ends, so a timer wakes the loop then;
-// a pointer move is picked against the last frame and draws only on a change.
+// a new spell may throw a spark, as the old renderer's emitParticle did, which
+// keeps the loop running until it reaches the end of its line (SPARK_MS). A
+// pointer move is picked against the last frame and draws only on a change.
 //
 // Grade mode is retired. Its properties are accepted and ignored, with one warning.
 //
@@ -76,14 +78,14 @@
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
-import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
+import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/graph/types'
 import type { LabelSizeConfig } from '@/graph/label-layer'
 import type { ChainRecord, JudgementRecord } from '../types/grading'
 import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
 import { createCamera, fitDistance, flyTo, look, move, resize, step, type Camera, type Vec3 } from '@/graph/camera'
-import { buildFrame, isVisible, type Frame, type FrameFilters, type FrameInput, type GlowMethod } from '@/graph/frame'
+import { buildFrame, flickerKey, isVisible, SPARK_MS, type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod } from '@/graph/frame'
 import { placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
 import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/render/quality'
@@ -114,6 +116,8 @@ export interface CanvasGraphDeps {
   pixelRatio(): number
   /** The timing flag (lib/timing.ts): with it off the frame timer does nothing. */
   timing: boolean
+  /** The flicker's dice (graph/flicker.ts). Tests pass a script. */
+  random(): number
 }
 
 /** The physics module Vite bundles beside this chunk; `npm run build:wasm` makes it. */
@@ -129,7 +133,11 @@ const defaultDeps = (): CanvasGraphDeps => ({
   now: () => performance.now(),
   pixelRatio: () => window.devicePixelRatio || 1,
   timing: timingOn,
+  random: Math.random,
 })
+
+/** A line with sparks moving along it, so the picture changes every frame. */
+const sparkles = (e: DrawEdge) => (e.particles > 0 && e.particleSpeed > 0) || (e.sparks !== undefined && e.sparks.length > 0)
 
 const TAG = 'mf-canvas-graph'
 // The old renderer's flight times: a re-centre and a zoomToFit.
@@ -284,6 +292,8 @@ export class MfCanvasGraph extends LitElement {
 
   private spells: ReadonlyMap<string, FlickerSpell> = new Map()
   private flickerAlpha: ReadonlyMap<string, number> = new Map()
+  /** When each spark still running was thrown, by flickerKey; only unjudged links keep theirs. */
+  private sparks = new Map<string, number[]>()
   private streamAt = -Infinity
   /** Wakes a resting loop when the next flicker spell ends. */
   private streamTimer: ReturnType<typeof setTimeout> | null = null
@@ -792,7 +802,7 @@ export class MfCanvasGraph extends LitElement {
     // A frame drawn above its rung would mislead the quality steps.
     this.recordTimes(physicsMs, drawMs, glow === this.quality.glow)
 
-    if (frame.edges.some(e => e.particles > 0 && e.particleSpeed > 0)) moving = true
+    if (frame.edges.some(sparkles)) moving = true
     if (moving) {
       this.requestDraw()
     } else {
@@ -809,17 +819,35 @@ export class MfCanvasGraph extends LitElement {
         this.spells = new Map()
         this.flickerAlpha = new Map()
       }
+      this.sparks.clear()
       return false
     }
     const links = this.graphData.links
     if (!this.reducedMotion && now - this.streamAt >= STREAM_TICK_MS) {
-      this.spells = stepFlicker(links, this.spells, now).spells
+      const step = stepFlicker(links, this.spells, now, this.d.random)
+      this.spells = step.spells
       const alpha = new Map<string, number>()
       for (const [key, spell] of this.spells) alpha.set(key, spell.alpha)
       this.flickerAlpha = alpha
       this.streamAt = now
+      this.keepSparks(step.sparks, now)
     }
     return links.some(l => l.metaphor?.stream === 'fading' && (l.metaphor.fadeUntil ?? 0) > now)
+  }
+
+  /** Add the sparks this step threw, and forget any that ran out or whose link is no longer unjudged. */
+  private keepSparks(thrown: readonly GraphLink[], now: number): void {
+    for (const [key, times] of this.sparks) {
+      const running = this.spells.has(key) ? times.filter(t => now - t < SPARK_MS) : []
+      if (running.length > 0) this.sparks.set(key, running)
+      else this.sparks.delete(key)
+    }
+    for (const link of thrown) {
+      const key = flickerKey(link)
+      const times = this.sparks.get(key)
+      if (times) times.push(now)
+      else this.sparks.set(key, [now])
+    }
   }
 
   /** An unjudged link's flicker changes only when a spell ends, so a resting loop
@@ -863,6 +891,7 @@ export class MfCanvasGraph extends LitElement {
     input.selectedForestId = this.forestSelectedId
     input.ghostFades = this.ghostFades
     input.flicker = this.flickerAlpha
+    input.sparks = this.sparks
     input.reducedMotion = this.reducedMotion
     input.pressedId = this.pressedId
     input.hoverId = this.hoverId
