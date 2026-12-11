@@ -21,7 +21,7 @@
 // Thin flat lines are also the mockup's look. Depth reads from the fade instead.
 
 import type { DrawEdge, DrawNode, GlowMethod, Layer, NodeKind } from '../frame'
-import { LABEL_STYLES, SELECT_RING, type MeasureText } from '../labels'
+import { GROUND, LABEL_STYLES, SELECT_RING, type LabelKind, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, withAlpha } from '../colours'
 
 /** An offscreen surface for a pre-drawn glow. */
@@ -218,7 +218,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   const getContext = options.context ?? defaultContext
   const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
   const sprites = new Map<number, SpriteTarget>()
-  const widths = new Map<NodeKind, Map<string, number>>()
+  const widths = new Map<LabelKind, Map<string, number>>()
   const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
   // A width measured in a fallback font is wrong once the web font arrives.
   const forgetWidths = () => {
@@ -239,7 +239,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   // A missing end is behind the viewer, so nearer than any drawn word.
   const endFade = (nodes: readonly DrawNode[], i: number) => (i >= 0 ? fade(nodes[i].depth) : 1)
 
-  function measure(text: string, kind: NodeKind): number {
+  function measure(text: string, kind: LabelKind): number {
     if (!ctx) throw new Error('canvas layer: measure called before mount')
     let byText = widths.get(kind)
     if (!byText) {
@@ -248,7 +248,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     }
     let w = byText.get(text)
     if (w === undefined) {
-      ctx.font = LABEL_STYLES[kind].font
+      ctx.font = kind === 'ground' ? GROUND.font : LABEL_STYLES[kind].font
       w = ctx.measureText(text).width
       byText.set(text, w)
     }

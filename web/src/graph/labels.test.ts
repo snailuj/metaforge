@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import type { DrawNode, Frame, LabelBox, NodeKind } from './frame'
-import { LABEL_GAP, placeLabels, SELECT_RING, type MeasureText } from './labels'
+import type { DrawEdge, DrawNode, Frame, LabelBox, NodeKind } from './frame'
+import { GROUND, LABEL_GAP, placeLabels, SELECT_RING, type MeasureText } from './labels'
 
 const KINDS: NodeKind[] = ['common', 'unusual', 'rare', 'forest-endpoint', 'forest-hop']
 const PILLS = new Set<NodeKind>(['central', 'forest-source', 'forest-endpoint'])
@@ -406,5 +406,129 @@ describe('Labels-Never-Overlap: a selected word\'s box holds its selection ring,
       expect(c.x + c.w / 2).toBeCloseTo(p.x + p.w / 2 + (kind === 'common' || kind === 'forest-hop' ? SELECT_RING : 0))
       expect(c.y + c.h / 2).toBeCloseTo(p.y + p.h / 2)
     }
+  })
+})
+
+// --- Grounds: the shared qualities written along a lit forest line ---
+
+function groundEdge(over: Partial<DrawEdge> = {}): DrawEdge {
+  return {
+    a: -1, b: -1, link: 0, x1: 0, y1: 0, x2: 0, y2: 0, colour: '#e8fbff', opacity: 0.6, width: 2.4,
+    label: ['heat'], lit: true, arrow: 0, particles: 4, particleSpeed: 0.00027, groundAt: { x: 300, y: 300, depth: 100 }, ...over,
+  }
+}
+
+const GROUND_WORDS = ['slow', 'burns', 'through', 'cold', 'iron', 'and', 'stays', 'viable', 'for', 'centuries']
+/** A random ground: one to six words, so some fit a row and some must wrap. */
+function randomGround(rand: () => number): string {
+  const n = 1 + Math.floor(rand() * 6)
+  return Array.from({ length: n }, () => GROUND_WORDS[Math.floor(rand() * GROUND_WORDS.length)]).join(' ')
+}
+
+/** A random frame as randomFrame gives, plus lines: some lit with grounds, some lit without, some unlit. */
+function frameWithGrounds(seed: number, words: number, lines: number, w: number, h: number): Frame {
+  const frame = randomFrame(seed, words, w, h)
+  const rand = mulberry32(seed * 7919)
+  for (let i = 0; i < lines; i++) {
+    const lit = rand() < 0.7
+    const grounds = rand() < 0.9 ? Array.from({ length: 1 + Math.floor(rand() * 3) }, () => randomGround(rand)) : []
+    const anchor = { x: rand() * w, y: rand() * h, depth: 10 + rand() * 500 }
+    frame.edges.push(groundEdge({ link: i, lit, label: grounds, groundAt: lit && grounds.length ? anchor : null }))
+  }
+  return frame
+}
+
+const drawnBoxes = (frame: Frame) => [
+  ...frame.nodes.flatMap(n => (n.labelBox ? [n.labelBox] : [])),
+  ...frame.edges.flatMap(e => (e.labelBox ? [e.labelBox] : [])),
+]
+
+describe('Forest-Looks-The-Same: a lit line shows its grounds, each on its own row, clear of every other label', () => {
+  it('draws the grounds of every lit line, and of no other, with no two labels closer than the gap', () => {
+    let grounds = 0
+    let wrapped = 0
+    for (let seed = 1; seed <= 200; seed++) {
+      const crowded = seed % 3 === 0
+      const frame = crowded ? frameWithGrounds(seed, 40, 20, 360, 360) : frameWithGrounds(seed, 5 + (seed % 40), 1 + (seed % 12), 1200, 800)
+      placeLabels(frame, measure)
+      expect(crowdedPairs(drawnBoxes(frame))).toBe(0)
+      for (const e of frame.edges) {
+        const shows = e.lit && !!e.groundAt && (e.label?.length ?? 0) > 0
+        // No viewport, and every frame far smaller than the slide's reach, so lit grounds always find room.
+        expect(!!e.labelBox, `line ${e.link} of seed ${seed}`).toBe(shows)
+        if (!shows) {
+          expect(e.labelRows ?? null).toBeNull()
+          continue
+        }
+        const rows = e.labelRows!
+        // Wrapping only breaks between words: each ground reads the same, row after row.
+        let r = 0
+        for (const ground of e.label!) {
+          const words = ground.split(' ')
+          const taken: string[] = []
+          while (taken.length < words.length) taken.push(...rows[r++].split(' '))
+          expect(taken).toEqual(words)
+        }
+        expect(r).toBe(rows.length)
+        for (const row of rows) {
+          const width = measure(row, 'ground')
+          if (row.includes(' ')) expect(width).toBeLessThanOrEqual(GROUND.maxWidth)
+          expect(e.labelBox!.w).toBeGreaterThanOrEqual(width + 2 * GROUND.padX + GROUND.bar)
+        }
+        expect(e.labelBox!.h).toBeCloseTo(rows.length * GROUND.row + GROUND.padTop + GROUND.padBottom, 6)
+        if (rows.length > e.label!.length) wrapped++
+        grounds++
+      }
+    }
+    expect(grounds).toBeGreaterThan(500)
+    expect(wrapped).toBeGreaterThan(50)
+  })
+
+  it('hangs the grounds below their anchor, centred on it, where the old renderer hung them', () => {
+    const e = groundEdge({ label: ['heat', 'slow burn'] })
+    const frame: Frame = { time: 0, nodes: [], edges: [e], glow: 'full' }
+    placeLabels(frame, measure, null, { viewport: { width: 800, height: 600 } })
+    const b = e.labelBox!
+    expect(b.x + b.w / 2).toBeCloseTo(300, 6)
+    expect(b.y).toBeCloseTo(300 + b.h / 2, 6)
+    expect(e.labelRows).toEqual(['heat', 'slow burn'])
+  })
+
+  it('ranks grounds after lit words and before the selected, hovered and plain words', () => {
+    const viewport = { width: 800, height: 600 }
+    for (const rival of ['lit', 'selected', 'hovered', 'plain'] as const) {
+      const hoverId = rival === 'hovered' ? 'rival' : null
+      const make = () => ({
+        word: node({
+          id: 'rival', kind: rival === 'lit' ? 'forest-hop' : 'common', label: 'rivalrivalrival', x: 300, y: 320, depth: 5, radius: 1,
+          lit: rival === 'lit', selected: rival === 'selected',
+        }),
+        line: groundEdge({ label: ['groundgroundground'], groundAt: { x: 300, y: 300, depth: 100 } }),
+      })
+      // Alone, each takes its first spot, and those two spots clash: the baseline for the contest.
+      const alone = make()
+      placeLabels({ time: 0, nodes: [alone.word], edges: [], glow: 'full' }, measure, hoverId, { viewport })
+      placeLabels({ time: 0, nodes: [], edges: [alone.line], glow: 'full' }, measure, hoverId, { viewport })
+      expect(crowdedPairs([alone.word.labelBox!, alone.line.labelBox!]), rival).toBe(1)
+
+      const both = make()
+      placeLabels({ time: 0, nodes: [both.word], edges: [both.line], glow: 'full' }, measure, hoverId, { viewport })
+      // The higher ranked keeps its first spot; the other moves or gives way.
+      const [winner, loser] = rival === 'lit' ? ['word', 'line'] as const : ['line', 'word'] as const
+      expect(both[winner].labelBox, `${rival}: ${winner} keeps its spot`).toEqual(alone[winner].labelBox)
+      expect(both[loser].labelBox, `${rival}: ${loser} moves`).not.toEqual(alone[loser].labelBox)
+      expect(crowdedPairs(drawnBoxes({ time: 0, nodes: [both.word], edges: [both.line], glow: 'full' }))).toBe(0)
+    }
+  })
+
+  it('gives way when its anchor is off screen, and keeps every drawn box on screen', () => {
+    const viewport = { width: 800, height: 600 }
+    const off = groundEdge({ groundAt: { x: -200, y: 300, depth: 100 } })
+    const on = groundEdge({ link: 1, groundAt: { x: 790, y: 590, depth: 100 }, label: ['near the corner'] })
+    const frame: Frame = { time: 0, nodes: [], edges: [off, on], glow: 'full' }
+    placeLabels(frame, measure, null, { viewport })
+    expect(off.labelBox).toBeNull()
+    const b = on.labelBox!
+    expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= 800 && b.y + b.h <= 600).toBe(true)
   })
 })
