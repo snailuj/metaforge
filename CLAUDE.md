@@ -110,8 +110,8 @@ cd api && go test ./...
 # Python (from repo root)
 source .venv/bin/activate && python -m pytest data-pipeline/scripts/ -v
 
-# Frontend (from web/)
-cd web && npm test
+# Frontend (from web/); the bundle test needs the compiled physics module
+cd web && npm run build:wasm && npm test
 ```
 
 ### Dev Servers

@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import { build, type Rollup } from 'vite'
 import { resolve } from 'path'
+import { requireWasm } from '../../e2e/global-setup'
 
 type Chunk = Rollup.OutputChunk
 type Asset = Rollup.OutputAsset
@@ -13,6 +14,7 @@ let chunks: Chunk[] = []
 let assets: Asset[] = []
 
 beforeAll(async () => {
+  requireWasm()
   const out = await build({
     root: resolve(__dirname, '../..'),
     logLevel: 'silent',
