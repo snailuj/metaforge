@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GraphData } from '@/graph/types'
-import { FOREST_RING } from '@/graph/forest'
+import { FOREST_FADE_MS, FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
 import { SPARK_MS } from '@/graph/frame'
@@ -888,5 +888,34 @@ describe('Sparks-Run-Their-Line', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+// Rule: a dropped word fades out frame by frame, then the graph rests, whether
+// or not a dropped line fades with it.
+describe('Dropped-Words-Fade', () => {
+  it('draws a dropped word fainter each frame until it is gone, then rests', async () => {
+    const clock = { t: 5000 }
+    const data: GraphData = { nodes: [...fire.nodes, { id: 'ash', word: 'ash', relationType: 'metaphor', val: 2, order: 1 }], links: fire.links }
+    const fadeUntil = clock.t + FOREST_FADE_MS
+    const forest = {
+      byNodeId: new Map([['ash', { role: 'hop', forestId: 'ash', depth: 1, pathKeys: [], live: false, stream: 'fading', fadeUntil }]]),
+      nodeIdByForestId: new Map([['ash', 'ash']]),
+      forest: null,
+    }
+    m = await mountCanvasGraph({ graphData: data, forest: forest as never }, { deps: { now: () => clock.t } })
+    const ash = () => m!.el.__test_frame!.nodes.find(n => n.id === 'ash')?.opacity ?? 0
+    const seen: number[] = [ash()]
+    expect(seen[0]).toBeGreaterThan(0.8)
+    while (clock.t < fadeUntil + 200) {
+      clock.t += 16
+      if (m.frames.pending) m.frames.run(1)
+      seen.push(ash())
+    }
+    // It faded through many steps, never brightening, to nothing.
+    expect(new Set(seen).size).toBeGreaterThan(20)
+    for (let k = 1; k < seen.length; k++) expect(seen[k]).toBeLessThanOrEqual(seen[k - 1])
+    expect(seen[seen.length - 1]).toBe(0)
+    expect(m.frames.pending).toBe(0)
   })
 })

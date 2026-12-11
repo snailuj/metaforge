@@ -812,7 +812,8 @@ export class MfCanvasGraph extends LitElement {
   }
 
   /** Steps the flicker no more often than the old renderer did. True while a
-   *  fade runs, which changes every frame. Reduced motion flickers nothing. */
+   *  dropped word or line fades, which changes every frame. Reduced motion
+   *  flickers nothing. */
   private stepStream(now: number): boolean {
     if (!this.activeForest) {
       if (this.spells.size > 0) {
@@ -832,7 +833,13 @@ export class MfCanvasGraph extends LitElement {
       this.streamAt = now
       this.keepSparks(step.sparks, now)
     }
-    return links.some(l => l.metaphor?.stream === 'fading' && (l.metaphor.fadeUntil ?? 0) > now)
+    return links.some(l => l.metaphor?.stream === 'fading' && (l.metaphor.fadeUntil ?? 0) > now) || this.wordFading(now)
+  }
+
+  /** A dropped word still fading out. A word can fade with no line of its own fading, so lines alone do not say. */
+  private wordFading(now: number): boolean {
+    for (const info of this.activeForest?.byNodeId.values() ?? []) if (info.stream === 'fading' && (info.fadeUntil ?? 0) > now) return true
+    return false
   }
 
   /** Add the sparks this step threw, and forget any that ran out or whose link is no longer unjudged. */
