@@ -17,6 +17,7 @@
 //   linkDirectionalArrowLength           -> DrawEdge.arrow (likewise flat CSS pixels)
 //   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each) and .groundAt (where they hang)
 //   the flicker map behind linkColor     -> DrawEdge.flicker
+//   emitParticle on a new flicker spell  -> DrawEdge.sparks
 //   forestLit / emphasis()               -> DrawNode.lit, DrawEdge.lit and the dimming of both
 //
 // Link ends: a line is listed when both words pass the filters and at least one
@@ -138,6 +139,8 @@ export interface DrawEdge {
   particleSpeed: number
   /** Current brightness, 0 to 1, of a link still being judged: multiply it into `opacity`. Absent on every other link. */
   flicker?: number
+  /** Single sparks the flicker threw along a link still being judged, as the share of the line each has run from `a` toward `b`, 0 to 1. Absent when none is in flight. */
+  sparks?: number[]
 }
 
 /** A point on screen, CSS pixels from the viewport's top left, with its distance along the view direction. */
@@ -196,6 +199,8 @@ export interface FrameInput {
   ghostFades?: ReadonlyMap<string, number>
   /** Current brightness of each link still being judged, by `flickerKey`. */
   flicker?: ReadonlyMap<string, number>
+  /** When each spark the flicker threw was thrown, on the `time` clock, by `flickerKey`. Each runs its line once, in SPARK_MS. */
+  sparks?: ReadonlyMap<string, readonly number[]>
   reducedMotion?: boolean
   /** The word a tap or click is waiting on (the double-click window); null or absent for none. */
   pressedId?: string | null
@@ -223,6 +228,8 @@ const LABEL_PENDING = 0.75
 const LIVE_MARK = '✦'
 // The library adds 0.0045 of the line per render frame (three-forcegraph updatePhotons), taken at 60 frames a second.
 const PARTICLE_SPEED = 0.0045 * 60 / 1000
+/** How long a thrown spark takes to run its line once, ms: the old renderer's emitParticle at the line's spark speed. */
+export const SPARK_MS = 1 / PARTICLE_SPEED
 const STILL_DOTS = 6
 const ARROW_LENGTH = 3.5
 
@@ -422,6 +429,19 @@ interface LineContext {
   seg: Segment
 }
 
+/** The sparks in flight along an unjudged line, or undefined for none. Reduced motion throws none. */
+function sparksAlong(link: GraphLink, s: Scene): number[] | undefined {
+  if (link.metaphor?.stream !== 'pending' || s.reducedMotion) return undefined
+  const thrown = s.input.sparks?.get(flickerKey(link))
+  if (!thrown || thrown.length === 0) return undefined
+  const out: number[] = []
+  for (const t0 of thrown) {
+    const run = (s.input.time - t0) * PARTICLE_SPEED
+    if (run >= 0 && run < 1) out.push(run)
+  }
+  return out
+}
+
 /** Where a lit line's grounds hang from, or null when the point is behind the viewer. */
 function groundAnchor(a: number, b: number, c: LineContext): GroundAnchor | null {
   const { pos, at } = c
@@ -466,6 +486,7 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
     particles: look.particles,
     particleSpeed: s.reducedMotion && m?.stream === 'pending' ? 0 : PARTICLE_SPEED,
     flicker: look.flicker,
+    sparks: sparksAlong(link, s),
   }
 }
 

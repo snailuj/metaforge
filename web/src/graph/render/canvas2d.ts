@@ -208,6 +208,20 @@ function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number
   c.fillText(n.label, x + w - style.padX, mid)
 }
 
+/** The sparks the flicker threw, each a dot at the share of the line it has run. */
+function drawSparks(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number): void {
+  c.globalAlpha = alpha
+  c.fillStyle = FOREST_COLOURS.spark
+  c.beginPath()
+  for (const t of e.sparks!) {
+    const px = e.x1 + (e.x2 - e.x1) * t
+    const py = e.y1 + (e.y2 - e.y1) * t
+    c.moveTo(px + SPARK_RADIUS, py)
+    c.arc(px, py, SPARK_RADIUS, 0, TAU)
+  }
+  c.fill()
+}
+
 /** A lit line's grounds, as the old renderer's .mf-ground-label: a dark plate with a branch bar down its start edge, a centred row per ground. */
 function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly string[]): void {
   c.globalAlpha = 1
@@ -325,7 +339,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     if (glow && method === 'full') c.shadowBlur = 0
   }
 
-  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, time: number, method: GlowMethod): void {
+  /** `alpha` is the line's strength now; `steady` is it without the flicker, which sparks ignore, as the old renderer's did. */
+  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, steady: number, time: number, method: GlowMethod): void {
     c.globalAlpha = alpha
     c.strokeStyle = e.colour
     c.lineWidth = e.width
@@ -370,6 +385,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       }
       c.fill()
     }
+    if (e.sparks && e.sparks.length > 0) drawSparks(c, e, Math.min(1, steady * SPARK_BOOST))
   }
 
   /** Two passes, unlit then lit, so lit lines sit over the rest. */
@@ -379,8 +395,9 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       const lit = pass === 1
       for (const e of frame.edges) {
         if (e.lit !== lit) continue
-        const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
-        if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
+        const steady = e.opacity * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
+        const alpha = steady * (e.flicker ?? 1)
+        if (alpha > 0) drawEdge(c, e, alpha, steady, frame.time, frame.glow)
       }
     }
   }

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, flickerKey, GROUND_AT, MIN_MARK_RADIUS, type FrameFilters, type LayoutView } from './frame'
+import { buildFrame, flickerKey, GROUND_AT, MIN_MARK_RADIUS, SPARK_MS, type Frame, type FrameFilters, type LayoutView } from './frame'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 import { ghostAlphas } from './ghost-fade'
@@ -759,5 +759,46 @@ describe('Forest-Looks-The-Same: a ghost\'s label keeps its own fade, as the old
     }
     // Hover does not lift a word that is not a ghost.
     expect(label('pend', { hoverId: 'pend' })).toBe(0.75)
+  })
+})
+
+describe('Forest-Looks-The-Same: a spark thrown along an unjudged line runs from its source word to the far end, then is gone', () => {
+  const nodes: GraphNode[] = [
+    { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+    { id: 'a', word: 'a', relationType: 'metaphor', val: 1, order: 1 },
+    { id: 'b', word: 'b', relationType: 'metaphor', val: 1, order: 1 },
+  ]
+  const mark = (target: string, stream: 'pending' | 'kept'): GraphLink => ({
+    source: 'src', target, relationType: 'metaphor', order: 1,
+    metaphor: { grounds: ['edge'], pathKeys: [], forestSource: 'src', forestTarget: target, stream },
+  })
+  const links = [mark('a', 'pending'), mark('b', 'kept')]
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: [], live: false }],
+    ['a', { role: 'endpoint', forestId: 'a', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+    ['b', { role: 'endpoint', forestId: 'b', depth: 1, pathKeys: [], live: false, stream: 'kept' }],
+  ])
+  const layout = fakeLayout(nodes)
+  const sparks = new Map([[flickerKey(links[0]), [1000, 2500]], [flickerKey(links[1]), [1000]]])
+  const build = (time: number, reducedMotion = false) =>
+    buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time, forest, sparks, reducedMotion })
+  const toward = (f: Frame, id: string) => f.edges.find(e => f.nodes[e.b].id === id)!
+
+  it('places each spark at the share of the line it has run, at the line\'s spark speed', () => {
+    const speed = toward(build(0), 'b').particleSpeed
+    expect(SPARK_MS).toBeCloseTo(1 / speed, 6)
+    for (const time of [1000, 1800, 2500, 3000, 1000 + SPARK_MS - 1]) {
+      const want = [1000, 2500].map(t0 => (time - t0) * speed).filter(t => t >= 0 && t < 1)
+      expect(toward(build(time), 'a').sparks ?? []).toEqual(want)
+    }
+    // Run out: the first spark is gone once it reaches the far end.
+    expect(toward(build(1000 + SPARK_MS), 'a').sparks).toEqual([(1000 + SPARK_MS - 2500) * speed])
+    expect(toward(build(2500 + SPARK_MS), 'a').sparks ?? []).toEqual([])
+  })
+
+  it('throws none along a judged line, and none when motion is reduced', () => {
+    expect(toward(build(1500), 'b').sparks ?? []).toEqual([])
+    expect(toward(build(1500, true), 'a').sparks ?? []).toEqual([])
+    expect(toward(buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time: 1500, forest }), 'a').sparks ?? []).toEqual([])
   })
 })

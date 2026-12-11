@@ -182,6 +182,7 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['edge flicker', f => { f.edges[8].flicker = 0.9 }],
     ['edge labelBox', f => { f.edges[4].labelBox!.x += 10 }],
     ['edge labelRows', f => { f.edges[4].labelRows = ['other'] }],
+    ['edge sparks', f => { f.edges[8].sparks = [0.5] }],
   ]
 
   it('changes the calls for each field, and leaves them alone for an equal copy', () => {
@@ -833,5 +834,35 @@ describe('Forest-Looks-The-Same: every label is painted at its own label opacity
     expect(nodes.every(n => n.labelBox)).toBe(true)
     const alphas = new Map(textsPainted(drawLog(layer, main, frame)).map(t => [t.text, t.alpha]))
     for (const n of nodes) expect(alphas.get(n.label), n.id).toBe(n.labelOpacity)
+  })
+})
+
+describe('Forest-Looks-The-Same: a spark thrown along an unjudged line is painted where it has run to, and does not flicker with the line', () => {
+  it('paints a dot at each spark\'s share of the line, in the spark colour, as strong whatever the flicker', () => {
+    const { layer, main } = mounted()
+    const nodes = [node({ id: 'from', x: 100, y: 100, depth: 100 }), node({ id: 'to', x: 500, y: 300, depth: 100 })]
+    const paint = (flicker: number, sparks?: number[]) => {
+      const e = edge(nodes, 0, 1, { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 1.1, flicker, sparks })
+      return drawLog(layer, main, { time: 0, nodes, edges: [e], glow: 'off' })
+    }
+    const dotsOf = (log: unknown[][]) => {
+      let alpha = 1
+      let fill = ''
+      const dots: Array<{ x: number; y: number; alpha: number; fill: string }> = []
+      for (const e of log) {
+        if (e[0] === '=' && e[1] === 'globalAlpha') alpha = e[2] as number
+        if (e[0] === '=' && e[1] === 'fillStyle') fill = String(e[2])
+        // Word marks are arcs too: count only the arcs off both words.
+        if (e[0] === 'arc' && !nodes.some(n => n.x === e[1] && n.y === e[2])) dots.push({ x: e[1] as number, y: e[2] as number, alpha, fill })
+      }
+      return dots
+    }
+    expect(dotsOf(paint(0.5))).toEqual([])
+    const dim = dotsOf(paint(0.1, [0.25, 0.6]))
+    const bright = dotsOf(paint(1, [0.25, 0.6]))
+    expect(dim.map(d => [d.x, d.y])).toEqual([[200, 150], [340, 220]])
+    expect(dim.every(d => d.fill === FOREST_COLOURS.spark)).toBe(true)
+    expect(dim.map(d => d.alpha)).toEqual(bright.map(d => d.alpha))
+    expect(dim[0].alpha).toBeGreaterThan(0.6)
   })
 })
