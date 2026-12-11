@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Metaforge production deploy
-# Idempotent: pull -> restore DB -> build Go -> build frontend -> drop Caddy snippet -> reload
+# Idempotent: pull -> check Rust -> restore DB -> build frontend -> build Go -> drop Caddy snippet -> reload
 #
 # Drops a single-site Caddy snippet into /etc/caddy/conf.d/.
 # Does NOT own or restart the Caddy service -- julianit-caddy.service
@@ -8,14 +8,15 @@
 #
 # Usage: ./deploy.sh
 #
-# The physics engine for the canvas renderer is built from source when the Rust toolchain
-# pinned in web/physics-wasm/rust-toolchain.toml is installed for the user running this.
-# Without it the deploy warns and carries on: the canvas renderer is off by default (it
-# needs localStorage mf-canvas-graph set to 1), so only that renderer will not load. To
-# build it, set up the toolchain once as that user (as in deploy/staging/README.md):
+# The graph's physics engine is built from source here, with the Rust toolchain pinned in
+# web/physics-wasm/rust-toolchain.toml, and the graph does not run without it. The script
+# installs nothing; if the toolchain is missing it stops before changing anything but the
+# checkout, and prints these steps. One-time setup, as the user running this (also in
+# deploy/staging/README.md):
 #   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 #   . "$HOME/.cargo/env"
 #   cd web/physics-wasm && rustup show     # installs the pinned toolchain and wasm target
+#   rustup target list --installed         # check: lists wasm32-unknown-unknown
 #
 # Rollback to the last unit that ran as agent (65138329), run from the worktree root.
 # This deploy hands /var/lib/metaforge to metaforge, and the agent unit cannot open
@@ -50,6 +51,11 @@ cd "${WORKTREE}"
 git pull --ff-only
 echo ""
 
+# 1b. Fail before any work if the Rust toolchain is missing; the pin may have just changed.
+echo "--- Check Rust toolchain ---"
+check_wasm_toolchain "${WORKTREE}/web/physics-wasm" || exit 1
+echo ""
+
 # 2. Restore DB from SQL dump
 echo "--- Restore database ---"
 "${WORKTREE}/data-pipeline/scripts/restore_db.sh"
@@ -61,8 +67,7 @@ echo ""
 echo "--- Build frontend ---"
 cd "${WORKTREE}/web"
 npm ci --prefer-offline
-# Before the build, which bundles the physics module only if it is there.
-build_wasm_or_warn "${WORKTREE}/web"
+npm run build:wasm
 npm run build
 echo ""
 
