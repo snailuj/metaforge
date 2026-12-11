@@ -4,6 +4,7 @@
 // physics module: run `npm run build:wasm` first.
 import { describe, it, expect, beforeAll } from 'vitest'
 import { build, type Rollup } from 'vite'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'path'
 import { requireWasm } from '../../e2e/global-setup'
 
@@ -78,5 +79,20 @@ describe('production bundle', () => {
     for (const c of chunks) {
       expect(Buffer.byteLength(c.code) / 1000, c.fileName).toBeLessThanOrEqual(500)
     }
+  })
+})
+
+// Rule: package.json lists as a runtime dependency only what the app ships; the
+// speed-test page and the tests run from devDependencies.
+describe('Dependencies-Match-The-Bundle', () => {
+  const { dependencies } = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8')) as { dependencies: Record<string, string> }
+
+  // lit is a bundle of packages; its own folder holds only re-exports.
+  const shippedAs = (name: string) => name === 'lit' ? ['lit-html', 'lit-element', '@lit/reactive-element'] : [name]
+
+  it.each(Object.keys(dependencies))('ships %s in a chunk', name => {
+    const modules = chunks.flatMap(modulesOf)
+    const shipped = shippedAs(name).some(pkg => modules.some(m => m.includes(`/node_modules/${pkg}/`)))
+    expect(shipped, `${name} is in dependencies but no chunk holds it`).toBe(true)
   })
 })
