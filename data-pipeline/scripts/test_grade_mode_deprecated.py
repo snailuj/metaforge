@@ -26,6 +26,10 @@ NAMED_FEEDERS = [
     "deploy/lib/grading-host.sh",
     "deploy/lib/test-grading-host.sh",
     "deploy/staging/metaforge-staging.caddy",
+    "deploy/staging/caddy-secrets.conf",
+    "deploy/staging/caddy-secrets.env.example",
+    # Writes the sidecar's input file sonnet_chains_provisional_r1.jsonl and nothing else.
+    "data-pipeline/scripts/head_extraction_backfill.py",
 ]
 SHARED = {"data-pipeline/grading_sidecar/models.py"}
 SCANNED_DIRS = ["data-pipeline/grading_sidecar", "deploy/grading"]
@@ -98,3 +102,29 @@ def test_shared_module_is_marked_shared_not_deprecated(rel):
     head = _head(rel)
     assert SHARED_MARKER in head
     assert MARKER not in head
+
+
+def _lines(rel: str) -> list[str]:
+    return (REPO / rel).read_text(encoding="utf-8").splitlines()
+
+
+def test_caddy_note_sits_above_the_grading_handles_and_covers_only_them():
+    """The site block also serves the thesaurus, forge and app, so the note is not above it."""
+    lines = _lines("deploy/staging/metaforge-staging.caddy")
+    site = next(i for i, line in enumerate(lines) if line.startswith("metaforge-next.julianit.me"))
+    note = next(i for i, line in enumerate(lines) if MARKER in line)
+    healthz = next(i for i, line in enumerate(lines) if line.strip().startswith("handle /api/grading/healthz"))
+    assert site < note < healthz
+    assert all(line.strip().startswith("#") for line in lines[note:healthz])
+    assert "only" in lines[note]
+
+
+def test_staging_deploy_secrets_step_is_marked_as_grading_only():
+    lines = _lines("deploy/staging/deploy.sh")
+    step = next(i for i, line in enumerate(lines) if line.startswith("# 6. Drop Caddy snippet"))
+    block = []
+    for line in lines[step + 1 :]:
+        if not line.startswith("#"):
+            break
+        block.append(line)
+    assert any(MARKER in line and "grading routes" in line for line in block)
