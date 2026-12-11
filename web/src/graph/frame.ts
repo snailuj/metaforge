@@ -9,6 +9,7 @@
 //   nodeOpacity(0.9)                     -> folded into DrawNode.opacity
 //   nodeVal, nodeRelSize(0.5)            -> DrawNode.radius, after perspective, never below MIN_MARK_RADIUS
 //   nodeThreeObject (DOM label)          -> DrawNode.label, .mark, .labelOpacity, .lit, .selected, .pending, .fading, .ghost
+//   .label-hovered on a ghost's label    -> DrawNode.labelOpacity 1 for FrameInput.hoverId
 //   linkColor (rgba string)              -> DrawEdge.colour (hex) and DrawEdge.opacity
 //   linkOpacity(0.6)                     -> folded into DrawEdge.opacity
 //   linkWidth                            -> DrawEdge.width (the accessor's number, now flat CSS pixels)
@@ -79,7 +80,7 @@ export interface DrawNode {
   fading: boolean
   /** A mark after the label, such as the live star on an endpoint. */
   mark?: string
-  /** Opacity of the label alone: ghosts and receded words fade it separately. */
+  /** Opacity of the label alone: ghosts and receded words fade it separately. Layers draw the label at this. */
   labelOpacity: number
   /**
    * Where the label is drawn, in CSS pixels from the viewport's top left, or
@@ -198,6 +199,8 @@ export interface FrameInput {
   reducedMotion?: boolean
   /** The word a tap or click is waiting on (the double-click window); null or absent for none. */
   pressedId?: string | null
+  /** The word under the pointer, which placeLabels is given too: a ghost's label shows in full while hovered. */
+  hoverId?: string | null
 }
 
 /** The smallest radius a word is drawn at, in CSS pixels. Applied here, not in a
@@ -296,12 +299,16 @@ function forestWordLook(info: ForestNodeInfo | undefined, central: boolean, s: S
   look.fade = e === 'normal' ? null : e
 }
 
-// A thesaurus ghost that is also a pending forest word now gets 0.75 here; today the ghost's inline
-// opacity wins. Rare, and accepted.
-/** The stylesheet's order: an unjudged label sits at 0.75 over any dimming, and a dropped one runs its fade. */
-function labelOpacityOf(info: ForestNodeInfo | undefined, fade: Fade, ghostLabel: number, s: Scene): number {
+/**
+ * The old renderer's cascade, strongest first: a hovered ghost shows in full
+ * (an !important rule); a dropped word runs its fade (an animation); a ghost
+ * keeps its own fade (an inline style, which beat the stylesheet's 0.75); an
+ * unjudged label sits at 0.75 over any dimming; then the forest's recede or dim.
+ */
+function labelOpacityOf(node: GraphNode, info: ForestNodeInfo | undefined, fade: Fade, ghostLabel: number, s: Scene): number {
+  if (node.ghost && node.id === (s.input.hoverId ?? null)) return 1
   if (info?.stream === 'fading') return round3(fadeLeft(s.input.time, info.fadeUntil))
-  if (info?.stream === 'pending') return LABEL_PENDING
+  if (info?.stream === 'pending' && !node.ghost) return LABEL_PENDING
   return round3(ghostLabel * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1))
 }
 
@@ -343,7 +350,7 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
     pending: info?.stream === 'pending',
     fading: info?.stream === 'fading',
     mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
-    labelOpacity: labelOpacityOf(info, look.fade, ghostAlpha?.label ?? 1, s),
+    labelOpacity: labelOpacityOf(node, info, look.fade, ghostAlpha?.label ?? 1, s),
     labelBox: null,
   }
 }

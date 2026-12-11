@@ -865,6 +865,7 @@ export class MfCanvasGraph extends LitElement {
     input.flicker = this.flickerAlpha
     input.reducedMotion = this.reducedMotion
     input.pressedId = this.pressedId
+    input.hoverId = this.hoverId
     return input
   }
 

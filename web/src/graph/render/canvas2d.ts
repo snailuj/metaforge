@@ -389,10 +389,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     const box = n.labelBox!
     const inset = n.selected ? SELECT_RING : 0
     const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
-    // Label placement gives a ghost a box only while it is hovered (or lit), and then it shows in full.
-    // For the forest step: a lit ghost's label ignores the pending (0.75) and fading opacity that
-    // labelOpacity carries; the old renderer scaled it (mf-force-graph.ts:513-519).
-    c.globalAlpha = n.ghost ? 1 : n.labelOpacity
+    // The frame gives a hovered ghost's label 1 and a lit ghost its own fade, as the old renderer did.
+    c.globalAlpha = n.labelOpacity
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
       c.fillStyle = n.colour

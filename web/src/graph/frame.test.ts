@@ -715,3 +715,49 @@ describe('Forest-Looks-The-Same: a lit line carries the point its grounds hang f
     expect(back.edges[0].groundAt).not.toBeNull()
   })
 })
+
+describe('Forest-Looks-The-Same: a ghost\'s label keeps its own fade, as the old inline opacity did, and shows in full only while hovered', () => {
+  const nodes: GraphNode[] = [
+    { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+    { id: 'litGhost', word: 'litGhost', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'common' },
+    { id: 'pendGhost', word: 'pendGhost', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'common' },
+    { id: 'fadeGhost', word: 'fadeGhost', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'common' },
+    { id: 'pend', word: 'pend', relationType: 'metaphor', val: 1, order: 1 },
+  ]
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: ['p0'], live: false }],
+    ['litGhost', { role: 'hop', forestId: 'litGhost', depth: 1, pathKeys: ['p0'], live: false }],
+    ['pendGhost', { role: 'hop', forestId: 'pendGhost', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+    ['fadeGhost', { role: 'hop', forestId: 'fadeGhost', depth: 1, pathKeys: [], live: false, stream: 'fading', fadeUntil: 300 }],
+    ['pend', { role: 'hop', forestId: 'pend', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+  ])
+  const layout = fakeLayout(nodes)
+  const label = (id: string, extra: Partial<Parameters<typeof buildFrame>[0]>) =>
+    buildFrame({ nodes, links: [], layout, filters: noFilters, camera: facingAll(), time: 0, forest, ...extra }).nodes.find(n => n.id === id)!.labelOpacity
+
+  it('draws a lit ghost at its fade, an unjudged ghost at its fade over the 0.75, and a dropped ghost by its fade-out', () => {
+    for (const level of [0, 0.35, 1]) {
+      const fades = new Map(['litGhost', 'pendGhost', 'fadeGhost'].map(id => [id, level]))
+      const g = ghostAlphas(level).label
+      expect(label('litGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g, 3)
+      // Unjudged words are off every lit path, so with one lit they dim, as the old inline opacity dimmed them.
+      expect(label('pendGhost', { ghostFades: fades })).toBeCloseTo(g, 3)
+      expect(label('pendGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g * 0.18, 3)
+      expect(label('fadeGhost', { ghostFades: fades, time: 300 - FOREST_FADE_MS / 2 })).toBeCloseTo(0.5, 3)
+    }
+    // A word that is not a ghost keeps the stylesheet's 0.75 while unjudged.
+    expect(label('pend', { lit: new Set(['p0']) })).toBe(0.75)
+  })
+
+  it('shows a hovered ghost\'s label in full, whatever its stream or emphasis, and only that one', () => {
+    const fades = new Map(['litGhost', 'pendGhost', 'fadeGhost'].map(id => [id, 0.2]))
+    for (const id of ['litGhost', 'pendGhost', 'fadeGhost']) {
+      for (const lit of [null, new Set(['p0']), new Set(['p9'])]) {
+        expect(label(id, { ghostFades: fades, lit, hoverId: id, time: 300 - FOREST_FADE_MS / 2 }), id).toBe(1)
+        expect(label(id, { ghostFades: fades, lit, hoverId: 'src', time: 300 - FOREST_FADE_MS / 2 }), id).toBeLessThan(1)
+      }
+    }
+    // Hover does not lift a word that is not a ghost.
+    expect(label('pend', { hoverId: 'pend' })).toBe(0.75)
+  })
+})

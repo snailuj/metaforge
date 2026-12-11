@@ -795,3 +795,28 @@ describe('Frames-Reuse-Their-Input', () => {
     expect(new Set(built.map(b => b.ghostFades)).size).toBeLessThanOrEqual(2)
   })
 })
+
+// Rule: a ghost's label shows in full only while the pointer is on it, as the
+// old renderer's hover rule did; otherwise it keeps its own fade.
+describe('Ghost-Label-Shows-On-Hover', () => {
+  it('lifts the hovered ghost\'s label to full, and drops it back to its fade when the pointer leaves', async () => {
+    const ghosted: GraphData = {
+      nodes: [...fire.nodes, { id: 'smoulder', word: 'smoulder', relationType: 'synonym', val: 2, order: 2, ghost: true }],
+      links: [...fire.links, { source: 'blaze', target: 'smoulder', relationType: 'synonym', order: 2, ghost: true }],
+    }
+    m = await mountCanvasGraph({ graphData: ghosted })
+    const ghost = () => m!.el.__test_frame!.nodes.find(n => n.id === 'smoulder')!
+    const faded = ghost().labelOpacity
+    expect(faded).toBeLessThan(1)
+    expect(ghost().labelBox).toBeNull()
+    const at = screenOf(m.el, 'smoulder')
+    pointer(m.stage, 'pointermove', at.x, at.y)
+    m.frames.runUntilIdle()
+    expect(ghost().labelOpacity).toBe(1)
+    expect(ghost().labelBox).not.toBeNull()
+    pointer(m.stage, 'pointermove', 5, 5)
+    m.frames.runUntilIdle()
+    expect(ghost().labelOpacity).toBe(faded)
+    expect(ghost().labelBox).toBeNull()
+  })
+})

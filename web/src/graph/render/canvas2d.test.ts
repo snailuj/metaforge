@@ -107,7 +107,10 @@ function richFrame(measure: MeasureText, glow: GlowMethod = 'full', time = 1234)
     edge(nodes, c, at('common'), { width: 1 }),
     edge(nodes, c, at('ghost'), { width: 0.3, opacity: 0.03 }),
     edge(nodes, -1, at('near')),
-    edge(nodes, c, at('lithop'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }),
+    edge(nodes, c, at('lithop'), {
+      colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027,
+      label: ['steady heat'], groundAt: { x: 430, y: 250, depth: 290 },
+    }),
     edge(nodes, at('lithop'), at('endpoint'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }),
     edge(nodes, c, at('hop'), { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1, particles: 2, particleSpeed: 0.00027 }),
     edge(nodes, at('hop'), at('quiet'), { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1, arrow: 3.5 }),
@@ -142,9 +145,9 @@ describe('Canvas-Draws-The-Frame: drawing the same frame twice gives the same pi
 describe('Canvas-Draws-The-Frame: a change to any drawn field changes the picture', () => {
   type Change = [string, (f: Frame) => void]
   const byId = (f: Frame, id: string) => f.nodes.find(n => n.id === id)!
-  // `pending` and `fading` reach the picture through `opacity` and `labelOpacity`,
-  // which the frame already sets for them; the grounds on `DrawEdge.label` are
-  // drawn with the rest of the forest look in a later step.
+  // `pending`, `fading` and `ghost` reach the picture through `opacity`,
+  // `labelOpacity` and label placement, which the frame and placeLabels set for
+  // them; the grounds on `DrawEdge.label` reach it through `labelRows`.
   const changes: Change[] = [
     ['node x', f => { byId(f, 'common').x += 5 }],
     ['node y', f => { byId(f, 'common').y += 5 }],
@@ -155,7 +158,6 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['node colour', f => { byId(f, 'common').colour = '#123456' }],
     ['node opacity', f => { byId(f, 'common').opacity = 0.5 }],
     ['node lit', f => { byId(f, 'common').lit = true }],
-    ['node ghost', f => { byId(f, 'unusual').ghost = true }],
     ['node selected', f => { byId(f, 'common').selected = true }],
     ['node pressed', f => { byId(f, 'common').pressed = true }],
     ['node mark', f => { byId(f, 'endpoint').mark = undefined }],
@@ -178,6 +180,8 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['edge particles', f => { f.edges[6].particles = 0 }],
     ['edge particleSpeed', f => { f.edges[6].particleSpeed = 0.001 }],
     ['edge flicker', f => { f.edges[8].flicker = 0.9 }],
+    ['edge labelBox', f => { f.edges[4].labelBox!.x += 10 }],
+    ['edge labelRows', f => { f.edges[4].labelRows = ['other'] }],
   ]
 
   it('changes the calls for each field, and leaves them alone for an equal copy', () => {
@@ -812,5 +816,22 @@ describe('Forest-Looks-The-Same: a lit line\'s grounds are painted in their box,
     lit.groundAt = null
     placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
     expect(textsPainted(drawLog(layer, main, frame)).some(t => t.text === 'unseen ground')).toBe(false)
+  })
+})
+
+describe('Forest-Looks-The-Same: every label is painted at its own label opacity, a ghost\'s too', () => {
+  it('paints a lit ghost, an unjudged word and a dropped word at the opacity the frame gives their labels', () => {
+    const { layer, main } = mounted()
+    const nodes = [
+      node({ id: 'litghost', x: 200, y: 200, kind: 'forest-hop', lit: true, ghost: true, labelOpacity: 0.3 }),
+      node({ id: 'hoveredghost', x: 400, y: 200, ghost: true, labelOpacity: 1 }),
+      node({ id: 'unjudged', x: 200, y: 400, kind: 'forest-hop', pending: true, labelOpacity: 0.75 }),
+      node({ id: 'dropped', x: 400, y: 400, kind: 'forest-hop', fading: true, labelOpacity: 0.4 }),
+    ]
+    const frame: Frame = { time: 0, nodes, edges: [], glow: 'off' }
+    placeLabels(frame, layer.measure, 'hoveredghost', { viewport: { width: 800, height: 600 } })
+    expect(nodes.every(n => n.labelBox)).toBe(true)
+    const alphas = new Map(textsPainted(drawLog(layer, main, frame)).map(t => [t.text, t.alpha]))
+    for (const n of nodes) expect(alphas.get(n.label), n.id).toBe(n.labelOpacity)
   })
 })

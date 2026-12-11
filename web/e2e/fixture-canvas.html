@@ -33,7 +33,7 @@
       function fixedFrame(glow) {
         const nodes = [
           node({ id: 'distant', x: 700, y: 80, depth: 480, radius: 1.5, kind: 'rare', colour: RARITY_COLOURS.rare }),
-          node({ id: 'glimpse', x: 620, y: 520, depth: 400, radius: 2, ghost: true, opacity: 0.2, labelOpacity: 0.3 }),
+          node({ id: 'glimpse', x: 620, y: 520, depth: 400, radius: 2, ghost: true, opacity: 0.2, labelOpacity: 1 }), // hovered: full, as buildFrame gives it
           node({ id: 'ember', x: 540, y: 200, depth: 300, radius: 2.5, kind: 'forest-hop', colour: FOREST_COLOURS.hop }),
           node({ id: 'kindle', x: 470, y: 340, depth: 280, radius: 2.5, kind: 'forest-hop', colour: FOREST_COLOURS.hop, lit: true }),
           node({ id: 'wildfire', x: 640, y: 290, depth: 260, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, mark: '✦', lit: true }),
