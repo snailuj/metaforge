@@ -27,15 +27,12 @@ interface Scene {
   layout: LayoutView
 }
 
-/**
- * A forest as forestToGraph indexes one: a source, routes of one to three steps
- * through shared hops to endpoints, each word and link carrying the keys of the
- * routes through it. Unjudged and dropped stream marks hang off it, and a
- * thesaurus graph, ghosts included, sits round the source.
- */
-function randomScene(rand: () => number, time: number): Scene {
-  const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rand() * xs.length)]
-  const ground = () => Array.from({ length: 1 + Math.floor(rand() * 5) }, () => pick(GROUND_WORDS)).join(' ')
+const pickOf = (rand: () => number) => <T,>(xs: readonly T[]) => xs[Math.floor(rand() * xs.length)]
+const groundOf = (rand: () => number) => () => Array.from({ length: 1 + Math.floor(rand() * 5) }, () => pickOf(rand)(GROUND_WORDS)).join(' ')
+
+/** Two to five routes of zero to two shared hops each, from the source to their own endpoint. */
+function randomRoutes(rand: () => number): string[][] {
+  const pick = pickOf(rand)
   const routes: string[][] = []
   const hops: string[] = []
   const routeCount = 2 + Math.floor(rand() * 4)
@@ -51,7 +48,13 @@ function randomScene(rand: () => number, time: number): Scene {
     route.push(`end${r}`)
     routes.push(route)
   }
-  const keyOf = (r: number) => `p${r}`
+  return routes
+}
+
+const keyOf = (r: number) => `p${r}`
+
+/** The path keys through each word, and through each link (keyed "source>target"). */
+function keysThrough(routes: readonly string[][]) {
   const through = new Map<string, string[]>()
   const linkKeys = new Map<string, string[]>()
   routes.forEach((route, r) => route.forEach((id, i) => {
@@ -61,7 +64,13 @@ function randomScene(rand: () => number, time: number): Scene {
       linkKeys.set(k, [...(linkKeys.get(k) ?? []), keyOf(r)])
     }
   }))
+  return { through, linkKeys }
+}
 
+/** The kept forest: its words, their forest info, and a link per step carrying grounds. */
+function forestOfRoutes(rand: () => number, routes: readonly string[][]) {
+  const ground = groundOf(rand)
+  const { through, linkKeys } = keysThrough(routes)
   const nodes: GraphNode[] = [{ id: 'src', word: 'source', relationType: 'central', val: 6, order: 0 }]
   const info = new Map<string, ForestNodeInfo>()
   for (const [id, keys] of through) {
@@ -74,7 +83,13 @@ function randomScene(rand: () => number, time: number): Scene {
     const grounds = Array.from({ length: 1 + Math.floor(rand() * 2) }, ground)
     return { source, target, relationType: 'metaphor', order: 1, metaphor: { grounds, pathKeys: [...new Set(keys)], forestSource: source, forestTarget: target } }
   })
-  // Stream marks: no kept path runs through them yet, so no lit set lights them.
+  return { nodes, links, info }
+}
+
+/** Unjudged and dropped stream marks hung off the forest: no kept path runs through them, so no lit set lights them. */
+function addStreamMarks(rand: () => number, time: number, { nodes, links, info }: ReturnType<typeof forestOfRoutes>): void {
+  const pick = pickOf(rand)
+  const ground = groundOf(rand)
   const forestIds = [...info.keys()]
   for (let i = 0; i < 1 + Math.floor(rand() * 3); i++) {
     const stream = rand() < 0.6 ? 'pending' : 'fading'
@@ -86,11 +101,30 @@ function randomScene(rand: () => number, time: number): Scene {
     info.set(id, { role: rand() < 0.5 ? 'hop' : 'endpoint', forestId: id, depth: 2, pathKeys: [], live: false, stream, fadeUntil })
     links.push({ source: from, target: id, relationType: 'metaphor', order: 1, metaphor: { grounds: [ground()], pathKeys: [], forestSource: from, forestTarget: id, stream, fadeUntil } })
   }
+}
+
+/** The thesaurus graph round the source, ghosts included. */
+function addThesaurus(rand: () => number, nodes: GraphNode[], links: GraphLink[]): void {
+  const pick = pickOf(rand)
   for (let i = 0; i < 6 + Math.floor(rand() * 8); i++) {
     const id = `t${i}`
     nodes.push({ id, word: `thesaurus ${i}`, relationType: 'synonym', val: 1 + rand() * 4, order: 1, rarity: pick(RARITIES), ghost: rand() < 0.15 })
     links.push({ source: 'src', target: id, relationType: 'synonym', order: 1 })
   }
+}
+
+/**
+ * A forest as forestToGraph indexes one: a source, routes of one to three steps
+ * through shared hops to endpoints, each word and link carrying the keys of the
+ * routes through it. Unjudged and dropped stream marks hang off it, and a
+ * thesaurus graph, ghosts included, sits round the source.
+ */
+function randomScene(rand: () => number, time: number): Scene {
+  const routes = randomRoutes(rand)
+  const forest = forestOfRoutes(rand, routes)
+  addStreamMarks(rand, time, forest)
+  addThesaurus(rand, forest.nodes, forest.links)
+  const { nodes, links, info } = forest
 
   const positions = new Float32Array(3 * nodes.length).map(() => (rand() - 0.5) * 520)
   positions.set([0, 0, 0], 0)
@@ -140,66 +174,82 @@ function paint(scene: Scene, input: Partial<FrameInput>, time: number) {
 const isCentre = (kind: string) => kind === 'central' || kind === 'forest-source'
 const onScreen = (p: { x: number; y: number }) => p.x >= 0 && p.x <= VIEW.width && p.y >= 0 && p.y <= VIEW.height
 
+type Painted = ReturnType<typeof paint>
+interface Tally { groundsShown: number; onPath: number; offPath: number; hops: number }
+
+/** A hover, focus or selection lights one route, or every route through a word. */
+function randomLit(rand: () => number, scene: Scene): Set<string> {
+  if (rand() < 0.6) return new Set([scene.paths[Math.floor(rand() * scene.paths.length)]])
+  return new Set(scene.info.get([...scene.info.keys()].filter(id => id.startsWith('hop') || id.startsWith('end'))[0])!.pathKeys)
+}
+
+/** Every lit line with its anchor on screen has its rows painted at full strength, and no unlit line shows any. */
+function checkGrounds(shown: Painted, trial: number, tally: Tally): void {
+  for (const e of shown.frame.edges) {
+    if (!e.lit) {
+      expect(e.labelBox ?? null).toBeNull()
+      continue
+    }
+    if (!e.groundAt || !onScreen(e.groundAt)) continue
+    expect(e.labelBox, `trial ${trial}: lit line ${e.link} shows its grounds`).not.toBeNull()
+    for (const row of e.labelRows!) {
+      expect(shown.alphaOf.get(row)).toBe(1)
+      expect(shown.fillOf.get(row)).toBe('#9fd9e6')
+    }
+    tally.groundsShown++
+  }
+}
+
+/** Every drawn label on the path is brighter than every drawn label off it, and lighting never brightens one off it. */
+function checkLabels(shown: Painted, unlit: Painted, trial: number, tally: Tally): void {
+  const drawn = shown.frame.nodes.filter(n => n.labelBox && !isCentre(n.kind))
+  const litAlphas = drawn.filter(n => n.lit).map(n => shown.alphaOf.get(n.label)!)
+  const dimmest = Math.min(...litAlphas)
+  for (const n of drawn) {
+    const alpha = shown.alphaOf.get(n.label)
+    expect(alpha, `trial ${trial}: ${n.id} is painted`).toBeDefined()
+    if (n.lit) {
+      tally.onPath++
+      continue
+    }
+    if (litAlphas.length > 0) expect(alpha!, `trial ${trial}: ${n.id} is off the path`).toBeLessThan(dimmest)
+    // Dims every label not unjudged or dropped.
+    const before = unlit.alphaOf.get(n.label)
+    if (before !== undefined) {
+      if (n.pending || n.fading) expect(alpha!).toBeLessThanOrEqual(before)
+      else expect(alpha!).toBeLessThan(before)
+    }
+    tally.offPath++
+  }
+}
+
+/** Hop labels keep the hop label colour, and a lit hop's is the endpoint's white. */
+function checkHopColours(shown: Painted, tally: Tally): void {
+  const drawn = shown.frame.nodes.filter(n => n.labelBox && !isCentre(n.kind))
+  for (const n of drawn.filter(d => d.kind === 'forest-hop')) {
+    expect(shown.fillOf.get(n.label)).toBe(n.lit ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hopLabel)
+    tally.hops++
+  }
+}
+
 describe('Forest-Looks-The-Same: a lit path shows its grounds and dims every label off the path', () => {
   it('paints every lit line\'s grounds, and paints each label off the path dimmer than each on it and than it was unlit', () => {
     const rand = mulberry32(0x4f0e57)
-    let groundsShown = 0
-    let offPath = 0
-    let onPath = 0
-    let hops = 0
+    const tally: Tally = { groundsShown: 0, onPath: 0, offPath: 0, hops: 0 }
     for (let trial = 0; trial < 150; trial++) {
       const time = 10_000
       const scene = randomScene(rand, time)
-      // A hover, focus or selection lights one route, or every route through a word.
-      const lit = rand() < 0.6
-        ? new Set([scene.paths[Math.floor(rand() * scene.paths.length)]])
-        : new Set(scene.info.get([...scene.info.keys()].filter(id => id.startsWith('hop') || id.startsWith('end'))[0])!.pathKeys)
+      const lit = randomLit(rand, scene)
       const shown = paint(scene, { lit }, time)
       const unlit = paint(scene, {}, time)
-
-      // Grounds: every lit line with its anchor on screen has its rows painted, at full strength.
-      for (const e of shown.frame.edges) {
-        if (!e.lit || !e.groundAt || !onScreen(e.groundAt)) continue
-        expect(e.labelBox, `trial ${trial}: lit line ${e.link} shows its grounds`).not.toBeNull()
-        for (const row of e.labelRows!) {
-          expect(shown.alphaOf.get(row)).toBe(1)
-          expect(shown.fillOf.get(row)).toBe('#9fd9e6')
-        }
-        groundsShown++
-      }
-      // And no unlit line shows any.
-      for (const e of shown.frame.edges) if (!e.lit) expect(e.labelBox ?? null).toBeNull()
-
-      // Labels: every drawn label on the path is brighter than every drawn label off it.
-      const drawn = shown.frame.nodes.filter(n => n.labelBox && !isCentre(n.kind))
-      const litAlphas = drawn.filter(n => n.lit).map(n => shown.alphaOf.get(n.label)!)
-      const dimmest = Math.min(...litAlphas)
-      for (const n of drawn) {
-        const alpha = shown.alphaOf.get(n.label)
-        expect(alpha, `trial ${trial}: ${n.id} is painted`).toBeDefined()
-        if (n.lit) {
-          onPath++
-          continue
-        }
-        if (litAlphas.length > 0) expect(alpha!, `trial ${trial}: ${n.id} is off the path`).toBeLessThan(dimmest)
-        // Lighting never brightens a label off the path, and dims every one not unjudged or dropped.
-        const before = unlit.alphaOf.get(n.label)
-        if (before !== undefined) {
-          if (n.pending || n.fading) expect(alpha!).toBeLessThanOrEqual(before)
-          else expect(alpha!).toBeLessThan(before)
-        }
-        offPath++
-      }
-      // Hop labels keep the hop label colour, and a lit hop's is the endpoint's white.
-      for (const n of drawn.filter(d => d.kind === 'forest-hop')) {
-        expect(shown.fillOf.get(n.label)).toBe(n.lit ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hopLabel)
-        hops++
-      }
+      checkGrounds(shown, trial, tally)
+      checkLabels(shown, unlit, trial, tally)
+      checkHopColours(shown, tally)
     }
-    expect(groundsShown).toBeGreaterThan(150)
-    expect(onPath).toBeGreaterThan(150)
-    expect(offPath).toBeGreaterThan(500)
-    expect(hops).toBeGreaterThan(100)
+    expect(tally.groundsShown).toBeGreaterThan(150)
+    expect(tally.onPath).toBeGreaterThan(150)
+    expect(tally.offPath).toBeGreaterThan(500)
+    expect(tally.hops).toBeGreaterThan(100)
   })
 })
 
