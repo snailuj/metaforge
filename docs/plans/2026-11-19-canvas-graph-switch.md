@@ -151,7 +151,7 @@ The renderer switch is a browser setting read at load, in the same style as the 
 
 The fourth pull request also records the decision in `docs/decisions/log.md`, which replaces the earlier decision that chose the library, and updates `docs/roadmap/PIPELINE.md`.
 
-The second pull request builds the layout on a Rust engine (`web/physics-wasm`) instead of d3-force-3d. This was decided on 19 November, after the phone tests. The JavaScript engine leaves with the library in the fourth pull request.
+The second pull request builds the layout on a Rust engine (`web/physics-wasm`) instead of d3-force-3d. This was decided on 19 November, after the phone tests. The JavaScript engine leaves the app in the fourth pull request; it stays as a development dependency for the speed-test page only.
 
 The third pull request changed four things from the rows above, decided while it was built.
 
