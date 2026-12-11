@@ -223,7 +223,8 @@ function drawSparks(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number): vo
 }
 
 /** A lit line's grounds, as the old renderer's .mf-ground-label: a dark plate with a branch bar down its start edge, a centred row per ground. */
-function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly string[]): void {
+/** The bar sits at the box's inline start, as the old label's border-inline-start did. */
+function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly string[], rtl: boolean): void {
   c.globalAlpha = 1
   roundedBox(c, box.x, box.y, box.w, box.h, GROUND_RADIUS)
   c.fillStyle = INK.plate
@@ -231,13 +232,13 @@ function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly 
   c.save()
   c.clip()
   c.fillStyle = FOREST_COLOURS.branch
-  c.fillRect(box.x, box.y, GROUND.bar, box.h)
+  c.fillRect(rtl ? box.x + box.w - GROUND.bar : box.x, box.y, GROUND.bar, box.h)
   c.restore()
   c.font = GROUND.font
   c.textAlign = 'center'
   c.textBaseline = 'middle'
   c.fillStyle = INK.ground
-  const mid = box.x + GROUND.bar + (box.w - GROUND.bar) / 2
+  const mid = (rtl ? box.x : box.x + GROUND.bar) + (box.w - GROUND.bar) / 2
   for (let k = 0; k < rows.length; k++) c.fillText(rows[k], mid, box.y + GROUND.padTop + (k + 0.5) * GROUND.row)
 }
 
@@ -268,6 +269,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   let width = 0
   let height = 0
   let pixelRatio = 1
+  /** Whether the canvas sits on a right-to-left page, read at each resize. */
+  let rtl = false
   // The depth range of the frame being drawn, set at the start of each draw.
   let nearest = 0
   let depthSpan = 0
@@ -472,6 +475,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       canvas.height = Math.max(1, Math.round(h * ratio))
       canvas.style.width = `${w}px`
       canvas.style.height = `${h}px`
+      // Read here, not per frame: a style read each frame would force style work.
+      rtl = globalThis.getComputedStyle?.(canvas).direction === 'rtl'
     },
 
     draw(frame) {
@@ -493,7 +498,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       // A word at zero opacity is not drawn at all, rings and label included, as pick.ts skips it.
       for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
       // Grounds before word labels: the old renderer kept lit words above them.
-      for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows)
+      for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows, rtl)
       for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame.glow)
       c.restore()
     },

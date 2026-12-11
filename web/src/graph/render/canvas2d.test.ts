@@ -809,6 +809,36 @@ describe('Forest-Looks-The-Same: a lit line\'s grounds are painted in their box,
     expect(painted[0].at).toBeGreaterThan(lastMark)
   })
 
+  // Rule: the bar sits at the inline start of the box, as border-inline-start put it: the
+  // left edge on a left-to-right page, the right edge on a right-to-left one.
+  it('puts the bar on the right, with the rows centred beside it, on a right-to-left page', () => {
+    const paintBar = (direction: 'ltr' | 'rtl') => {
+      const { layer, main, host } = mounted()
+      host.style.direction = direction
+      document.body.appendChild(host)
+      try {
+        layer.resize(800, 600, 2) // the side is read when the layer is sized
+        const frame = richFrame(layer.measure)
+        const lit = frame.edges.find(e => e.lit)!
+        lit.groundAt = { x: 420, y: 150, depth: 200 }
+        placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
+        const box = lit.labelBox!
+        const log = drawLog(layer, main, frame)
+        const bar = log.find(e => e[0] === 'fillRect' && e[3] === GROUND.bar && e[4] === box.h)!
+        const row = textsPainted(log).find(t => t.text === lit.labelRows![0])!
+        return { box, barX: bar[1] as number, rowX: row.x }
+      } finally {
+        host.remove()
+      }
+    }
+    const ltr = paintBar('ltr')
+    expect(ltr.barX).toBe(ltr.box.x)
+    expect(ltr.rowX).toBeCloseTo(ltr.box.x + GROUND.bar + (ltr.box.w - GROUND.bar) / 2, 6)
+    const rtl = paintBar('rtl')
+    expect(rtl.barX).toBeCloseTo(rtl.box.x + rtl.box.w - GROUND.bar, 6)
+    expect(rtl.rowX).toBeCloseTo(rtl.box.x + (rtl.box.w - GROUND.bar) / 2, 6)
+  })
+
   it('paints no grounds for a line with no box', () => {
     const { layer, main } = mounted()
     const frame = richFrame(layer.measure)
