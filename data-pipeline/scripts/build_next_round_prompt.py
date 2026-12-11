@@ -12,7 +12,8 @@ Per spec section "Bootstrap loop → Anti-example selection algorithm":
 - Exclude empty/short notes (< min_chars by default)
 
 Topic selection: deterministic shuffle of remaining-topic IDs via fixed seed (SHA256 of seed string).
-Already-enriched topics (collected from prior round files) are excluded.
+Already-enriched topics (collected from the grading cohorts' chain files, the
+same globs the sidecar reads) are excluded.
 
 CLI: --judgements <path> --topics-input <path> --output <path> --target 10
 """
@@ -30,6 +31,7 @@ from typing import Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "grading_sidecar"))
 
 from models import effective_linkage, normalise_judgement  # noqa: E402
+from paths import CHAIN_COHORTS, GRADING_COHORTS  # noqa: E402
 
 CLUSTER_TAGS = ("merge", "padding", "leap", "other")
 TAG_RE = re.compile(r"^(merge|padding|leap|other)[:\s]", re.IGNORECASE)
@@ -98,6 +100,15 @@ def deterministic_topic_shuffle(topics: list[str], seed_str: str,
     return pool
 
 
+def enriched_chain_files(rounds_dir: Path) -> list[Path]:
+    """Chain files of the grading cohorts (spike + curated, current and legacy
+    names), deduplicated. The stock cohort is not round output, so it is left out."""
+    files = {f for cohort in GRADING_COHORTS
+             for pattern in CHAIN_COHORTS[cohort]
+             for f in rounds_dir.glob(pattern)}
+    return sorted(files)
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--judgements", default="data-pipeline/grading/judgements_provisional.jsonl")
@@ -124,7 +135,7 @@ def main() -> int:
     # Determine already-enriched topics from prior round files
     rounds_dir = Path(args.rounds_dir)
     enriched_topics: set[str] = set()
-    for p_file in rounds_dir.glob("sonnet_chains_provisional_r*.jsonl"):
+    for p_file in enriched_chain_files(rounds_dir):
         for line in p_file.read_text().splitlines():
             if line.strip():
                 enriched_topics.add(json.loads(line)["topic"])
