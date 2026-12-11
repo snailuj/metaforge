@@ -1,5 +1,4 @@
 import { LitElement, html, css, type PropertyValues } from 'lit'
-import { html as staticHtml, unsafeStatic } from 'lit/static-html.js'
 import { customElement, state } from 'lit/decorators.js'
 import { lookupWord, ApiError, fetchSavedForests, streamForest, ForestError } from '@/api/client'
 import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
@@ -9,7 +8,7 @@ import {
 } from '@/graph/forest'
 import { initialForestState, inFlight, reduceForest, litTarget, sameTarget, type ForestEvent, type ForestState, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
-import { canvasGraphEnabled, holdGraphEnabled } from '@/lib/settings'
+import { holdGraphEnabled } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
@@ -23,16 +22,14 @@ import type { MfForceGraph } from './mf-force-graph'
 
 // Import components so they register
 import './mf-search-bar'
-// The graph pulls in three.js and 3d-force-graph (most of the JS we ship), so
-// it loads as its own chunk; the search bar and results render without waiting.
-// Lit keeps properties set on <mf-force-graph> before the element upgrades.
-// A failed load is logged and leaves the graph blank; the thesaurus still works.
-const graphLoaded: Promise<boolean> = import('./mf-force-graph').then(
-  () => true,
-  err => {
-    console.error('[mf-app] failed to load the graph component', err)
-    return false
-  },
+// The graph and its physics load as their own chunk; the search bar and results
+// render without waiting. Lit keeps properties set on <mf-force-graph> before the
+// element upgrades. A failed load shows the error banner (graphFailed); the
+// thesaurus still works.
+type GraphLoad = { ok: true } | { ok: false; error: unknown }
+const graphLoaded: Promise<GraphLoad> = import('./mf-force-graph').then(
+  (): GraphLoad => ({ ok: true }),
+  (error: unknown): GraphLoad => ({ ok: false, error }),
 )
 import './mf-results-panel'
 import './mf-forest-panel'
@@ -99,8 +96,7 @@ export class MfApp extends LitElement {
       z-index: 30;
     }
 
-    mf-force-graph,
-    mf-canvas-graph {
+    mf-force-graph {
       position: absolute;
       top: 0;
       left: 0;
@@ -296,6 +292,8 @@ export class MfApp extends LitElement {
   @state() private result: LookupResult | null = null
   @state() private graphData: GraphData = { nodes: [], links: [] }
   @state() private errorMessage = ''
+  // Set when the graph cannot start. Kept apart from errorMessage, which each lookup clears: no lookup brings the graph back.
+  @state() private graphError = ''
   @state() private showCommon = true
   @state() private showUnusual = true
   @state() private showRare = true
@@ -321,11 +319,6 @@ export class MfApp extends LitElement {
   @state() private progressOpen = rememberedOpen()
   // Hidden setting (lib/settings.ts), read once: hold the graph still during arrivals.
   private readonly holdGraph = holdGraphEnabled()
-  // Hidden setting (lib/settings.ts), read once: draw the browse graph with the
-  // canvas renderer.
-  private readonly graphTag = canvasGraphEnabled() ? 'mf-canvas-graph' : 'mf-force-graph'
-  /** False once the browse graph's lazily loaded module has failed; connectedCallback swaps in the canvas one when the switch is on. */
-  private graphModule: Promise<boolean> = graphLoaded
 
   private currentWord = ''
   private lookupId = 0
@@ -405,13 +398,7 @@ export class MfApp extends LitElement {
   }
   async connectedCallback(): Promise<void> {
     super.connectedCallback()
-    // Its module and physics load only when the switch is on.
-    if (this.graphTag === 'mf-canvas-graph') {
-      this.graphModule = import('./mf-canvas-graph').then(() => true, err => {
-        this.graphFailed(err)
-        return false
-      })
-    }
+    void graphLoaded.then(load => { if (!load.ok) this.graphFailed(load.error) })
     await initStrings()
     this.requestUpdate() // re-render now that strings are loaded
 
@@ -526,13 +513,13 @@ export class MfApp extends LitElement {
   private async focusSource(): Promise<void> {
     await this.updateComplete
     const source = this.thesaurusGraph.nodes.find(n => n.relationType === 'central')
-    const graph = this.shadowRoot?.querySelector(this.graphTag) as Pick<MfForceGraph, 'focusNode' | 'updateComplete'> | null
+    const graph = this.shadowRoot?.querySelector('mf-force-graph') as Pick<MfForceGraph, 'focusNode' | 'updateComplete'> | null
     if (!source || !graph) return
-    // The canvas graph's module loads lazily. If it failed, the element is never
+    // The graph's module loads lazily. If it failed, the element is never
     // defined, so waiting for that alone would wait for ever.
-    const defined = await Promise.race([customElements.whenDefined(this.graphTag).then(() => true), this.graphModule])
+    const defined = await Promise.race([customElements.whenDefined('mf-force-graph').then(() => true), graphLoaded.then(load => load.ok)])
     if (!defined) return
-    await graph.updateComplete // it feeds the library the new nodes in its own update
+    await graph.updateComplete // it takes the new nodes in its own update
     graph.focusNode(source.id)
   }
 
@@ -1033,11 +1020,9 @@ export class MfApp extends LitElement {
     `
   }
 
-  /** The browse graph, on whichever renderer the switch picked; both take the same bindings. */
   private renderGraph(locked: boolean) {
-    const tag = unsafeStatic(this.graphTag)
-    return staticHtml`
-      <${tag}
+    return html`
+      <mf-force-graph
         .graphData=${this.graphData}
         .hiddenRarities=${this.hiddenRarities}
         .hiddenRelations=${this.hiddenRelations}
@@ -1054,23 +1039,23 @@ export class MfApp extends LitElement {
         @mf-forest-hover=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('hover', e)}
         @mf-forest-select=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('select', e)}
         @mf-graph-error=${this.handleGraphError}
-      ></${tag}>
+      ></mf-force-graph>
     `
   }
 
-  /** The canvas graph could not start (its module or physics did not load).
+  /** The graph could not start (its module or physics did not load).
    *  Nothing in the page can bring it back, so the banner says to reload. */
   private handleGraphError = (e: CustomEvent<{ error: unknown }>): void => this.graphFailed(e.detail?.error)
 
   private graphFailed(error: unknown): void {
     console.error('[mf-app] the graph could not load', error)
-    this.errorMessage = getString('graph-load-failed')
+    this.graphError = getString('graph-load-failed')
   }
 
   render() {
     return html`
-      ${this.errorMessage
-        ? html`<div class="banner-container"><mf-error-banner .message=${this.errorMessage}></mf-error-banner></div>`
+      ${this.graphError || this.errorMessage
+        ? html`<div class="banner-container"><mf-error-banner .message=${this.graphError || this.errorMessage}></mf-error-banner></div>`
         : ''}
 
       ${this.renderBrowseMode()}

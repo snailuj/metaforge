@@ -30,7 +30,7 @@ export interface GraphNode {
   word: string          // Display label
   synsetId?: string     // Optional synset reference for navigation
   relationType: RelationType
-  val: number           // Affects node size in 3d-force-graph
+  val: number           // Affects node size
   rarity?: Rarity       // Frequency bucket; defaults to 'unusual' when absent
   order: GraphOrder     // Depth from central node (0=central, 1=direct, 2+=expanded)
   ghost?: boolean       // a glimpsed word not yet opened: drawn faint, label on hover
@@ -64,7 +64,7 @@ export interface GraphLink {
   ghost?: boolean       // leads to a ghost node
 }
 
-/** Complete graph data, ready for 3d-force-graph */
+/** Complete graph data, as the graph element takes it */
 export interface GraphData {
   nodes: GraphNode[]
   links: GraphLink[]

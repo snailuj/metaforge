@@ -1,16 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { LookupResult } from '@/types/api'
 
-// Mock 3D dependencies that require WebGL (unavailable in happy-dom).
-// ForceGraph3D is a curried factory: ForceGraph3D(opts)(container) → instance with chainable methods.
-// graphData() with no argument is the library's getter: it reports arrays, never a function.
-const chainable: unknown = new Proxy({}, {
-  get: (_t, prop) => prop === 'graphData'
-    ? (data?: unknown) => (data === undefined ? { nodes: [], links: [] } : chainable)
-    : () => chainable,
-})
-vi.mock('3d-force-graph', () => ({ default: () => () => chainable }))
-
 // Mock the API client module
 vi.mock('@/api/client', () => ({
   lookupWord: vi.fn(),
@@ -39,18 +29,20 @@ vi.mock('@/lib/timing', () => ({
   startTimer: (label: string) => (details?: unknown) => { timerStops.push({ label, details }) },
 }))
 
-// The canvas graph's module, loaded only when the renderer switch is on. A stub
-// element stands in, so these tests need no layout or canvas.
-const canvasGraphLoads = vi.hoisted(() => ({ count: 0 }))
-vi.mock('./mf-canvas-graph', () => {
-  canvasGraphLoads.count++
-  class StubCanvasGraph extends HTMLElement {
+// The graph's module: a stub element stands in, so these tests need no layout,
+// canvas or physics module.
+vi.mock('./mf-force-graph', () => {
+  class StubGraph extends HTMLElement {
     focused: string[] = []
     updateComplete = Promise.resolve(true)
+    // An accessor on the prototype, as a Lit property has, for tests that watch updates.
+    private held: unknown
+    get graphData() { return this.held }
+    set graphData(v: unknown) { this.held = v }
     focusNode(id: string) { this.focused.push(id); return true }
   }
-  if (!customElements.get('mf-canvas-graph')) customElements.define('mf-canvas-graph', StubCanvasGraph)
-  return { MfCanvasGraph: StubCanvasGraph }
+  if (!customElements.get('mf-force-graph')) customElements.define('mf-force-graph', StubGraph)
+  return { MfForceGraph: StubGraph }
 })
 
 // Mock the strings module
@@ -1849,10 +1841,9 @@ describe('mf-app lookup overlay', () => {
   })
 })
 
-// Rule: the renderer switch, read once at load, picks the browse graph's
-// element; the old renderer is the default and the canvas one is loaded only
-// when the switch is on.
-describe('MfApp renderer switch', () => {
+// Rule: the browse graph is the mf-force-graph element, fed the app's graph data,
+// aimed at the source word, and a failure of its own reaches the error banner.
+describe('MfApp browse graph', () => {
   let el: MfApp
 
   async function start(): Promise<void> {
@@ -1870,25 +1861,19 @@ describe('MfApp renderer switch', () => {
 
   afterEach(() => {
     el.remove()
-    localStorage.removeItem('mf-canvas-graph')
     vi.restoreAllMocks()
   })
 
-  // The default (switch off, the canvas module never loaded) is in
-  // mf-app.switch-off.test.ts: a module loads once per file, so only a file of
-  // its own can see whether it loaded.
+  // A module that fails to load is in mf-app.graph-failed.test.ts: a module
+  // loads once per file, so only a file of its own can make it fail.
 
-  it('draws the graph with the canvas renderer when the switch is on, and talks to it as to the old one', async () => {
-    localStorage.setItem('mf-canvas-graph', '1')
+  it('feeds the graph the lookup, aims the camera at the source, and hears its events', async () => {
     await start()
-    const graph = el.shadowRoot!.querySelector('mf-canvas-graph') as HTMLElement & { focused: string[]; graphData: GraphData }
+    const graph = el.shadowRoot!.querySelector('mf-force-graph') as HTMLElement & { focused: string[]; graphData: GraphData }
     expect(graph).not.toBeNull()
-    expect(el.shadowRoot!.querySelector('mf-force-graph')).toBeNull()
-    expect(canvasGraphLoads.count).toBeGreaterThan(0)
-    // The same bindings: the graph data, and the camera aimed at the source.
     expect(graph.graphData.nodes.map(n => n.word)).toContain('blaze')
     expect(graph.focused).toContain(graph.graphData.nodes.find(n => n.relationType === 'central')!.id)
-    // The same events: a select makes the word the one Re-Centre offers.
+    // A select makes the word the one Re-Centre offers.
     expect(el.shadowRoot!.querySelector('.recentre')).toBeNull()
     const blaze = graph.graphData.nodes.find(n => n.word === 'blaze')!
     graph.dispatchEvent(new CustomEvent('mf-node-select', { detail: blaze, bubbles: true, composed: true }))
@@ -1896,11 +1881,10 @@ describe('MfApp renderer switch', () => {
     expect(el.shadowRoot!.querySelector('.recentre')?.textContent).toContain('recentre-button')
   })
 
-  it('shows the error banner, naming the way out, when the canvas graph cannot load', async () => {
-    localStorage.setItem('mf-canvas-graph', '1')
+  it('shows the error banner, naming the way out, when the graph cannot start', async () => {
     await start()
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    el.shadowRoot!.querySelector('mf-canvas-graph')!.dispatchEvent(new CustomEvent('mf-graph-error', {
+    el.shadowRoot!.querySelector('mf-force-graph')!.dispatchEvent(new CustomEvent('mf-graph-error', {
       detail: { error: new Error('wasm missing') }, bubbles: true, composed: true,
     }))
     await el.updateComplete

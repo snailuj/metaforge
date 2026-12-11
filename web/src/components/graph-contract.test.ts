@@ -1,67 +1,17 @@
-// Contract-Is-Unchanged: each property, focusNode and each of the six events
-// behaves the same under both renderers. One suite, two drivers: the old
-// element on a mocked 3d-force-graph, the new one on a fake layout and a
-// recording canvas. Each case drives the same input through both and asserts
-// the same observable output.
+// Contract-Is-Unchanged: each property, focusNode and each event of the graph
+// element, driven through a fake layout and a recording canvas, and checked on
+// what is shown and what is sent. The suite was written to hold across the swap
+// from 3d-force-graph to the canvas renderer, and now guards the canvas one.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/graph/types'
 import type { ForestResponse } from '@/types/api'
 import { composeForest, forestToGraph, pathKey, type ForestOverlay } from '@/graph/forest'
 import { resolveEndpoint } from '@/graph/transform'
 import { pick, pickEdge } from '@/graph/pick'
-import type { LabelSizeConfig } from '@/graph/label-layer'
 import patienceForest from '@/fixtures/forest-patience.json'
 import { mountCanvasGraph, pointer, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 
-// --- The old renderer's library, mocked as its own suite mocks it ---
-
-let lastArgs: Record<string, unknown[]> = {}
-let calls: Record<string, number> = {}
-let fed: { nodes: GraphNode[]; links: GraphLink[] } = { nodes: [], links: [] }
-const camera = { position: { x: 0, y: 0, z: 100 } }
-const controls = {
-  enableDamping: false, dampingFactor: 0, target: { x: 0, y: 0, z: 0 },
-  domElement: document.createElement('div'), _pointers: [] as number[], _onPointerUp: () => {},
-  addEventListener: () => {},
-}
-const chainable: Record<string, unknown> = new Proxy({}, {
-  get: (_t, prop: string) => {
-    if (prop === 'graphData') {
-      return (data?: { nodes: GraphNode[]; links: GraphLink[] }) => {
-        if (data === undefined) return fed
-        // The library places every word during its warm-up; words keep their places.
-        data.nodes.forEach((n, i) => {
-          if (n.x === undefined) Object.assign(n, { x: 10 * (i + 1), y: 5 * i, z: -3 * i })
-        })
-        fed = data
-        return chainable
-      }
-    }
-    if (prop === 'camera') return () => camera
-    if (prop === 'controls') return () => controls
-    return (...args: unknown[]) => {
-      if (args.length) lastArgs[prop] = args
-      calls[prop] = (calls[prop] ?? 0) + 1
-      return chainable
-    }
-  },
-})
-vi.mock('3d-force-graph', () => ({ default: () => () => chainable }))
-vi.mock('three/addons/renderers/CSS2DRenderer.js', () => ({
-  CSS2DRenderer: vi.fn().mockImplementation(function () {
-    return { domElement: document.createElement('div'), setSize: vi.fn(), render: vi.fn() }
-  }),
-  CSS2DObject: vi.fn().mockImplementation(function (el?: HTMLElement) {
-    return {
-      element: el ?? document.createElement('div'), isCSS2DObject: true, visible: true,
-      position: { x: 0, y: 0, z: 0, set() {} },
-      center: { x: 0.5, y: 0.5, set() {} },
-    }
-  }),
-}))
-import { MfForceGraph } from './mf-force-graph'
-
-// --- What both drivers offer ---
+// --- What the driver offers ---
 
 interface Props {
   graphData: GraphData
@@ -74,7 +24,6 @@ interface Props {
   loading: boolean
   holdOnArrival: boolean
   viewportWidth: number
-  labelSize: LabelSizeConfig | null
 }
 type Graph = HTMLElement & Props & { focusNode(id: string): boolean; updateComplete: Promise<boolean> }
 type Kind = 'mouse' | 'touch'
@@ -119,87 +68,7 @@ const linkOf = (el: Graph, source: string, target: string) =>
   el.graphData.links.find(l => l.metaphor && l.metaphor.forestSource === source && l.metaphor.forestTarget === target)!
 const linkName = (l: GraphLink) => `${resolveEndpoint(l.source)}>${resolveEndpoint(l.target)}`
 
-// The old renderer has nothing to load: once rendered, its graph is ready.
-async function oldDriver(props: Partial<Props>, _opts: MakeOptions = {}): Promise<Driver> {
-  const el = new MfForceGraph() as unknown as Graph
-  Object.assign(el, props)
-  document.body.appendChild(el)
-  await el.updateComplete
-  const fn = <T,>(name: string) => lastArgs[name][0] as T
-  const visible = (n: unknown) => fn<(n: unknown) => boolean>('nodeVisibility')(n)
-  const label = (n: GraphNode) => (fn<(n: unknown) => { element: HTMLElement }>('nodeThreeObject')(n)).element
-  const shownNodes = () => el.graphData.nodes.filter(visible)
-  const container = () => el.shadowRoot!.querySelector('#graph-container')!
-  const notePointer = (kind: Kind) => container().dispatchEvent(Object.assign(new Event('pointermove', { bubbles: true }), { pointerType: kind }))
-  return {
-    el,
-    async set(p) {
-      Object.assign(el, p)
-      await el.updateComplete
-    },
-    shown: () => shownNodes().map(n => n.id).sort(),
-    linksShown: () => el.graphData.links
-      // The library hands links to the predicate with their ends resolved to words.
-      .filter(l => fn<(l: unknown) => boolean>('linkVisibility')({ ...l, source: byId(el, resolveEndpoint(l.source)), target: byId(el, resolveEndpoint(l.target)) }))
-      .map(linkName).sort(),
-    lit: () => shownNodes().filter(n => label(n).hasAttribute('data-lit')).map(n => n.id).sort(),
-    selected: () => shownNodes().filter(n => label(n).hasAttribute('data-selected')).map(n => n.id).sort(),
-    held: () => (fed.nodes as Array<GraphNode & { fx?: number }>).filter(n => n.fx !== undefined).length,
-    centredOn() {
-      const to = lastArgs.cameraPosition?.[1] as { x: number; y: number; z: number } | undefined
-      return to ? fed.nodes.find(n => n.x === to.x && n.y === to.y && n.z === to.z)?.id ?? null : null
-    },
-    framedPadding: () => (lastArgs.zoomToFit ? lastArgs.zoomToFit[1] as number : null),
-    disturb() {
-      delete lastArgs.zoomToFit
-    },
-    click(id, kind = 'mouse') {
-      // A pointer reaches a word before it clicks it; the library reports the hover first.
-      notePointer(kind)
-      fn<(n: unknown) => void>('onNodeHover')(byId(el, id))
-      fn<(n: unknown) => void>('onNodeClick')(byId(el, id))
-      vi.advanceTimersByTime(300)
-    },
-    doubleClick(id) {
-      notePointer('mouse')
-      fn<(n: unknown) => void>('onNodeHover')(byId(el, id))
-      fn<(n: unknown) => void>('onNodeClick')(byId(el, id))
-      fn<(n: unknown) => void>('onNodeClick')(byId(el, id))
-      vi.advanceTimersByTime(300)
-    },
-    rightClick(id) {
-      fn<(n: unknown, e: MouseEvent) => void>('onNodeRightClick')(byId(el, id), new MouseEvent('contextmenu', { cancelable: true }))
-    },
-    hover(id, kind = 'mouse') {
-      notePointer(kind)
-      fn<(n: unknown) => void>('onNodeHover')(id ? byId(el, id) : null)
-    },
-    hoverLink(source, target) {
-      notePointer('mouse')
-      fn<(l: unknown) => void>('onLinkHover')(linkOf(el, source, target))
-    },
-    clickLink(source, target) {
-      notePointer('mouse')
-      fn<(n: unknown) => void>('onNodeHover')(null)
-      fn<(l: unknown) => void>('onLinkHover')(linkOf(el, source, target))
-      fn<(l: unknown) => void>('onLinkClick')(linkOf(el, source, target))
-    },
-    clickBackground() {
-      notePointer('mouse')
-      fn<(n: unknown) => void>('onNodeHover')(null)
-      fn<(l: unknown) => void>('onLinkHover')(null)
-      fn<(e: MouseEvent) => void>('onBackgroundClick')(new MouseEvent('click', { clientX: -50, clientY: -50 }))
-    },
-    async wait(ms) {
-      vi.advanceTimersByTime(ms)
-      await el.updateComplete
-    },
-    async finishLoading() {},
-    remove: () => el.remove(),
-  }
-}
-
-async function newDriver(props: Partial<Props>, opts: MakeOptions = {}): Promise<Driver> {
+async function make(props: Partial<Props>, opts: MakeOptions = {}): Promise<Driver> {
   let open = () => {}
   const gate = opts.loading ? new Promise<void>(resolve => { open = resolve }) : undefined
   const m: Mounted = await mountCanvasGraph(props, { gate })
@@ -350,8 +219,6 @@ const thesaurus = (): GraphData => ({
 const withForest = () => composeForest(thesaurus(), forestToGraph(patienceForest as ForestResponse))
 const endpoint = (id: string) => (patienceForest as ForestResponse).endpoints.find(e => e.id === id)!
 
-const drivers = [['old renderer (mf-force-graph)', oldDriver], ['new renderer (mf-canvas-graph)', newDriver]] as const
-
 function listen(el: EventTarget) {
   const seen: Array<[string, unknown]> = []
   for (const name of ['mf-node-select', 'mf-node-navigate', 'mf-node-copy', 'mf-forest-hover', 'mf-forest-select']) {
@@ -360,15 +227,12 @@ function listen(el: EventTarget) {
   return seen
 }
 
-describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
+describe('Contract-Is-Unchanged', () => {
   let g: Driver | null = null
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
-    lastArgs = {}
-    calls = {}
-    fed = { nodes: [], links: [] }
   })
 
   afterEach(() => {
@@ -469,16 +333,6 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       expect(g.held()).toBe(0)
     })
 
-    it('labelSize: taken without harm; the words are shown and answer clicks as before', async () => {
-      g = await make({ graphData: thesaurus() })
-      await g.set({ labelSize: { mode: 'constant', basePx: 22, minPx: 16 } })
-      expect(g.shown()).toEqual(['escapement', 'patience', 'sim:calm', 'syn:forbearance', 'syn:tolerance'])
-      const seen = listen(g.el)
-      g.click('sim:calm')
-      expect(seen.map(([name]) => name)).toEqual(['mf-node-select'])
-      expect(seen[0][1]).toBe(byId(g.el, 'sim:calm'))
-    })
-
     it('holdOnArrival off: nothing is held when a newcomer arrives', async () => {
       g = await make({ graphData: thesaurus() })
       const next = { ...thesaurus(), nodes: [...g.el.graphData.nodes, { id: 'syn:endurance', word: 'endurance', relationType: 'synonym' as const, val: 4, order: 1 as const }] }
@@ -494,7 +348,6 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       await g.wait(3300)
       expect(g.framedPadding()).toBe(110)
       g.remove()
-      lastArgs = {}
       const d = withForest()
       g = await make({ graphData: d.data, forest: d.overlay, viewportWidth: 600 })
       g.disturb()
@@ -624,27 +477,5 @@ describe.each(drivers)('Contract-Is-Unchanged: %s', (_name, make) => {
       g.clickBackground()
       expect(seen).toEqual([])
     })
-  })
-})
-
-/** Both drivers really reached their states: guards the suite against passing on two empty renderers. */
-describe('Contract-Is-Unchanged: the two drivers see the same non-empty graph', () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    lastArgs = {}
-    fed = { nodes: [], links: [] }
-  })
-  afterEach(() => vi.useRealTimers())
-
-  it('shows the same words and lines under both, forest included', async () => {
-    const seen: string[][] = []
-    for (const [, make] of drivers) {
-      const c = withForest()
-      const g = await make({ graphData: c.data, forest: c.overlay })
-      seen.push([...g.shown(), ...g.linksShown()])
-      g.remove()
-    }
-    expect(seen[0].length).toBeGreaterThan(20)
-    expect(seen[1]).toEqual(seen[0])
   })
 })

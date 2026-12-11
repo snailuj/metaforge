@@ -2,8 +2,8 @@
 // buildFrame is pure. Layers (canvas now, WebGL later) and the hit test all read
 // the same frame, so they cannot disagree about where a word is or how it looks.
 //
-// Where each library accessor in components/mf-force-graph.ts (browse mode;
-// grade mode is retired and has no frame) is replaced:
+// What each accessor of the 3d-force-graph element, which this frame replaced
+// (git history before the canvas switch), became:
 //   nodeVisibility / linkVisibility      -> which nodes and edges are in the frame at all
 //   nodeColor (rgba string)              -> DrawNode.colour (hex) and DrawNode.opacity
 //   nodeOpacity(0.9)                     -> folded into DrawNode.opacity

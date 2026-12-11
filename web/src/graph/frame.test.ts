@@ -480,7 +480,7 @@ describe('Frame-Holds-What-Is-Drawn: flying past a word keeps its lines, cut at 
   })
 })
 
-describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors keeps its value (mf-force-graph.ts nodeColorFn 390-405, linkColorFn 407-433, nodeVal 1014-1017)', () => {
+describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors keeps its value', () => {
   const word = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({ id, word: id, relationType: 'metaphor', val: 3, order: 1, ...extra })
   const nodes: GraphNode[] = [
     word('src', { relationType: 'central', val: 8 }),

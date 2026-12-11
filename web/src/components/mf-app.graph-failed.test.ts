@@ -1,15 +1,8 @@
 import { it, expect, vi, afterEach } from 'vitest'
 
-// Rule: with the renderer switch on, a canvas module that fails to load shows
-// the error banner, and nothing waits for it for ever: focusing the source word
-// gives up once the load has failed. Its own file, so the module fails here alone.
-
-const chainable: unknown = new Proxy({}, {
-  get: (_t, prop) => prop === 'graphData'
-    ? (data?: unknown) => (data === undefined ? { nodes: [], links: [] } : chainable)
-    : () => chainable,
-})
-vi.mock('3d-force-graph', () => ({ default: () => () => chainable }))
+// Rule: a graph module that fails to load shows the error banner, and nothing
+// waits for it for ever: focusing the source word gives up once the load has
+// failed. Its own file, so the module fails here alone.
 
 vi.mock('@/api/client', () => ({
   lookupWord: vi.fn(async () => ({
@@ -33,7 +26,7 @@ vi.mock('@/lib/strings', () => ({
 }))
 
 // A chunk that will not load, as when the deploy lost it.
-vi.mock('./mf-canvas-graph', () => {
+vi.mock('./mf-force-graph', () => {
   throw new Error('chunk failed to load')
 })
 
@@ -44,7 +37,6 @@ let el: MfApp | null = null
 afterEach(() => {
   el?.remove()
   el = null
-  localStorage.removeItem('mf-canvas-graph')
   vi.restoreAllMocks()
 })
 
@@ -56,7 +48,6 @@ async function settled(p: Promise<unknown>): Promise<unknown> {
 }
 
 it('shows the banner, and focusing the source word gives up instead of waiting for ever', async () => {
-  localStorage.setItem('mf-canvas-graph', '1')
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
   el = new MfApp()
   document.body.appendChild(el)
@@ -64,7 +55,7 @@ it('shows the banner, and focusing the source word gives up instead of waiting f
   el.shadowRoot!.querySelector('mf-search-bar')!.dispatchEvent(new CustomEvent('mf-search', { detail: { word: 'fire' }, bubbles: true, composed: true }))
   await new Promise(r => setTimeout(r, 0))
   await el.updateComplete
-  expect(el.shadowRoot!.querySelector('mf-canvas-graph')).not.toBeNull()
+  expect(el.shadowRoot!.querySelector('mf-force-graph')).not.toBeNull()
   expect(el.shadowRoot!.querySelector('mf-error-banner')?.message).toBe('graph-load-failed')
   expect(error).toHaveBeenCalled()
   const focus = (el as unknown as { focusSource(): Promise<void> }).focusSource()
