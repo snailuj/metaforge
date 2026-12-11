@@ -40,3 +40,18 @@ test('a lit route paints its grounds, and a word off the route is dimmer than on
   }
   expect(errors).toEqual([])
 })
+
+// The bar sits at the inline start of each ground box, as border-inline-start put it.
+test('a ground box keeps its bar on the left of a left-to-right page and the right of a right-to-left one', async ({ page }) => {
+  await page.goto('/e2e/fixture-canvas.html')
+  await page.waitForFunction(() => (window as unknown as { mfReady?: boolean }).mfReady === true)
+  for (const dir of ['ltr', 'rtl'] as const) {
+    const sides: Array<{ left: number; right: number }> = await page.evaluate(d => (window as any).mfCanvas.groundBarSides(d), dir)
+    expect(sides.length, dir).toBe(2)
+    for (const s of sides) {
+      const [bar, plain] = dir === 'ltr' ? [s.left, s.right] : [s.right, s.left]
+      expect(bar, `${dir}: ${JSON.stringify(s)}`).toBeGreaterThan(10)
+      expect(plain, `${dir}: ${JSON.stringify(s)}`).toBeLessThan(bar / 4)
+    }
+  }
+})

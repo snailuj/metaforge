@@ -159,6 +159,23 @@
             off: { lit: off.lit, labelOpacity: off.labelOpacity, ...region(litPixels, off.labelBox, pixelRatio) },
           }
         },
+        /**
+         * With the page set to `dir`, draws the lit forest and reports how bright
+         * the outermost bar-wide strip is on each side of every ground box.
+         */
+        groundBarSides(dir) {
+          document.documentElement.dir = dir
+          try {
+            layer.resize(W, H, 1) // the layer reads the page's direction when sized
+            const frame = forestFrame('off', new Set(['pA']))
+            layer.draw(frame)
+            const data = pixels()
+            const strip = (box, x) => region(data, { x, y: box.y + 3, w: 2, h: box.h - 6 }, 1).bright
+            return frame.edges.filter(e => e.labelBox).map(({ labelBox: b }) => ({ left: strip(b, b.x), right: strip(b, b.x + b.w - 2) }))
+          } finally {
+            document.documentElement.removeAttribute('dir')
+          }
+        },
         showForest(glow, pixelRatio) {
           layer.resize(W, H, pixelRatio)
           layer.draw(forestFrame(glow, new Set(['pA'])))
