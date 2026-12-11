@@ -126,8 +126,8 @@ describe('Layout-Stays-The-Same', () => {
 
 describe('Growth-Stays-Steady', () => {
   /** A settled star of 12 gets eight glimpsed words under n2, as growth.test.ts does. Returns how far the most-moved settled word went. */
-  async function arrive(holdOnArrival: boolean) {
-    const layout = await make({ holdOnArrival })
+  async function arrive(holdOnArrival: boolean, options: LayoutOptions = {}) {
+    const layout = await make({ holdOnArrival, ...options })
     const g = star(12)
     layout.setGraph(g.nodes, g.links)
     settle(layout)
@@ -234,6 +234,54 @@ describe('Growth-Stays-Steady', () => {
     clock += 6000 // the cap: released whatever the newcomers do
     layout.tick()
     expect(layout.heldCount).toBe(0)
+  })
+
+  /** Ticks with the clock stopped, so no quiet time passes, until the layout rests or the budget runs out. */
+  function tickWithoutQuiet(layout: Layout, budget = 1200): { ticks: number; resting: boolean } {
+    for (let ticks = 1; ticks <= budget; ticks++) {
+      if (!layout.tick()) return { ticks, resting: true }
+      if (layout.heldCount === 0) return { ticks, resting: false }
+    }
+    return { ticks: budget, resting: false }
+  }
+
+  // Rule: held words stay held for at least holdQuietMs after the last arrival, however still the newcomers are.
+  it('keeps the hold for the whole quiet period even when the newcomers have settled', async () => {
+    // The baseline is real: with no quiet period, settled newcomers release the hold while the layout still runs.
+    const eager = await arrive(true, { holdQuietMs: 0 })
+    expect(tickWithoutQuiet(eager.layout)).toMatchObject({ resting: false })
+    expect(eager.layout.heldCount).toBe(0)
+
+    const { layout } = await arrive(true) // the default quiet period is 1000 ms
+    const { resting } = tickWithoutQuiet(layout)
+    expect(resting).toBe(false) // it is still running, so only the quiet period is holding
+    expect(layout.heldCount).toBe(13)
+    clock += 999
+    layout.tick()
+    expect(layout.heldCount).toBe(13)
+    clock += 1
+    layout.tick()
+    expect(layout.heldCount).toBe(0)
+  })
+
+  // Rule: a held word follows the pointer, stays where it was dropped, and goes free with the rest
+  // at the release.
+  it('lets a held word follow a drag, then keeps it where it was dropped until the release', async () => {
+    const { layout } = await arrive(true)
+    expect(layout.heldCount).toBe(13)
+    layout.pin('n3', 50, 50, 50)
+    for (let i = 0; i < 20; i++) layout.tick()
+    expect(gap(at(layout, 'n3'), [50, 50, 50])).toBeLessThan(1e-4) // it followed
+    expect(layout.heldCount).toBe(13) // a drag does not free it
+    layout.unpin('n3')
+    expect(layout.heldCount).toBe(13)
+    for (let i = 0; i < 40; i++) layout.tick()
+    expect(gap(at(layout, 'n3'), [50, 50, 50])).toBeLessThan(1e-4) // still held where it was dropped
+    clock += 7000
+    layout.tick()
+    expect(layout.heldCount).toBe(0)
+    for (let i = 0; i < 40; i++) layout.tick()
+    expect(gap(at(layout, 'n3'), [50, 50, 50])).toBeGreaterThan(1) // the release freed it
   })
 
   // Rule: held words go free when the layout comes to rest, as they do on engine stop.
