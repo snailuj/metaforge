@@ -434,6 +434,49 @@ describe('Pivot-Falls-Back', () => {
     expect(fell[0][1]).toEqual({ gone: 'ember', id: 'fire' })
   })
 
+  it('turns round the central word while the pivot word is hidden by a filter, and round the pivot again once it shows', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('flame')
+    m.frames.runUntilIdle()
+    m.el.hiddenRarities = new Set(['rare'])
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    expectPivot(m, 'fire', 'blaze', 0x7)
+    expect(logged(debug, 'hidden')).toHaveLength(1)
+    expect(logged(debug, 'left the graph')).toHaveLength(0)
+    m.el.hiddenRarities = new Set()
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expectPivot(m, 'flame', 'fire', 0x8)
+  })
+
+  it('turns round the central word while the word flown to has no place yet, keeps it as the pivot, and logs once', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = {
+      nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'synonym', val: 4, rarity: 'common', order: 1 }],
+      links: [...fire.links, { source: 'fire', target: 'spark', relationType: 'synonym', order: 1 }],
+    }
+    // Flown to before the layout has been given the new graph.
+    expect(m.el.focusNode('spark')).toBe(true)
+    expect(m.layout.indexOf('spark')).toBe(-1)
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const start = screenOf(m.el, 'fire')
+    pointer(m.stage, 'pointerdown', 300, 300)
+    for (let i = 1; i <= 6; i++) pointer(m.stage, 'pointermove', 300 + 15 * i, 300 + 4 * i, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 390, 324)
+    m.frames.runUntilIdle()
+    expect(m.layout.indexOf('spark')).toBe(-1)
+    expect(screenOf(m.el, 'fire').x).toBeCloseTo(start.x, 6)
+    expect(screenOf(m.el, 'fire').y).toBeCloseTo(start.y, 6)
+    expect(logged(debug, 'not placed yet')).toHaveLength(1)
+    expect(logged(debug, 'left the graph')).toHaveLength(0)
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(m.layout.indexOf('spark')).toBeGreaterThanOrEqual(0)
+    expectPivot(m, 'spark', 'fire', 0x9)
+  })
+
   it('with no word placed yet, a drag changes nothing, asks for no frame, and logs once', async () => {
     m = await mountCanvasGraph({ graphData: fire }, { gate: new Promise(() => {}) })
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})

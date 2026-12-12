@@ -99,7 +99,12 @@
 //   any + a flight to a word        -> that word. Logged when it changes.
 //   any + orbit                     -> the camera turns round the pivot, read from the
 //                                      layout at that move, since physics moves words.
-//   WORD + orbit, word not in the layout -> CENTRAL, and turns round it. Logged once.
+//   WORD + orbit, word gone from the graph -> CENTRAL, and turns round it. Logged once.
+//   WORD + orbit, word hidden by a filter -> WORD, but this move turns round the
+//                                      central word. Logged once until the word shows.
+//   WORD + orbit, word flown to before it has a place -> WORD, but this move turns
+//                                      round the central word. Logged once ("not placed
+//                                      yet") until the word has a place.
 //   any + orbit, no word placed     -> nothing, no frame. Logged once, until an orbit
 //                                      turns again.
 //   Repeat: each orbit turns again; Return to word undoes any of them.
@@ -293,6 +298,8 @@ export class MfForceGraph extends LitElement {
   private centralId: string | null = null
   /** The word a drag turns the graph round: the word last flown to. Null until the first flight. */
   private pivotId: string | null = null
+  /** Why the central word stands in for the pivot, once logged; cleared when the pivot turns again or changes. */
+  private pivotStandIn: 'hidden' | 'unplaced' | null = null
   /** A drag found no word to turn round and said so; quiet until one turns. */
   private orbitStalled = false
   private pendingFocus: string | null = null
@@ -406,6 +413,7 @@ export class MfForceGraph extends LitElement {
     // The first picture after any setup cuts to the central word.
     this.centralId = null
     this.pivotId = null
+    this.pivotStandIn = null
     this.d = { ...defaultDeps(), ...this.deps }
     this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
     try {
@@ -643,17 +651,41 @@ export class MfForceGraph extends LitElement {
   private setPivot(id: string): void {
     if (id === this.pivotId) return
     this.pivotId = id
+    this.pivotStandIn = null
     console.debug(`[${TAG}] orbit pivot`, { id })
   }
 
-  /** Where the pivot word is now. A pivot that has left the graph gives way to the central word. */
+  /** Why the word `id` cannot be turned round now, or null with its place in `out`. */
+  private pivotBlocked(id: string, out: Vec3): 'gone' | 'hidden' | 'unplaced' | null {
+    const node = this.nodeById(id)
+    if (!node) return 'gone'
+    if (!isVisible(node, this.forestInfo(node), this.activeForest !== null, this.filters)) return 'hidden'
+    return this.positionOf(node, out) ? null : 'unplaced'
+  }
+
+  /**
+   * Where the pivot word is now. A pivot that has left the graph gives way to the
+   * central word for good; one hidden by a filter, or flown to before it has a
+   * place, gives way for this move only and stays the pivot.
+   */
   private pivotAt(out: Vec3): boolean {
     const id = this.pivotId ?? this.centralId
-    if (id !== null && this.positionOf({ id }, out)) return true
+    if (id === null) return false
+    const blocked = this.pivotBlocked(id, out)
+    if (blocked === null) {
+      this.pivotStandIn = null
+      return true
+    }
     const central = this.centralId
     if (central === null || id === central || !this.positionOf({ id: central }, out)) return false
-    console.debug(`[${TAG}] orbit pivot left the graph; turning round the central word`, { gone: id, id: central })
-    this.pivotId = central
+    if (blocked === 'gone') {
+      console.debug(`[${TAG}] orbit pivot left the graph; turning round the central word`, { gone: id, id: central })
+      this.pivotId = central
+    } else if (this.pivotStandIn !== blocked) {
+      const why = blocked === 'hidden' ? 'is hidden by a filter' : 'is not placed yet'
+      console.debug(`[${TAG}] orbit pivot ${why}; turning round the central word until it shows`, { pivot: id, id: central })
+    }
+    this.pivotStandIn = blocked === 'gone' ? null : blocked
     return true
   }
 
