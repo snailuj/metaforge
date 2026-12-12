@@ -566,6 +566,46 @@ describe('Orbit-Keeps-The-Pivot: an orbit keeps the pivot word at the same scree
     }
   })
 
+  it('from straight over the pivot, and from inside the margin, tilts back out but never over the top, whatever the tilt', () => {
+    const margin = Math.PI / 2 - MAX_PITCH // ORBIT_MARGIN
+    const p = { x: 0, y: 0, z: 0 }
+    const holds = (from: Camera, to: Camera) => {
+      const [a, b] = [project(from, 0, 0, 0, 1)!, project(to, 0, 0, 0, 1)!]
+      expect(a).not.toBeNull()
+      expect(b).not.toBeNull()
+      expect([b.x, b.y, b.depth].map(v => v.toFixed(6))).toEqual([a.x, a.y, a.depth].map(v => v.toFixed(6)))
+      expect(distance(to, p)).toBeCloseTo(distance(from, p), 6)
+      expect(Math.abs(to.pitch)).toBeLessThanOrEqual(MAX_PITCH + 1e-12)
+    }
+    // Straight over the pivot, looking as far down as the limit allows.
+    const over = createCamera({ x: 0, y: 100, z: 0, yaw: 0, pitch: -MAX_PITCH, width: 800, height: 600 })
+    expect(behind(over, p)).toBeCloseTo(0, 9)
+    const back = orbit(over, p, 0, 0.5)
+    holds(over, back)
+    expect(back.pitch).toBeCloseTo(-MAX_PITCH + 0.5, 12) // tilts back out in full
+    expect(behind(back, p)).toBeGreaterThan(0)
+    const further = orbit(over, p, 0, -0.5)
+    holds(over, further)
+    expect(further.pitch).toBe(over.pitch) // already at the vertical: no further
+    // Inside the margin: half a margin short of straight over, looking nearly straight down.
+    const elevation = Math.PI / 2 - margin / 2 // above the ground, measured from the facing side
+    const pitch = -MAX_PITCH + 0.002
+    const turn = elevation + pitch // the pivot's angle below the facing, seen from the camera
+    const d = 100
+    const inside = createCamera({ x: 0, y: d * Math.sin(elevation), z: d * Math.cos(elevation), yaw: 0, pitch, width: 800, height: 600 })
+    expect(Math.abs(turn)).toBeLessThan(0.1)
+    expect(behind(inside, p)).toBeGreaterThan(0)
+    const huge = Math.PI - 2 * margin + 0.25
+    const out = orbit(inside, p, 0, huge)
+    holds(inside, out)
+    expect(out.pitch).toBeCloseTo(MAX_PITCH, 12) // the pitch limit stops it, short of the far side's margin
+    expect(behind(out, p)).toBeGreaterThan(0)
+    const over2 = orbit(inside, p, 0, -huge)
+    holds(inside, over2)
+    expect(over2.pitch).toBe(inside.pitch) // further would carry it over the top
+    expect(behind(over2, p)).toBeGreaterThan(0)
+  })
+
   it('takes over from a guided move, and does not change the camera it was given', () => {
     const cam = flyTo(createCamera(), { x: 50, y: 0, z: 0 }, 0, 900)
     expect(cam.flight).not.toBeNull()
