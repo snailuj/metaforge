@@ -413,6 +413,39 @@ describe('Pivot-Is-The-Word-Flown-To', () => {
   })
 })
 
+// Rule: a drag always turns round a word that is in the graph, or turns nothing:
+// a pivot that has left the graph gives way to the central word, and with no word
+// placed a drag changes nothing. Each is logged once, not once per move.
+describe('Pivot-Falls-Back', () => {
+  const logged = (spy: ReturnType<typeof vi.spyOn>, text: string) => spy.mock.calls.filter(c => String(c[0]).includes(text))
+
+  it('turns round the central word once the pivot word has left the graph, and logs the change once', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('ember')
+    m.frames.runUntilIdle()
+    m.el.graphData = { nodes: fire.nodes.filter(n => n.id !== 'ember'), links: fire.links.filter(l => l.target !== 'ember') }
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(m.layout.indexOf('ember')).toBe(-1)
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    expectPivot(m, 'fire', 'blaze', 0x6)
+    const fell = logged(debug, 'left the graph')
+    expect(fell).toHaveLength(1)
+    expect(fell[0][1]).toEqual({ gone: 'ember', id: 'fire' })
+  })
+
+  it('with no word placed yet, a drag changes nothing, asks for no frame, and logs once', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { gate: new Promise(() => {}) })
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const asked = m.frames.requested
+    pointer(m.stage, 'pointerdown', 300, 300)
+    for (let i = 1; i <= 10; i++) pointer(m.stage, 'pointermove', 300 + 20 * i, 300 + 5 * i, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 500, 350)
+    expect(m.frames.requested).toBe(asked)
+    expect(logged(debug, 'no word placed')).toHaveLength(1)
+  })
+})
+
 // Rule: a physics module that will not load is logged and reaches the caller as
 // mf-graph-error; the element asks for no frames and shows no controls after it.
 describe('Load-Failure-Reaches-The-Caller', () => {

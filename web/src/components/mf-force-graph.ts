@@ -258,6 +258,8 @@ export class MfForceGraph extends LitElement {
   private centralId: string | null = null
   /** The word a drag turns the graph round: the word last flown to. Null until the first flight. */
   private pivotId: string | null = null
+  /** A drag found no word to turn round and said so; quiet until one turns. */
+  private orbitStalled = false
   private pendingFocus: string | null = null
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
@@ -600,11 +602,26 @@ export class MfForceGraph extends LitElement {
     console.debug(`[${TAG}] orbit pivot`, { id })
   }
 
+  /** Where the pivot word is now. A pivot that has left the graph gives way to the central word. */
+  private pivotAt(out: Vec3): boolean {
+    const id = this.pivotId ?? this.centralId
+    if (id !== null && this.positionOf({ id }, out)) return true
+    const central = this.centralId
+    if (central === null || id === central || !this.positionOf({ id: central }, out)) return false
+    console.debug(`[${TAG}] orbit pivot left the graph; turning round the central word`, { gone: id, id: central })
+    this.pivotId = central
+    return true
+  }
+
   /** Turn the graph round the pivot word, read where it is now: physics may have moved it. */
   private orbitBy(dYaw: number, dPitch: number): void {
     const at: Vec3 = { x: 0, y: 0, z: 0 }
-    const id = this.pivotId ?? this.centralId
-    if (id === null || !this.positionOf({ id }, at)) return
+    if (!this.pivotAt(at)) {
+      if (!this.orbitStalled) console.debug(`[${TAG}] orbit: no word placed yet; the drag turns nothing`, { pivot: this.pivotId ?? this.centralId })
+      this.orbitStalled = true
+      return
+    }
+    this.orbitStalled = false
     this.setCamera(orbit(this.camera, at, dYaw, dPitch))
   }
 
