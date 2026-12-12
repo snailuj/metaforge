@@ -14,13 +14,17 @@ BIN="${T}/bin"; ST="${T}/state"; CLONE="${T}/clone"
 mkdir -p "$BIN" "$ST" "$CLONE"
 
 # The stub keeps its world in files under $ST: load (loaded|not-found), active,
-# enabled, dirty (porcelain text), disable_sticky (1: disable leaves the unit active).
+# enabled, dirty (porcelain text), disable_sticky (1: disable leaves the unit active),
+# show_fail (a property name whose `systemctl show` fails), git_fail (git status fails).
 # Every call is appended to $ST/calls.
 cat > "${BIN}/systemctl" <<'EOS'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "${ST}/calls"
 case "$1" in
     show)
+        if [ -f "${ST}/show_fail" ] && [ "$3" = "$(cat "${ST}/show_fail")" ]; then
+            echo "Failed to get properties: Access denied" >&2; exit 1
+        fi
         case "$3" in
             LoadState) cat "${ST}/load" ;;
             User) echo metaforge-grading ;;
@@ -29,7 +33,8 @@ case "$1" in
     is-active) cat "${ST}/active"; [ "$(cat "${ST}/active")" = active ] ;;
     is-enabled) cat "${ST}/enabled"; [ "$(cat "${ST}/enabled")" = enabled ] ;;
     disable)
-        echo disabled > "${ST}/enabled"
+        # A masked unit stays masked: disable does not unmask it.
+        [ "$(cat "${ST}/enabled")" = masked ] || echo disabled > "${ST}/enabled"
         [ -f "${ST}/disable_sticky" ] || echo inactive > "${ST}/active" ;;
 esac
 exit 0
@@ -38,7 +43,9 @@ cat > "${BIN}/git" <<'EOS'
 #!/usr/bin/env bash
 echo "git $*" >> "${ST}/calls"
 case " $* " in
-    *" status "*) cat "${ST}/dirty" ;;
+    *" status "*)
+        if [ -f "${ST}/git_fail" ]; then echo "fatal: not a git repository" >&2; exit 128; fi
+        cat "${ST}/dirty" ;;
 esac
 exit 0
 EOS
@@ -94,6 +101,37 @@ RUN
 [ "$RC" -eq 0 ] && ok "exit 0" || fail "exit ${RC}"
 called "systemctl disable" && fail "disable called" || ok "disable not called"
 grep -qi "not installed\|not found" <<<"$OUT" && ok "says so" || fail "silent"
+
+echo "== already stopped and masked: reports and exits 0 without disable"
+setup loaded inactive masked ' M x'
+RUN
+[ "$RC" -eq 0 ] && ok "exit 0" || fail "exit ${RC}: ${OUT}"
+called "systemctl disable" && fail "disable called on a masked unit" || ok "disable not called"
+grep -qi "already" <<<"$OUT" && ok "says so" || fail "silent"
+
+echo "== a running masked unit is stopped and counts as done"
+setup loaded active masked ''
+RUN
+[ "$RC" -eq 0 ] && ok "exit 0" || fail "exit ${RC}: ${OUT}"
+called "systemctl disable --now metaforge-grading.service" && ok "disable --now called" || fail "disable not called"
+
+for PROP in LoadState Environment User; do
+    echo "== a failing systemctl show of ${PROP} exits non-zero and says so"
+    setup loaded active enabled ''
+    echo "$PROP" > "${ST}/show_fail"
+    RUN
+    [ "$RC" -ne 0 ] && ok "non-zero exit" || fail "exit 0 when systemctl show ${PROP} failed"
+    grep -q "systemctl show.*${PROP}" <<<"$OUT" && ok "names the failing call" || fail "no message naming ${PROP}: ${OUT}"
+    called "systemctl disable" && fail "disabled after a failed read" || ok "disable not called"
+done
+
+echo "== a failing git status on the clone exits non-zero and says so"
+setup loaded active enabled ''
+touch "${ST}/git_fail"
+RUN
+[ "$RC" -ne 0 ] && ok "non-zero exit" || fail "exit 0 when git status failed"
+grep -q "git status failed in ${CLONE}" <<<"$OUT" && ok "names the clone" || fail "no message: ${OUT}"
+called "systemctl disable" && fail "disabled without checking the clone" || ok "disable not called"
 
 echo ""
 if [ "$FAILS" -eq 0 ]; then echo "All tests passed."; else echo "${FAILS} test(s) failed."; exit 1; fi

@@ -17,10 +17,14 @@ if [ "$(id -u)" -ne 0 ] && [ "${STOP_ALLOW_NONROOT:-0}" != 1 ]; then
     die "run as root: sudo deploy/grading/stop.sh"
 fi
 
+# Called as VAR="$(unit_prop X)" || die ..., because a failure inside a command
+# substitution would otherwise stop the script without a word under set -e.
 unit_prop() { systemctl show -p "$1" --value "$UNIT"; }
+show_failed() { die "systemctl show -p $1 ${UNIT} failed; cannot read the unit"; }
 
 log "checking ${UNIT}"
-if [ "$(unit_prop LoadState)" = not-found ]; then
+LOAD_STATE="$(unit_prop LoadState)" || show_failed LoadState
+if [ "$LOAD_STATE" = not-found ]; then
     log "${UNIT} is not installed; nothing to stop"
     exit 0
 fi
@@ -29,18 +33,21 @@ fi
 state_active()  { systemctl is-active "$UNIT" 2>/dev/null || true; }
 state_enabled() { systemctl is-enabled "$UNIT" 2>/dev/null || true; }
 is_running() { case "$(state_active)" in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac; }
+# A masked unit cannot start either, so it counts as done as much as a disabled one.
+cannot_start() { case "$(state_enabled)" in disabled|masked|masked-runtime) return 0 ;; *) return 1 ;; esac; }
 
 log "state: active=$(state_active) enabled=$(state_enabled)"
-if ! is_running && [ "$(state_enabled)" = disabled ]; then
-    log "already stopped and disabled; nothing to do"
+if ! is_running && cannot_start; then
+    log "already stopped and $(state_enabled); nothing to do"
     exit 0
 fi
 
 # The unit names its data clone; read it from there so a moved clone is still found.
-CLONE="$(unit_prop Environment | tr ' ' '\n' | sed -n 's/^GRADING_DATA_GIT_ROOT=//p' | head -n 1)"
+UNIT_ENV="$(unit_prop Environment)" || show_failed Environment
+CLONE="$(printf '%s\n' "$UNIT_ENV" | tr ' ' '\n' | sed -n 's/^GRADING_DATA_GIT_ROOT=//p' | head -n 1)"
 [ -n "$CLONE" ] || die "GRADING_DATA_GIT_ROOT is not set in ${UNIT}'s environment; cannot check the data clone"
 [ -d "$CLONE" ] || die "data clone ${CLONE} does not exist"
-SVC_USER="$(unit_prop User)"
+SVC_USER="$(unit_prop User)" || show_failed User
 SVC_USER="${SVC_USER:-metaforge-grading}"
 log "data clone: ${CLONE}"
 
@@ -60,8 +67,8 @@ log "systemctl disable --now ${UNIT}"
 systemctl disable --now "$UNIT"
 
 if is_running; then die "${UNIT} is still active after disable --now (state: $(state_active))"; fi
-[ "$(state_enabled)" = disabled ] || die "${UNIT} is not disabled after disable --now (state: $(state_enabled))"
-log "verified: inactive and disabled"
+cannot_start || die "${UNIT} is not disabled after disable --now (state: $(state_enabled))"
+log "verified: inactive and $(state_enabled)"
 
 log "kept: unit file, Caddy routes, data clone ${CLONE}, user and venv"
 log "/api/grading/* now answers 502 from Caddy"
