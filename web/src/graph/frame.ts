@@ -43,7 +43,7 @@ import { projector, segmentProjector, type Camera, type Projected, type Segment 
 import { resolveEndpoint } from './transform'
 import { ghostAlphas as computeGhostAlphas } from './ghost-fade'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
-import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS } from './colours'
+import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS, labelColour, readableOpacity } from './colours'
 import { flickerKey } from './flicker'
 
 export type GlowMethod = 'full' | 'sprite' | 'off'
@@ -223,7 +223,6 @@ const NODE_REL_SIZE = 0.5
 const NODE_OPACITY = 0.9
 const LINK_OPACITY = 0.6
 const FOREST_NODE_VAL = { endpoint: 18, hop: 1.5 } as const
-const LABEL_RECEDE = { recede: 0.45, dim: 0.18 } as const
 const LABEL_PENDING = 0.75
 const LIVE_MARK = '✦'
 // The library adds 0.0045 of the line per render frame (three-forcegraph updatePhotons), taken at 60 frames a second.
@@ -307,16 +306,28 @@ function forestWordLook(info: ForestNodeInfo | undefined, central: boolean, s: S
 }
 
 /**
+ * A label's strength off the lit path ('dim') or behind a shown forest
+ * ('recede'). Dimmed, it is the faintest its colour still reads against the
+ * stage (readableOpacity); receded, halfway from there to full, so lighting a
+ * path still dims it further.
+ */
+function fadedLabel(fade: 'recede' | 'dim', look: WordLook): number {
+  const floor = readableOpacity(labelColour(look.kind, look.colour, false))
+  return fade === 'dim' ? floor : (1 + floor) / 2
+}
+
+/**
  * The old renderer's cascade, strongest first: a hovered ghost shows in full
  * (an !important rule); a dropped word runs its fade (an animation); a ghost
  * keeps its own fade (an inline style, which beat the stylesheet's 0.75); an
  * unjudged label sits at 0.75 over any dimming; then the forest's recede or dim.
  */
-function labelOpacityOf(node: GraphNode, info: ForestNodeInfo | undefined, fade: Fade, ghostLabel: number, s: Scene): number {
+function labelOpacityOf(node: GraphNode, info: ForestNodeInfo | undefined, look: WordLook, ghostLabel: number, s: Scene): number {
   if (node.ghost && node.id === (s.input.hoverId ?? null)) return 1
   if (info?.stream === 'fading') return round3(fadeLeft(s.input.time, info.fadeUntil))
   if (info?.stream === 'pending' && !node.ghost) return LABEL_PENDING
-  return round3(ghostLabel * (fade === 'recede' || fade === 'dim' ? LABEL_RECEDE[fade] : 1))
+  const fade = look.fade
+  return round3(ghostLabel * (fade === 'recede' || fade === 'dim' ? fadedLabel(fade, look) : 1))
 }
 
 /** The thesaurus look of a word: its rarity's colour, or gold for the central word, faded if it is a ghost. */
@@ -357,7 +368,7 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
     pending: info?.stream === 'pending',
     fading: info?.stream === 'fading',
     mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
-    labelOpacity: labelOpacityOf(node, info, look.fade, ghostAlpha?.label ?? 1, s),
+    labelOpacity: labelOpacityOf(node, info, look, ghostAlpha?.label ?? 1, s),
     labelBox: null,
   }
 }

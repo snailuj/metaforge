@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity } from './types'
 import { createCamera } from './camera'
@@ -231,6 +233,64 @@ function checkHopColours(shown: Painted, tally: Tally): void {
     tally.hops++
   }
 }
+
+// The stage the canvas is drawn over: mf-force-graph's .stage paints
+// --colour-bg-primary. Read from the token file, so a new background is checked too.
+const STAGE = /--colour-bg-primary:\s*(#[0-9a-f]{6});/i.exec(readFileSync(resolve(__dirname, '../styles/tokens.css'), 'utf-8'))![1]
+
+// WCAG 2 contrast, restated here so what the canvas paints is checked against the standard rather than against the code.
+const lin = (v: number) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
+const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+const luminance = (c: number[]) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+/** Contrast of `hex` painted at `alpha` over `under`, against `under` itself. */
+function contrastOver(hex: string, alpha: number, under: string): number {
+  const f = rgb(hex)
+  const b = rgb(under)
+  const [hi, lo] = [luminance(f.map((v, i) => b[i] + (v - b[i]) * alpha)), luminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/** Labels that keep their own strength: not the centre's, an unjudged word's (0.75), a dropped word's or a ghost's (each fades by design). */
+const settledLabels = (p: Painted) =>
+  p.frame.nodes.filter(n => n.labelBox && !n.ghost && !n.pending && !n.fading && !isCentre(n.kind))
+
+// Rule: lighting a path, or showing a forest, dims a label only as far as it
+// still meets 4.5:1 against the stage it is painted on (the UX floor for text
+// under 18px, as every label is). A label dimmed for a lit path is the faintest
+// that does; a receded one sits brighter.
+describe('Labels-Stay-Readable: every label off a lit path, and every receded one, reads at 4.5:1 against the stage', () => {
+  it('measures as the standard does: white on black is 21:1, a colour on itself 1:1', () => {
+    expect(contrastOver('#ffffff', 1, '#000000')).toBeCloseTo(21, 6)
+    expect(contrastOver('#777777', 1, '#777777')).toBe(1)
+    expect(STAGE).toMatch(/^#[0-9a-f]{6}$/i)
+  })
+
+  it('paints each label off the lit path at the faintest strength that reads, and each receded one readable and brighter', () => {
+    const rand = mulberry32(0x7eada1)
+    let dimmed = 0
+    let receded = 0
+    for (let trial = 0; trial < 150; trial++) {
+      const time = 10_000
+      const scene = randomScene(rand, time)
+      const shown = paint(scene, { lit: randomLit(rand, scene) }, time)
+      const unlit = paint(scene, {}, time)
+      for (const n of settledLabels(shown).filter(d => !d.lit)) {
+        const [alpha, fill] = [shown.alphaOf.get(n.label)!, shown.fillOf.get(n.label)!]
+        expect(contrastOver(fill, alpha, STAGE), `trial ${trial}: ${n.id} in ${fill} at ${alpha}`).toBeGreaterThanOrEqual(4.5)
+        expect(contrastOver(fill, alpha - 0.01, STAGE), `trial ${trial}: ${n.id} could dim further`).toBeLessThan(4.5)
+        dimmed++
+      }
+      for (const n of settledLabels(unlit).filter(d => (RARITIES as string[]).includes(d.kind))) {
+        const [alpha, fill] = [unlit.alphaOf.get(n.label)!, unlit.fillOf.get(n.label)!]
+        expect(alpha, `trial ${trial}: ${n.id} recedes`).toBeLessThan(1)
+        expect(contrastOver(fill, alpha, STAGE), `trial ${trial}: ${n.id} in ${fill} at ${alpha}`).toBeGreaterThanOrEqual(4.5)
+        receded++
+      }
+    }
+    expect(dimmed).toBeGreaterThan(500)
+    expect(receded).toBeGreaterThan(500)
+  })
+})
 
 describe('Forest-Looks-The-Same: a lit path shows its grounds and dims every label off the path', () => {
   it('paints every lit line\'s grounds, and paints each label off the path dimmer than each on it and than it was unlit', () => {
