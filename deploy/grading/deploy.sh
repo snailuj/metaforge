@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Deploy ONLY the Metaforge grading sidecar (systemd unit + secret + smoke).
 # Idempotent. Fails closed on missing secret file.
 # Caddy snippet drop is handled by deploy/staging/deploy.sh — run THAT after this

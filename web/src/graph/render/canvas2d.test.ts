@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { DrawEdge, DrawNode, Frame, GlowMethod, NodeKind } from '../frame'
-import { LABEL_STYLES, SELECT_RING, placeLabels, type MeasureText } from '../labels'
+import { GROUND, LABEL_STYLES, SELECT_RING, placeLabels, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '../colours'
 import { createCanvasLayer, type CanvasLayer } from './canvas2d'
 import { pick } from '../pick'
@@ -107,7 +107,10 @@ function richFrame(measure: MeasureText, glow: GlowMethod = 'full', time = 1234)
     edge(nodes, c, at('common'), { width: 1 }),
     edge(nodes, c, at('ghost'), { width: 0.3, opacity: 0.03 }),
     edge(nodes, -1, at('near')),
-    edge(nodes, c, at('lithop'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }),
+    edge(nodes, c, at('lithop'), {
+      colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027,
+      label: ['steady heat'], groundAt: { x: 430, y: 250, depth: 290 },
+    }),
     edge(nodes, at('lithop'), at('endpoint'), { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 2.4, lit: true, particles: 4, particleSpeed: 0.00027 }),
     edge(nodes, c, at('hop'), { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1, particles: 2, particleSpeed: 0.00027 }),
     edge(nodes, at('hop'), at('quiet'), { colour: FOREST_COLOURS.branch, opacity: 0.51, width: 1.1, arrow: 3.5 }),
@@ -142,9 +145,9 @@ describe('Canvas-Draws-The-Frame: drawing the same frame twice gives the same pi
 describe('Canvas-Draws-The-Frame: a change to any drawn field changes the picture', () => {
   type Change = [string, (f: Frame) => void]
   const byId = (f: Frame, id: string) => f.nodes.find(n => n.id === id)!
-  // `pending` and `fading` reach the picture through `opacity` and `labelOpacity`,
-  // which the frame already sets for them; the grounds on `DrawEdge.label` are
-  // drawn with the rest of the forest look in a later step.
+  // `pending`, `fading` and `ghost` reach the picture through `opacity`,
+  // `labelOpacity` and label placement, which the frame and placeLabels set for
+  // them; the grounds on `DrawEdge.label` reach it through `labelRows`.
   const changes: Change[] = [
     ['node x', f => { byId(f, 'common').x += 5 }],
     ['node y', f => { byId(f, 'common').y += 5 }],
@@ -155,7 +158,6 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['node colour', f => { byId(f, 'common').colour = '#123456' }],
     ['node opacity', f => { byId(f, 'common').opacity = 0.5 }],
     ['node lit', f => { byId(f, 'common').lit = true }],
-    ['node ghost', f => { byId(f, 'unusual').ghost = true }],
     ['node selected', f => { byId(f, 'common').selected = true }],
     ['node pressed', f => { byId(f, 'common').pressed = true }],
     ['node mark', f => { byId(f, 'endpoint').mark = undefined }],
@@ -178,6 +180,9 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['edge particles', f => { f.edges[6].particles = 0 }],
     ['edge particleSpeed', f => { f.edges[6].particleSpeed = 0.001 }],
     ['edge flicker', f => { f.edges[8].flicker = 0.9 }],
+    ['edge labelBox', f => { f.edges[4].labelBox!.x += 10 }],
+    ['edge labelRows', f => { f.edges[4].labelRows = ['other'] }],
+    ['edge sparks', f => { f.edges[8].sparks = [0.5] }],
   ]
 
   it('changes the calls for each field, and leaves them alone for an equal copy', () => {
@@ -748,5 +753,146 @@ describe('Labels-Keep-Their-Ring-Clear: a selected label draws inside its box le
       expect(fill).toBeGreaterThan(i)
       expect(fill).toBeLessThan(text)
     }
+  })
+})
+
+/** Each fillText, with the state in force when it ran. */
+function textsPainted(log: unknown[][]) {
+  const state: Record<string, unknown> = { globalAlpha: 1 }
+  const out: Array<{ text: string; x: number; y: number; font: string; fill: string; alpha: number; align: string; at: number }> = []
+  log.forEach((e, at) => {
+    if (e[0] === '=') state[e[1] as string] = e[2]
+    else if (e[0] === 'fillText') {
+      out.push({
+        text: e[1] as string, x: e[2] as number, y: e[3] as number, at,
+        font: String(state.font), fill: String(state.fillStyle), alpha: state.globalAlpha as number, align: String(state.textAlign),
+      })
+    }
+  })
+  return out
+}
+
+// --colour-forest-ground in styles/tokens.css.
+const GROUND_INK = '#9fd9e6'
+
+describe('Forest-Looks-The-Same: a lit line\'s grounds are painted in their box, a row at a time, on a dark plate with a branch bar', () => {
+  it('paints each row centred in its box, in the ground font and colour, at full strength, after the marks', () => {
+    const { layer, main } = mounted()
+    const frame = richFrame(layer.measure)
+    const lit = frame.edges.find(e => e.lit)!
+    lit.label = ['slow to catch', 'and then stays alight for a very long while']
+    lit.groundAt = { x: 420, y: 150, depth: 200 }
+    placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
+    const box = lit.labelBox!
+    const rows = lit.labelRows!
+    expect(rows.length).toBeGreaterThan(2) // the long ground wrapped
+    const log = drawLog(layer, main, frame)
+    const painted = textsPainted(log).filter(t => rows.includes(t.text))
+    expect(painted.map(t => t.text)).toEqual(rows)
+    for (const t of painted) {
+      expect([t.font, t.fill, t.alpha, t.align]).toEqual([GROUND.font, GROUND_INK, 1, 'center'])
+      expect(t.x).toBeGreaterThan(box.x)
+      expect(t.x).toBeLessThan(box.x + box.w)
+      expect(t.y).toBeGreaterThan(box.y)
+      expect(t.y).toBeLessThan(box.y + box.h)
+    }
+    // Rows run down the box, one row height apart.
+    for (let k = 1; k < painted.length; k++) expect(painted[k].y - painted[k - 1].y).toBeCloseTo(GROUND.row, 6)
+    // The plate and the bar fill inside the box, before any of its text.
+    const { paths } = paintedPaths(log.slice(0, painted[0].at))
+    const plate = paths.find(p => p.op === 'fill' && p.points.length > 0 && p.points.every(([x, y]) => x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h))
+    expect(plate?.colour).toBe('rgba(8, 18, 30, 0.94)')
+    expect(log.slice(0, painted[0].at).some(e => e[0] === 'fillRect' && e[1] === box.x && e[3] === GROUND.bar)).toBe(true)
+    // Labels sit over marks: the first row comes after the last mark (the near word's arc).
+    const near = frame.nodes.find(n => n.id === 'near')!
+    const lastMark = log.findLastIndex(e => e[0] === 'arc' && e[1] === near.x && e[2] === near.y)
+    expect(painted[0].at).toBeGreaterThan(lastMark)
+  })
+
+  // Rule: the bar sits at the inline start of the box, as border-inline-start put it: the
+  // left edge on a left-to-right page, the right edge on a right-to-left one.
+  it('puts the bar on the right, with the rows centred beside it, on a right-to-left page', () => {
+    const paintBar = (direction: 'ltr' | 'rtl') => {
+      const { layer, main, host } = mounted()
+      host.style.direction = direction
+      document.body.appendChild(host)
+      try {
+        layer.resize(800, 600, 2) // the side is read when the layer is sized
+        const frame = richFrame(layer.measure)
+        const lit = frame.edges.find(e => e.lit)!
+        lit.groundAt = { x: 420, y: 150, depth: 200 }
+        placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
+        const box = lit.labelBox!
+        const log = drawLog(layer, main, frame)
+        const bar = log.find(e => e[0] === 'fillRect' && e[3] === GROUND.bar && e[4] === box.h)!
+        const row = textsPainted(log).find(t => t.text === lit.labelRows![0])!
+        return { box, barX: bar[1] as number, rowX: row.x }
+      } finally {
+        host.remove()
+      }
+    }
+    const ltr = paintBar('ltr')
+    expect(ltr.barX).toBe(ltr.box.x)
+    expect(ltr.rowX).toBeCloseTo(ltr.box.x + GROUND.bar + (ltr.box.w - GROUND.bar) / 2, 6)
+    const rtl = paintBar('rtl')
+    expect(rtl.barX).toBeCloseTo(rtl.box.x + rtl.box.w - GROUND.bar, 6)
+    expect(rtl.rowX).toBeCloseTo(rtl.box.x + (rtl.box.w - GROUND.bar) / 2, 6)
+  })
+
+  it('paints no grounds for a line with no box', () => {
+    const { layer, main } = mounted()
+    const frame = richFrame(layer.measure)
+    const lit = frame.edges.find(e => e.lit)!
+    lit.label = ['unseen ground']
+    lit.groundAt = null
+    placeLabels(frame, layer.measure, 'ghost', { viewport: { width: 800, height: 600 } })
+    expect(textsPainted(drawLog(layer, main, frame)).some(t => t.text === 'unseen ground')).toBe(false)
+  })
+})
+
+describe('Forest-Looks-The-Same: every label is painted at its own label opacity, a ghost\'s too', () => {
+  it('paints a lit ghost, an unjudged word and a dropped word at the opacity the frame gives their labels', () => {
+    const { layer, main } = mounted()
+    const nodes = [
+      node({ id: 'litghost', x: 200, y: 200, kind: 'forest-hop', lit: true, ghost: true, labelOpacity: 0.3 }),
+      node({ id: 'hoveredghost', x: 400, y: 200, ghost: true, labelOpacity: 1 }),
+      node({ id: 'unjudged', x: 200, y: 400, kind: 'forest-hop', pending: true, labelOpacity: 0.75 }),
+      node({ id: 'dropped', x: 400, y: 400, kind: 'forest-hop', fading: true, labelOpacity: 0.4 }),
+    ]
+    const frame: Frame = { time: 0, nodes, edges: [], glow: 'off' }
+    placeLabels(frame, layer.measure, 'hoveredghost', { viewport: { width: 800, height: 600 } })
+    expect(nodes.every(n => n.labelBox)).toBe(true)
+    const alphas = new Map(textsPainted(drawLog(layer, main, frame)).map(t => [t.text, t.alpha]))
+    for (const n of nodes) expect(alphas.get(n.label), n.id).toBe(n.labelOpacity)
+  })
+})
+
+describe('Forest-Looks-The-Same: a spark thrown along an unjudged line is painted where it has run to, and does not flicker with the line', () => {
+  it('paints a dot at each spark\'s share of the line, in the spark colour, as strong whatever the flicker', () => {
+    const { layer, main } = mounted()
+    const nodes = [node({ id: 'from', x: 100, y: 100, depth: 100 }), node({ id: 'to', x: 500, y: 300, depth: 100 })]
+    const paint = (flicker: number, sparks?: number[]) => {
+      const e = edge(nodes, 0, 1, { colour: FOREST_COLOURS.spark, opacity: 0.6, width: 1.1, flicker, sparks })
+      return drawLog(layer, main, { time: 0, nodes, edges: [e], glow: 'off' })
+    }
+    const dotsOf = (log: unknown[][]) => {
+      let alpha = 1
+      let fill = ''
+      const dots: Array<{ x: number; y: number; alpha: number; fill: string }> = []
+      for (const e of log) {
+        if (e[0] === '=' && e[1] === 'globalAlpha') alpha = e[2] as number
+        if (e[0] === '=' && e[1] === 'fillStyle') fill = String(e[2])
+        // Word marks are arcs too: count only the arcs off both words.
+        if (e[0] === 'arc' && !nodes.some(n => n.x === e[1] && n.y === e[2])) dots.push({ x: e[1] as number, y: e[2] as number, alpha, fill })
+      }
+      return dots
+    }
+    expect(dotsOf(paint(0.5))).toEqual([])
+    const dim = dotsOf(paint(0.1, [0.25, 0.6]))
+    const bright = dotsOf(paint(1, [0.25, 0.6]))
+    expect(dim.map(d => [d.x, d.y])).toEqual([[200, 150], [340, 220]])
+    expect(dim.every(d => d.fill === FOREST_COLOURS.spark)).toBe(true)
+    expect(dim.map(d => d.alpha)).toEqual(bright.map(d => d.alpha))
+    expect(dim[0].alpha).toBeGreaterThan(0.6)
   })
 })

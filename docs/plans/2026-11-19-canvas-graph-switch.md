@@ -151,11 +151,11 @@ The renderer switch is a browser setting read at load, in the same style as the 
 
 The fourth pull request also records the decision in `docs/decisions/log.md`, which replaces the earlier decision that chose the library, and updates `docs/roadmap/PIPELINE.md`.
 
-The second pull request builds the layout on a Rust engine (`web/physics-wasm`) instead of d3-force-3d. This was decided on 19 November, after the phone tests. The JavaScript engine leaves with the library in the fourth pull request.
+The second pull request builds the layout on a Rust engine (`web/physics-wasm`) instead of d3-force-3d. This was decided on 19 November, after the phone tests. The JavaScript engine leaves the app in the fourth pull request; it stays as a development dependency for the speed-test page only.
 
 The third pull request changed four things from the rows above, decided while it was built.
 
-- Label priority is: the central word, lit path endpoints, other lit words, the selected word, the hovered word, then nearer words before farther ones. The central word's label never gives way. When the screen has no room left, a lit label may give way, hops before endpoints.
+- Label priority is: the central word, lit path endpoints, other lit words, the grounds of lit lines, the selected word, the hovered word, then nearer words before farther ones. The central word's label never gives way. When the screen has no room left, a lit label may give way, hops before endpoints, and the grounds give way before any lit word.
 - A click on a label picks that label's word even where a nearer word's circle lies under it, because labels are painted above every word.
 - Flight controls gained Shift with the arrow keys to look around, and the two-finger slide moves up and down as well as sideways (decided 4 December).
 - A line with one end behind the viewer is still drawn, cut at the edge of view, as the old renderer did.

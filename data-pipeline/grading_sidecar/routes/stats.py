@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/stats — aggregate counts for chain files and judgements."""
 from __future__ import annotations
 import datetime as dt

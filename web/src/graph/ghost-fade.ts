@@ -2,9 +2,8 @@
 // from the default view they are as faint as their edges, so a ghost never
 // reads as an unconnected node; close up they are plainly legible.
 
-/** Fade levels move in these steps. Colour accessors key three.js materials by
- *  colour string, so stepping keeps the material count small and the renderer
- *  re-colours only when a ghost crosses a step. */
+/** Fade levels move in these steps, so the renderer re-colours only when a ghost
+ *  crosses a step, and few distinct colours are in use. */
 export const GHOST_FADE_STEP = 0.05
 
 // Camera distance, as a fraction of the default view's, where the fade starts

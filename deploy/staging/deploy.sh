@@ -88,6 +88,8 @@ mark_unit_installed
 echo "Installed: ${SERVICE_NAME}.service"
 
 # 6. Drop Caddy snippet
+# DEPRECATED (grade mode retired 2026-12): the secrets step below exists only for the deprecated grading routes. Replaced by: nothing; grade mode was retired by the user.
+# It stays because the sidecar still runs on staging.
 # Grading secrets live in /etc/caddy/metaforge-next.env, loaded into
 # julianit-caddy.service by a systemd drop-in; the snippet references them as {$VAR}.
 # A snippet that fails to adapt would stop Caddy (and every site) on its next

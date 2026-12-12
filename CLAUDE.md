@@ -20,13 +20,13 @@ A browser-based visual thesaurus combining utility with 3D exploration.
 | `docs/plans/` | Detailed implementation plans |
 | `docs/designs/metaphor-forge.md` | Sprint Zero feature |
 | `MetaforgeConcept.png` | Visual reference (antique + cosmic themes) |
-| `data-pipeline/grading/` + `data-pipeline/grading_sidecar/` | Metaphor Grading Tool — bootstrap-loop instrument (single-user web grading mode + FastAPI sidecar). See spec at `docs/superpowers/specs/2026-05-30-metaphor-grading-tool-design.md` and plan at `docs/superpowers/plans/2026-05-30-metaphor-grading-tool.md`. |
+| `data-pipeline/grading/` + `data-pipeline/grading_sidecar/` | Metaphor Grading Tool (retired 2026-12; web grading views deleted, FastAPI sidecar and data kept, feeders marked deprecated). See spec at `docs/superpowers/specs/2026-05-30-metaphor-grading-tool-design.md` and plan at `docs/superpowers/plans/2026-05-30-metaphor-grading-tool.md`. |
 
 ## Architecture
 
 - **Backend:** Go headless API (stateless, self-hostable)
 - `/forge/forest` calls the Anthropic API at request time (`ANTHROPIC_API_KEY`; route answers 503 without it)
-- **Frontend:** Lit + Vite + TypeScript + `3d-force-graph` (browser-first)
+- **Frontend:** Lit + Vite + TypeScript, graph on a hand-rolled 2D canvas with Rust/Wasm physics in `web/physics-wasm` (browser-first). `npm run build:wasm` needs the Rust toolchain pinned there; the graph does not run without it
 - **Data:** SQLite + FastText embeddings + Claude-extracted properties
 - **Storage:** IndexedDB for local user data (no accounts in MVP)
 
@@ -50,11 +50,11 @@ A browser-based visual thesaurus combining utility with 3D exploration.
 - CI/CD pipeline
 - Testing, Polish for MVP
 
-## Grading tool — when active
+## Grading tool -- retired
 
-The Metaphor Grading Tool (`data-pipeline/grading_sidecar/` + grading mode in `mf-app`) is an active-learning bootstrap-loop instrument: Julian grades Sonnet-generated metaphor chains (live/dead/bad_path/irrelevant), bad_path examples feed the next round's prompt. Deployed at `metaforge-next.julianit.me` via path-scoped Caddy routing (`/api/grading/*`); the production URL graceful-degrades via the `/api/grading/healthz` probe. JSONL data committed under `data-pipeline/grading/` with `_provisional` markers (auto-commit every 15 min while sidecar runs). See `docs/superpowers/specs/2026-05-30-metaphor-grading-tool-design.md` for the authoritative design.
+The Metaphor Grading Tool was an active-learning bootstrap-loop instrument: Julian graded Sonnet-generated metaphor chains (live/dead/bad_path/irrelevant) and bad_path examples fed the next round's prompt. **It is retired (2026-12).** The grading views in `mf-app` and `web/src/api/grading-client.ts` are deleted, so the page never contacts the sidecar. The sidecar still runs, retired but not stopped: it answers at `metaforge-next.julianit.me/api/grading/*` through path-scoped Caddy routing, and auto-commits its JSONL data every 15 minutes while it runs. Its feeders stay, each marked `DEPRECATED (grade mode retired 2026-12)`: `data-pipeline/grading_sidecar/` (except `models.py`, marked shared because the chain generators import it), `deploy/grading/`, `deploy/lib/grading-host.sh`, four export and prompt scripts in `data-pipeline/scripts/`, and the grading routes in `deploy/staging/metaforge-staging.caddy`. `data-pipeline/scripts/test_grade_mode_deprecated.py` fails if a feeder loses its note or a new file appears under the sidecar or `deploy/grading/` without one. JSONL verdict data stays committed under `data-pipeline/grading/`. Do not add new grading features; the design is kept for history at `docs/superpowers/specs/2026-05-30-metaphor-grading-tool-design.md`.
 
-**⚠️ Deploy topology (since 2026-10-21):** staging and the live grading sidecar both run from the **`.worktrees/next`** worktree, which tracks **`main`** -- not the main checkout. Switching the main checkout's branch does **not** affect them. Sidecar code is pinned by `Environment=PYTHONPATH=.../.worktrees/next/data-pipeline/` in `deploy/grading/metaforge-grading.service`; verdict data and its auto-commits go to the separate `.worktrees/grading-data` worktree via `GRADING_DATA_DIR` / `GRADING_DATA_GIT_ROOT` in the same unit. Sidecar redeploy = `sudo deploy/grading/deploy.sh` (installs the unit and restarts; it does not git-pull). Staging redeploy = `deploy/staging/deploy.sh`. Caddy runs as **`julianit-caddy.service`** (not `caddy.service`); the grading basic-auth hash and secret live in `/etc/caddy/metaforge-next.env` (root, 0600), loaded by a systemd drop-in and referenced as `{$VAR}` in the snippet, so always reload with `sudo systemctl reload julianit-caddy`. A bare `caddy reload` adapts without those secrets and fails. Do not "fix" the sidecar by repointing it at the main checkout.
+**⚠️ Deploy topology (since 2026-10-21), still true of the retired sidecar while it runs:** staging and the grading sidecar both run from the **`.worktrees/next`** worktree, which tracks **`main`** -- not the main checkout. Switching the main checkout's branch does **not** affect them. Sidecar code is pinned by `Environment=PYTHONPATH=.../.worktrees/next/data-pipeline/` in `deploy/grading/metaforge-grading.service`; verdict data and its auto-commits go to the separate `.worktrees/grading-data` worktree via `GRADING_DATA_DIR` / `GRADING_DATA_GIT_ROOT` in the same unit. Sidecar redeploy = `sudo deploy/grading/deploy.sh` (installs the unit and restarts; it does not git-pull). Staging redeploy = `deploy/staging/deploy.sh`. Caddy runs as **`julianit-caddy.service`** (not `caddy.service`); the grading basic-auth hash and secret live in `/etc/caddy/metaforge-next.env` (root, 0600), loaded by a systemd drop-in and referenced as `{$VAR}` in the snippet, so always reload with `sudo systemctl reload julianit-caddy`. A bare `caddy reload` adapts without those secrets and fails. Do not "fix" the sidecar by repointing it at the main checkout.
 
 ---
 
@@ -110,8 +110,8 @@ cd api && go test ./...
 # Python (from repo root)
 source .venv/bin/activate && python -m pytest data-pipeline/scripts/ -v
 
-# Frontend (from web/)
-cd web && npm test
+# Frontend (from web/); the bundle test needs the compiled physics module
+cd web && npm run build:wasm && npm test
 ```
 
 ### Dev Servers
@@ -145,6 +145,6 @@ cd web && npm run dev
 |---------|--------|----------------|
 | Metaphor Forge (live forest) | ✓ Complete (`docs/plans/2026-10-21-metaphor-forest.md`) | Backend and frontend complete; live prompt tuning pending |
 | Core Thesaurus | ✓ Complete | ✓ Backend complete, Frontend not started |
-| 3D Force Graph | ✓ Complete (PRD-2) | ○ Not started |
+| Browse graph (was 3D Force Graph) | ✓ Complete (`docs/plans/2026-11-19-canvas-graph-switch.md`) | ✓ 2D canvas renderer, Rust/Wasm physics, free-flight camera; 3d-force-graph removed. WebGL effects layer queued |
 | Word Hunt | Parked | Parked |
 | Constellation | Parked (near-horizon) | Parked |

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Round-1 backfill: extract {phrase, head, synset_id} per chain step from the
 existing /tmp/stagea_spike/sonnet_chains.jsonl flat-string chains.
 

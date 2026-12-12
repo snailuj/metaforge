@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/glosses — synset_id -> {pos, definition} for chain synsets.
 
 Lets the grader disambiguate a topic's sense (noun vs adjective for "antique",

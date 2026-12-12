@@ -1,19 +1,21 @@
 // Label placement: decides which labels are drawn this frame and where. It
 // fills DrawNode.labelBox, which the canvas layer draws and the hit test reads,
-// so a label is clicked where it is seen.
+// so a label is clicked where it is seen. It also places the grounds of each lit
+// forest line (DrawEdge.labelBox and .labelRows), which take no clicks.
 //
 // The rule (Labels-Never-Overlap, as amended): no two drawn labels come closer
 // than LABEL_GAP, and with a viewport every drawn label lies on screen. The
 // central word's label is always drawn. Lit labels are drawn while there is
 // free space for them; when there is none they give way, lit hops before lit
 // endpoints, then farther before nearer. Any other label gives way whenever
-// its spots are taken.
+// its spots are taken. The grounds of a lit line count as lit labels
+// (Forest-Looks-The-Same) and rank after lit words, so they give way first.
 //
 // Labels are placed one at a time in rank order: the central word, lit
-// endpoints, other lit words, the selected word, the hovered word, then the
-// rest; nearer first within each. A label never moves for one ranked below it.
-// The selected and hovered words rank above nearer plain words; the plan's
-// Risks section does not list that.
+// endpoints, other lit words, the grounds of lit lines, the selected word, the
+// hovered word, then the rest; nearer first within each. A label never moves
+// for one ranked below it. The selected and hovered words rank above nearer
+// plain words; the plan's Risks section does not list that.
 //
 // Each label tries a few spots by its word and takes the first that is clear
 // and on screen. A pill sits on its word, pulled in from the viewport's edge
@@ -21,7 +23,9 @@
 // right, left, above or below its word. A central or lit label with no clear
 // spot slides up or down its column to the nearest clear space: inside the
 // viewport, or within SLIDE_REACH when there is none. If the column is full,
-// a lit label gives way.
+// a lit label gives way. Grounds hang below the point GROUND_AT along their
+// line (frame.ts), as the old renderer hung them, then try above it and on it;
+// a ground wider than GROUND.maxWidth wraps between words.
 //
 // A label whose spots lie far off screen is dropped before it reaches the
 // grid: with a viewport, an off-screen spot is never placed; without one, a
@@ -34,14 +38,18 @@
 // height or by SLIDE_REACH, so it is bounded too. Placement is O(N) after an
 // O(N log N) sort, piled or spread out, all lit or none; `stats` counts every
 // box comparison, slides included.
-// Allocation: one LabelBox per drawn label, which the frame keeps. The spots,
+// Allocation: one LabelBox per drawn label, which the frame keeps, and for each
+// lit line its array of rows, with a string for each row a wrap made. The spots,
 // sort keys, grid cell lists and slide bands are scratch kept between calls,
 // so placeLabels is not re-entrant.
 
-import type { DrawNode, Frame, LabelBox, NodeKind } from './frame'
+import type { DrawEdge, DrawNode, Frame, GroundAnchor, LabelBox, NodeKind } from './frame'
+
+/** What a label belongs to: a kind of word, or the grounds along a lit line. */
+export type LabelKind = NodeKind | 'ground'
 
 /** Width of `text` in CSS pixels, drawn in the label font for `kind`. */
-export type MeasureText = (text: string, kind: NodeKind) => number
+export type MeasureText = (text: string, kind: LabelKind) => number
 
 export interface LabelStyle {
   font: string
@@ -68,6 +76,21 @@ export const LABEL_STYLES: Record<NodeKind, LabelStyle> = {
   rare: WORD,
 }
 
+/** The grounds along a lit line, as the old renderer's .mf-ground-label drew them. */
+export const GROUND = {
+  font: `italic 400 11px ${BODY}`,
+  /** Height of a row: 11px text at a line height of 1.25. */
+  row: 13.75,
+  /** The widest a row of text grows before it wraps between words (max-width 7.5rem). */
+  maxWidth: 120,
+  /** The bar down the box's start edge. */
+  bar: 2,
+  padTop: 2,
+  padBottom: 3,
+  /** Space either side of the text, inside the box and the bar. */
+  padX: 7,
+} as const
+
 /** Space between a mark such as the live star and the label text. */
 export const MARK_GAP = 5
 /** Room on every side of a selected word's label for its selection ring. */
@@ -88,8 +111,8 @@ const FAR = 1e6
 const NUDGE = 0.01
 
 /** Rank order for placement. Up to LAST_MUST a label slides rather than give way at once. */
-const TIER = { centre: 0, litEndpoint: 1, lit: 2, selected: 3, hovered: 4, word: 5 } as const
-const LAST_MUST = TIER.lit
+const TIER = { centre: 0, litEndpoint: 1, lit: 2, ground: 3, selected: 4, hovered: 5, word: 6 } as const
+const LAST_MUST = TIER.ground
 
 const isCentre = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-source'
 
@@ -275,81 +298,175 @@ function fillSpots(n: DrawNode, w: number, h: number, v: Viewport | null, pinned
   return 4
 }
 
+const wordTier = (n: DrawNode, hovered: boolean): number =>
+  isCentre(n) ? TIER.centre : n.lit ? (n.kind === 'forest-endpoint' ? TIER.litEndpoint : TIER.lit)
+    : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
+
 /**
- * Fill each word's `labelBox` with where its label is drawn, in CSS pixels, or
- * leave it null where the label gives way. A ghost is labelled only while it is
- * `hoverId`, unless it is central or lit. Mutates the frame's nodes only.
+ * Rank every word whose label could be drawn into `order`, filling tierOf and
+ * depthOf, and clear every word's box. Returns nothing: `order` is the result.
  */
-export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): void {
-  const viewport = options.viewport ?? null
-  const nodes = frame.nodes
-  stats = options.stats ?? NO_STATS
-  if (tierOf.length < nodes.length) {
-    tierOf = new Uint8Array(nodes.length * 2)
-    depthOf = new Float64Array(nodes.length * 2)
-  }
-  order.length = 0
+function rankWords(nodes: readonly DrawNode[], hoverId: string | null, viewport: Viewport | null): void {
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
     n.labelBox = null
     const hovered = n.id === hoverId
-    const tier = isCentre(n) ? TIER.centre : n.lit ? (n.kind === 'forest-endpoint' ? TIER.litEndpoint : TIER.lit)
-      : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
+    const tier = wordTier(n, hovered)
     // A word at zero opacity is not drawn, and a label at zero opacity is not seen
     // (a ghost's label shows in full while it has one), so neither takes a box.
     const unseen = !(n.opacity > 0) || !(n.ghost || n.labelOpacity > 0)
-    // NaN fails both bounds, so a word with no position is skipped here too.
-    const placeable = viewport ? Number.isFinite(n.x) && Number.isFinite(n.y) : Math.abs(n.x) <= FAR && Math.abs(n.y) <= FAR
-    if (!n.label || unseen || (n.ghost && !hovered && tier > LAST_MUST) || !placeable) continue
+    if (!n.label || unseen || (n.ghost && !hovered && tier > LAST_MUST) || !placeable(n.x, n.y, viewport)) continue
     tierOf[i] = tier
     depthOf[i] = Number.isNaN(n.depth) ? Infinity : n.depth
     order.push(i)
   }
+}
+
+/** NaN fails both bounds, so a point with no position is never placeable. */
+const placeable = (x: number, y: number, viewport: Viewport | null) =>
+  viewport ? Number.isFinite(x) && Number.isFinite(y) : Math.abs(x) <= FAR && Math.abs(y) <= FAR
+
+/**
+ * Where a label of this size goes: the first of the `count` spots in spotBoxes
+ * that is clear and on screen, or, for a label of a tier that must show, the
+ * nearest clear space up or down the first spot's column. Null when it gives way.
+ * `anchorInView` says whether the word (or point) the label belongs to is on screen.
+ */
+function findSpot(count: number, w: number, h: number, tier: number, viewport: Viewport | null, anchorInView: boolean): LabelBox | null {
+  const pinned = tier === TIER.centre
+  for (let k = 0; k < count; k++) {
+    const b = spotBoxes[k]
+    // The central pill is pinned inside the viewport already, unless the viewport is smaller than it.
+    if (viewport && !pinned && !onScreen(b, viewport)) continue
+    if (isClear(b)) return { x: b.x, y: b.y, w, h }
+  }
+  if (tier > LAST_MUST) return null
+  const first = spotBoxes[0]
+  let x: number
+  let y: number
+  if (viewport) {
+    // Only a label whose word is in view slides there; one off screen gives way.
+    if (!pinned && !anchorInView) return null
+    x = clamp(first.x, EDGE, viewport.width - EDGE - w)
+    const lo = EDGE
+    const hi = viewport.height - EDGE - h
+    y = slide(x, w, h, clamp(first.y, lo, hi), lo, hi)
+  } else {
+    x = first.x
+    y = slide(x, w, h, first.y, first.y - SLIDE_REACH, first.y + SLIDE_REACH)
+  }
+  return Number.isNaN(y) ? null : { x, y, w, h }
+}
+
+/** Rank each lit line whose grounds could be drawn into `order`, after the `base` words, and clear every line's box. */
+function rankGrounds(edges: readonly DrawEdge[], base: number, viewport: Viewport | null): void {
+  for (let j = 0; j < edges.length; j++) {
+    const e = edges[j]
+    e.labelBox = null
+    e.labelRows = null
+    const at = e.groundAt
+    if (!e.lit || !at || !e.label || e.label.length === 0 || !placeable(at.x, at.y, viewport)) continue
+    tierOf[base + j] = TIER.ground
+    depthOf[base + j] = Number.isNaN(at.depth) ? Infinity : at.depth
+    order.push(base + j)
+  }
+}
+
+/**
+ * Write the grounds into `rows`, one row each, breaking a ground between words
+ * where it is wider than GROUND.maxWidth; a single word wider than that keeps a
+ * row to itself. Returns the widest row's width.
+ */
+function wrapGrounds(grounds: readonly string[], measure: MeasureText, rows: string[]): number {
+  let widest = 0
+  const keep = (row: string) => {
+    rows.push(row)
+    widest = Math.max(widest, measure(row, 'ground'))
+  }
+  for (const ground of grounds) {
+    if (measure(ground, 'ground') <= GROUND.maxWidth) {
+      keep(ground)
+      continue
+    }
+    let row = ''
+    for (const word of ground.split(/\s+/)) {
+      if (!word) continue
+      const longer = row ? `${row} ${word}` : word
+      if (row && measure(longer, 'ground') > GROUND.maxWidth) {
+        keep(row)
+        row = word
+      } else {
+        row = longer
+      }
+    }
+    if (row) keep(row)
+  }
+  return widest
+}
+
+/** Write the spots to try for grounds hanging from `at` into spotBoxes, best first, and return how many. */
+function fillGroundSpots(at: GroundAnchor, w: number, h: number): number {
+  // Below the anchor by half the box's height, as the old renderer hung it; then above, then on it.
+  setBox(spotBoxes[0], at.x - w / 2, at.y + h / 2, w, h)
+  setBox(spotBoxes[1], at.x - w / 2, at.y - 1.5 * h, w, h)
+  setBox(spotBoxes[2], at.x - w / 2, at.y - h / 2, w, h)
+  return 3
+}
+
+/** Place one lit line's grounds, if they have room. */
+function placeGrounds(e: DrawEdge, measure: MeasureText, viewport: Viewport | null): void {
+  const at = e.groundAt!
+  const rows: string[] = []
+  const w = wrapGrounds(e.label!, measure, rows) + 2 * GROUND.padX + GROUND.bar
+  const h = rows.length * GROUND.row + GROUND.padTop + GROUND.padBottom
+  const count = fillGroundSpots(at, w, h)
+  const inViewNow = viewport !== null && at.x >= 0 && at.x <= viewport.width && at.y >= 0 && at.y <= viewport.height
+  const box = findSpot(count, w, h, TIER.ground, viewport, inViewNow)
+  if (!box) return
+  e.labelBox = box
+  e.labelRows = rows
+  addToGrid(box)
+}
+
+/** Place one word's label, if it has room. */
+function placeWord(n: DrawNode, tier: number, measure: MeasureText, viewport: Viewport | null): void {
+  const style = LABEL_STYLES[n.kind]
+  const ring = n.selected ? 2 * SELECT_RING : 0
+  const w = (n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0) + measure(n.label, n.kind) + 2 * style.padX + ring
+  const h = style.height + ring
+  const count = fillSpots(n, w, h, viewport, tier === TIER.centre)
+  const box = findSpot(count, w, h, tier, viewport, viewport !== null && inView(n, viewport))
+  if (!box) return
+  n.labelBox = box
+  addToGrid(box)
+}
+
+/**
+ * Fill each word's `labelBox` with where its label is drawn, in CSS pixels, or
+ * leave it null where the label gives way; likewise each lit line's `labelBox`
+ * and `labelRows` for its grounds. A ghost is labelled only while it is
+ * `hoverId`, unless it is central or lit. Mutates the frame's nodes and edges only.
+ */
+export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): void {
+  const viewport = options.viewport ?? null
+  const { nodes, edges } = frame
+  stats = options.stats ?? NO_STATS
+  // Words take ranks 0 to N - 1 and lines follow, so one order holds both.
+  const size = nodes.length + edges.length
+  if (tierOf.length < size) {
+    tierOf = new Uint8Array(size * 2)
+    depthOf = new Float64Array(size * 2)
+  }
+  order.length = 0
+  rankWords(nodes, hoverId, viewport)
+  rankGrounds(edges, nodes.length, viewport)
   // Sort is stable, so ties keep frame order and equal frames place equally.
   order.sort(byRank)
 
   resetGrid()
   for (let o = 0; o < order.length; o++) {
     const i = order[o]
-    const n = nodes[i]
-    const tier = tierOf[i]
-    const style = LABEL_STYLES[n.kind]
-    const ring = n.selected ? 2 * SELECT_RING : 0
-    const w = (n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0) + measure(n.label, n.kind) + 2 * style.padX + ring
-    const h = style.height + ring
-    const pinned = tier === TIER.centre
-    const count = fillSpots(n, w, h, viewport, pinned)
-    let spot: LabelBox | null = null
-    for (let k = 0; k < count && !spot; k++) {
-      const b = spotBoxes[k]
-      // The central pill is pinned inside the viewport already, unless the viewport is smaller than it.
-      if (viewport && !pinned && !onScreen(b, viewport)) continue
-      if (isClear(b)) spot = b
-    }
-    let x: number
-    let y: number
-    if (spot) {
-      x = spot.x
-      y = spot.y
-    } else if (tier <= LAST_MUST) {
-      const first = spotBoxes[0]
-      if (viewport) {
-        // Only a label whose word is in view slides there; one off screen gives way.
-        if (!pinned && !inView(n, viewport)) continue
-        x = clamp(first.x, EDGE, viewport.width - EDGE - w)
-        const lo = EDGE
-        const hi = viewport.height - EDGE - h
-        y = slide(x, w, h, clamp(first.y, lo, hi), lo, hi)
-      } else {
-        x = first.x
-        y = slide(x, w, h, first.y, first.y - SLIDE_REACH, first.y + SLIDE_REACH)
-      }
-      if (Number.isNaN(y)) continue
-    } else {
-      continue
-    }
-    const box: LabelBox = { x, y, w, h }
-    n.labelBox = box
-    addToGrid(box)
+    if (i < nodes.length) placeWord(nodes[i], tierOf[i], measure, viewport)
+    else placeGrounds(edges[i - nodes.length], measure, viewport)
   }
 }

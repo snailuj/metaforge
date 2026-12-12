@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Tests sync-data-to-repo.sh against scratch repos:  deploy/grading/test-sync-data-to-repo.sh
 set -uo pipefail
 

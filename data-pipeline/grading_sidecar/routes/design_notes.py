@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Append-only design notes endpoint.
 
 GET  /api/grading/design-notes  — return full file content (empty string if absent).

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Signal-prioritised grading walk — acquisition ordering for next/prev grading.
 
 Turns triaged paths into a flat, ordered list so the grader spends each grade on

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """POST + GET /api/grading/judgements
 
 POST appends a validated JudgementRecord to the JSONL file (atomic, fsync'd).

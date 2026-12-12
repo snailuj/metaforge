@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, flickerKey, MIN_MARK_RADIUS, type FrameFilters, type LayoutView } from './frame'
+import { buildFrame, flickerKey, MIN_MARK_RADIUS, SPARK_MS, type Frame, type FrameFilters, type LayoutView } from './frame'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 import { ghostAlphas } from './ghost-fade'
@@ -480,7 +480,7 @@ describe('Frame-Holds-What-Is-Drawn: flying past a word keeps its lines, cut at 
   })
 })
 
-describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors keeps its value (mf-force-graph.ts nodeColorFn 390-405, linkColorFn 407-433, nodeVal 1014-1017)', () => {
+describe('Frame-Holds-What-Is-Drawn: each look copied from the old accessors keeps its value', () => {
   const word = (id: string, extra: Partial<GraphNode> = {}): GraphNode => ({ id, word: id, relationType: 'metaphor', val: 3, order: 1, ...extra })
   const nodes: GraphNode[] = [
     word('src', { relationType: 'central', val: 8 }),
@@ -650,5 +650,155 @@ describe('Edge-Knows-Its-Link: each line carries the index of its link in the in
       }
     }
     expect(checked).toBeGreaterThan(200)
+  })
+})
+
+describe('Forest-Looks-The-Same: a lit line carries the point its grounds hang from, 0.36 of the way from its source word', () => {
+  /** Where the old renderer put a ground label: 0.36 along the link from its source, in world units. */
+  const groundPoint = (layout: LayoutView, link: GraphLink) => {
+    const p = layout.positions()
+    const [a, b] = [layout.indexOf(link.source), layout.indexOf(link.target)]
+    return [0, 1, 2].map(k => p[3 * a + k] + (p[3 * b + k] - p[3 * a + k]) * 0.36) as [number, number, number]
+  }
+
+  it('anchors the grounds of each lit line, and of no other, at the projection of that point', () => {
+    const scene = forestScene()
+    let anchored = 0
+    let unlit = 0
+    for (let trial = 0; trial < 30; trial++) {
+      const layout = fakeLayout(scene.nodes)
+      const camera = createCamera({ x: between(-50, 50), y: between(-50, 50), z: between(600, 1500), width: 900, height: 700 })
+      const litSet = new Set(PATHS.filter(() => rand() < 0.5))
+      const frame = buildFrame({ nodes: scene.nodes, links: scene.links, layout, filters: noFilters, camera, time: 0, forest: scene.info, lit: litSet })
+      for (const e of frame.edges) {
+        const link = scene.links[e.link]
+        if (!e.lit) {
+          expect(e.groundAt ?? null).toBeNull()
+          unlit++
+          continue
+        }
+        const [x, y, z] = groundPoint(layout, link)
+        const p = project(camera, x, y, z, 0)!
+        expect(e.groundAt).not.toBeNull()
+        expect(e.groundAt!.x).toBeCloseTo(p.x, 6)
+        expect(e.groundAt!.y).toBeCloseTo(p.y, 6)
+        expect(e.groundAt!.depth).toBeCloseTo(p.depth, 6)
+        anchored++
+      }
+    }
+    expect(anchored).toBeGreaterThan(100)
+    expect(unlit).toBeGreaterThan(100)
+  })
+
+  it('gives no anchor when that point is behind the viewer, though the line is still drawn', () => {
+    const nodes: GraphNode[] = [
+      { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+      { id: 'far', word: 'far', relationType: 'metaphor', val: 1, order: 1 },
+    ]
+    const links: GraphLink[] = [{
+      source: 'src', target: 'far', relationType: 'metaphor', order: 1,
+      metaphor: { grounds: ['steady'], pathKeys: ['p0'], forestSource: 'src', forestTarget: 'far' },
+    }]
+    const forest = new Map<string, ForestNodeInfo>([
+      ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: ['p0'], live: false }],
+      ['far', { role: 'endpoint', forestId: 'far', depth: 1, pathKeys: ['p0'], live: false }],
+    ])
+    // The source sits 100 behind the camera and the far word 100 ahead: the 0.36 point is 28 behind.
+    const positions = Float32Array.from([0, 0, 100, 0, 0, -100])
+    const layout: LayoutView = { positions: () => positions, indexOf: id => nodes.findIndex(n => n.id === id), size: 2 }
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0 }), time: 0, forest, lit: new Set(['p0']) })
+    expect(frame.edges.length).toBe(1)
+    expect(frame.edges[0].lit).toBe(true)
+    expect(frame.edges[0].groundAt).toBeNull()
+    // Turned round, the same point is ahead and anchors the grounds.
+    const back = buildFrame({ nodes, links, layout, filters: noFilters, camera: createCamera({ z: 0, yaw: Math.PI }), time: 0, forest, lit: new Set(['p0']) })
+    expect(back.edges[0].groundAt).not.toBeNull()
+  })
+})
+
+describe('Forest-Looks-The-Same: a ghost\'s label keeps its own fade, as the old inline opacity did, and shows in full only while hovered', () => {
+  const nodes: GraphNode[] = [
+    { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+    { id: 'litGhost', word: 'litGhost', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'common' },
+    { id: 'pendGhost', word: 'pendGhost', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'common' },
+    { id: 'fadeGhost', word: 'fadeGhost', relationType: 'synonym', val: 1, order: 1, ghost: true, rarity: 'common' },
+    { id: 'pend', word: 'pend', relationType: 'metaphor', val: 1, order: 1 },
+  ]
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: ['p0'], live: false }],
+    ['litGhost', { role: 'hop', forestId: 'litGhost', depth: 1, pathKeys: ['p0'], live: false }],
+    ['pendGhost', { role: 'hop', forestId: 'pendGhost', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+    ['fadeGhost', { role: 'hop', forestId: 'fadeGhost', depth: 1, pathKeys: [], live: false, stream: 'fading', fadeUntil: 300 }],
+    ['pend', { role: 'hop', forestId: 'pend', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+  ])
+  const layout = fakeLayout(nodes)
+  const label = (id: string, extra: Partial<Parameters<typeof buildFrame>[0]>) =>
+    buildFrame({ nodes, links: [], layout, filters: noFilters, camera: facingAll(), time: 0, forest, ...extra }).nodes.find(n => n.id === id)!.labelOpacity
+
+  it('draws a lit ghost at its fade, an unjudged ghost at its fade over the 0.75, and a dropped ghost by its fade-out', () => {
+    for (const level of [0, 0.35, 1]) {
+      const fades = new Map(['litGhost', 'pendGhost', 'fadeGhost'].map(id => [id, level]))
+      const g = ghostAlphas(level).label
+      expect(label('litGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g, 3)
+      // Unjudged words are off every lit path, so with one lit they dim, as the old inline opacity dimmed them.
+      expect(label('pendGhost', { ghostFades: fades })).toBeCloseTo(g, 3)
+      expect(label('pendGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g * 0.18, 3)
+      expect(label('fadeGhost', { ghostFades: fades, time: 300 - FOREST_FADE_MS / 2 })).toBeCloseTo(0.5, 3)
+    }
+    // A word that is not a ghost keeps the stylesheet's 0.75 while unjudged.
+    expect(label('pend', { lit: new Set(['p0']) })).toBe(0.75)
+  })
+
+  it('shows a hovered ghost\'s label in full, whatever its stream or emphasis, and only that one', () => {
+    const fades = new Map(['litGhost', 'pendGhost', 'fadeGhost'].map(id => [id, 0.2]))
+    for (const id of ['litGhost', 'pendGhost', 'fadeGhost']) {
+      for (const lit of [null, new Set(['p0']), new Set(['p9'])]) {
+        expect(label(id, { ghostFades: fades, lit, hoverId: id, time: 300 - FOREST_FADE_MS / 2 }), id).toBe(1)
+        expect(label(id, { ghostFades: fades, lit, hoverId: 'src', time: 300 - FOREST_FADE_MS / 2 }), id).toBeLessThan(1)
+      }
+    }
+    // Hover does not lift a word that is not a ghost.
+    expect(label('pend', { hoverId: 'pend' })).toBe(0.75)
+  })
+})
+
+describe('Forest-Looks-The-Same: a spark thrown along an unjudged line runs from its source word to the far end, then is gone', () => {
+  const nodes: GraphNode[] = [
+    { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+    { id: 'a', word: 'a', relationType: 'metaphor', val: 1, order: 1 },
+    { id: 'b', word: 'b', relationType: 'metaphor', val: 1, order: 1 },
+  ]
+  const mark = (target: string, stream: 'pending' | 'kept'): GraphLink => ({
+    source: 'src', target, relationType: 'metaphor', order: 1,
+    metaphor: { grounds: ['edge'], pathKeys: [], forestSource: 'src', forestTarget: target, stream },
+  })
+  const links = [mark('a', 'pending'), mark('b', 'kept')]
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: [], live: false }],
+    ['a', { role: 'endpoint', forestId: 'a', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+    ['b', { role: 'endpoint', forestId: 'b', depth: 1, pathKeys: [], live: false, stream: 'kept' }],
+  ])
+  const layout = fakeLayout(nodes)
+  const sparks = new Map([[flickerKey(links[0]), [1000, 2500]], [flickerKey(links[1]), [1000]]])
+  const build = (time: number, reducedMotion = false) =>
+    buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time, forest, sparks, reducedMotion })
+  const toward = (f: Frame, id: string) => f.edges.find(e => f.nodes[e.b].id === id)!
+
+  it('places each spark at the share of the line it has run, at the line\'s spark speed', () => {
+    const speed = toward(build(0), 'b').particleSpeed
+    expect(SPARK_MS).toBeCloseTo(1 / speed, 6)
+    for (const time of [1000, 1800, 2500, 3000, 1000 + SPARK_MS - 1]) {
+      const want = [1000, 2500].map(t0 => (time - t0) * speed).filter(t => t >= 0 && t < 1)
+      expect(toward(build(time), 'a').sparks ?? []).toEqual(want)
+    }
+    // Run out: the first spark is gone once it reaches the far end.
+    expect(toward(build(1000 + SPARK_MS), 'a').sparks).toEqual([(1000 + SPARK_MS - 2500) * speed])
+    expect(toward(build(2500 + SPARK_MS), 'a').sparks ?? []).toEqual([])
+  })
+
+  it('throws none along a judged line, and none when motion is reduced', () => {
+    expect(toward(build(1500), 'b').sparks ?? []).toEqual([])
+    expect(toward(build(1500, true), 'a').sparks ?? []).toEqual([])
+    expect(toward(buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time: 1500, forest }), 'a').sparks ?? []).toEqual([])
   })
 })

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/signal — on-demand coverage/breadth + path-geometry report.
 
 Thin IO wiring over grading_sidecar.signal_report: read the live verdicts, join

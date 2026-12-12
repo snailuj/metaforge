@@ -16,6 +16,8 @@
       import { createCanvasLayer } from '/src/graph/render/canvas2d.ts'
       import { placeLabels } from '/src/graph/labels.ts'
       import { FOREST_COLOURS, NODE_COLOURS, RARITY_COLOURS } from '/src/graph/colours.ts'
+      import { buildFrame } from '/src/graph/frame.ts'
+      import { createCamera } from '/src/graph/camera.ts'
 
       const W = 800
       const H = 600
@@ -33,7 +35,7 @@
       function fixedFrame(glow) {
         const nodes = [
           node({ id: 'distant', x: 700, y: 80, depth: 480, radius: 1.5, kind: 'rare', colour: RARITY_COLOURS.rare }),
-          node({ id: 'glimpse', x: 620, y: 520, depth: 400, radius: 2, ghost: true, opacity: 0.2, labelOpacity: 0.3 }),
+          node({ id: 'glimpse', x: 620, y: 520, depth: 400, radius: 2, ghost: true, opacity: 0.2, labelOpacity: 1 }), // hovered: full, as buildFrame gives it
           node({ id: 'ember', x: 540, y: 200, depth: 300, radius: 2.5, kind: 'forest-hop', colour: FOREST_COLOURS.hop }),
           node({ id: 'kindle', x: 470, y: 340, depth: 280, radius: 2.5, kind: 'forest-hop', colour: FOREST_COLOURS.hop, lit: true }),
           node({ id: 'wildfire', x: 640, y: 290, depth: 260, radius: 4, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, mark: '✦', lit: true }),
@@ -70,7 +72,114 @@
         return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
       }
 
+      // A forest built by buildFrame itself: the route fire, kindle, wildfire (pA)
+      // and the route fire, ember, hearth (pB), over two thesaurus words.
+      function forestFrame(glow, lit) {
+        const word = (id, relationType = 'metaphor', extra = {}) => ({ id, word: id, relationType, val: 2, order: 1, ...extra })
+        const nodes = [
+          word('fire', 'central', { order: 0, val: 6 }), word('kindle'), word('wildfire'), word('ember'), word('hearth'),
+          word('blaze', 'synonym', { rarity: 'common' }), word('flame', 'synonym', { rarity: 'unusual' }),
+        ]
+        const at = { fire: [0, 0, 0], kindle: [-120, 70, 0], wildfire: [-215, 150, 0], ember: [130, -40, 0], hearth: [215, -150, 0], blaze: [150, 140, 0], flame: [-150, -130, 0] }
+        const positions = new Float32Array(nodes.flatMap(n => at[n.id]))
+        const index = new Map(nodes.map((n, i) => [n.id, i]))
+        const info = (role, pathKeys, live = false) => ({ role, forestId: role, depth: 1, pathKeys, live })
+        const forest = new Map([
+          ['fire', info('source', ['pA', 'pB'])], ['kindle', info('hop', ['pA'])], ['wildfire', info('endpoint', ['pA'], true)],
+          ['ember', info('hop', ['pB'])], ['hearth', info('endpoint', ['pB'])],
+        ])
+        const line = (source, target, grounds, pathKeys) => ({
+          source, target, relationType: 'metaphor', order: 1, metaphor: { grounds, pathKeys, forestSource: source, forestTarget: target },
+        })
+        const links = [
+          line('fire', 'kindle', ['slow to catch', 'then hard to put out'], ['pA']),
+          line('kindle', 'wildfire', ['spreads past every break'], ['pA']),
+          line('fire', 'ember', ['glows after the flame'], ['pB']),
+          line('ember', 'hearth', ['kept in'], ['pB']),
+          { source: 'fire', target: 'blaze', relationType: 'synonym', order: 1 },
+          { source: 'fire', target: 'flame', relationType: 'synonym', order: 1 },
+        ]
+        const frame = buildFrame({
+          nodes, links, forest, lit, glow, time: 0,
+          layout: { positions: () => positions, indexOf: id => index.get(id) ?? -1, size: nodes.length },
+          filters: { hiddenRarities: new Set(), hiddenRelations: new Set(), reach: null },
+          camera: createCamera({ z: 500, width: W, height: H }),
+        })
+        placeLabels(frame, layer.measure, null, { viewport: { width: W, height: H } })
+        return frame
+      }
+
+      /**
+       * Inside a CSS pixel box: how many pixels are bright, and the brightest. The
+       * canvas is transparent, so each pixel is weighed by its alpha, as if over black.
+       */
+      function region(data, box, pixelRatio, skipLeft = 0) {
+        const width = W * pixelRatio
+        let bright = 0
+        let max = 0
+        for (let y = Math.ceil(box.y * pixelRatio); y < Math.floor((box.y + box.h) * pixelRatio); y++) {
+          for (let x = Math.ceil((box.x + skipLeft) * pixelRatio); x < Math.floor((box.x + box.w) * pixelRatio); x++) {
+            const i = 4 * (y * width + x)
+            const lum = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) * data[i + 3] / 255
+            if (lum > 100) bright++
+            if (lum > max) max = lum
+          }
+        }
+        return { bright, max }
+      }
+
       window.mfCanvas = {
+        /**
+         * Draws the forest with route pA lit, then the same frame with every
+         * ground row blanked, so the only change is the ground text. Reports what
+         * each ground box holds both times, how many grounds the frame with nothing
+         * lit places, and the brightest pixel of an on-path and an off-path label.
+         */
+        forest(glow, pixelRatio) {
+          layer.resize(W, H, pixelRatio)
+          const frame = forestFrame(glow, new Set(['pA']))
+          layer.draw(frame)
+          const litPixels = pixels()
+          const grounds = frame.edges.filter(e => e.labelBox).map(e => ({ rows: e.labelRows, box: e.labelBox }))
+          const word = id => frame.nodes.find(n => n.id === id)
+          const on = word('kindle')
+          const off = word('ember')
+          const blanked = { ...frame, edges: frame.edges.map(e => e.labelRows ? { ...e, labelRows: e.labelRows.map(() => '') } : e) }
+          layer.draw(blanked)
+          const blankPixels = pixels()
+          return {
+            unlitLines: frame.edges.filter(e => !e.lit && e.labelBox).length,
+            plainGrounds: forestFrame(glow, null).edges.filter(e => e.labelBox).length,
+            grounds: grounds.map(g => ({
+              rows: g.rows,
+              lit: region(litPixels, g.box, pixelRatio, 2),
+              blank: region(blankPixels, g.box, pixelRatio, 2),
+            })),
+            on: { lit: on.lit, labelOpacity: on.labelOpacity, ...region(litPixels, on.labelBox, pixelRatio) },
+            off: { lit: off.lit, labelOpacity: off.labelOpacity, ...region(litPixels, off.labelBox, pixelRatio) },
+          }
+        },
+        /**
+         * With the page set to `dir`, draws the lit forest and reports how bright
+         * the outermost bar-wide strip is on each side of every ground box.
+         */
+        groundBarSides(dir) {
+          document.documentElement.dir = dir
+          try {
+            layer.resize(W, H, 1) // the layer reads the page's direction when sized
+            const frame = forestFrame('off', new Set(['pA']))
+            layer.draw(frame)
+            const data = pixels()
+            const strip = (box, x) => region(data, { x, y: box.y + 3, w: 2, h: box.h - 6 }, 1).bright
+            return frame.edges.filter(e => e.labelBox).map(({ labelBox: b }) => ({ left: strip(b, b.x), right: strip(b, b.x + b.w - 2) }))
+          } finally {
+            document.documentElement.removeAttribute('dir')
+          }
+        },
+        showForest(glow, pixelRatio) {
+          layer.resize(W, H, pixelRatio)
+          layer.draw(forestFrame(glow, new Set(['pA'])))
+        },
         /** Draws the fixed frame twice (and a nudged copy once) and compares the pixels. */
         drawTwice(glow, pixelRatio) {
           layer.resize(W, H, pixelRatio)

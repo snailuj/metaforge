@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/senses — per-phrase noun sense inventory for the sense fan UI.
 
 Serves pre-computed noun-POS sense rankings (tagcount-sorted) from a JSONL file

@@ -3,7 +3,6 @@
 // and read once, when the app loads.
 
 const HOLD_GRAPH_KEY = 'mf-hold-graph'
-const CANVAS_GRAPH_KEY = 'mf-canvas-graph'
 
 /** A flag is on only for the stored value '1'; storage that throws leaves it off. */
 function flag(stored: () => string | null, name: string): boolean {
@@ -19,10 +18,4 @@ function flag(stored: () => string | null, name: string): boolean {
  *  the lookup overlay locks the graph during nearby-word lookups instead. */
 export function holdGraphEnabled(stored: () => string | null = () => localStorage.getItem(HOLD_GRAPH_KEY)): boolean {
   return flag(stored, 'hold-graph')
-}
-
-/** Draw the graph with the canvas renderer (mf-canvas-graph) instead of the
- *  3d-force-graph one. Off by default until the canvas renderer replaces it. */
-export function canvasGraphEnabled(stored: () => string | null = () => localStorage.getItem(CANVAS_GRAPH_KEY)): boolean {
-  return flag(stored, 'canvas-graph')
 }

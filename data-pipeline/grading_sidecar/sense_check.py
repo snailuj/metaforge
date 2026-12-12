@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Sense-check sampling + item building — anchors snap-correctness to human gold.
 
 Pure functions (no IO): the route loads the flags / chains / labels / precomputes

@@ -1,12 +1,12 @@
-// Test support for mf-canvas-graph: a layout with known positions, frames run by
+// Test support for mf-force-graph: a layout with known positions, frames run by
 // hand and a recording 2D context, so unit and contract tests need no Rust, no
 // real canvas and no real animation frames. Not imported by the app.
 
 import type { GraphLink, GraphNode } from '@/graph/types'
 import type { LayoutOptions } from '@/graph/layout'
 import { resolveEndpoint } from '@/graph/transform'
-import type { CanvasGraphDeps, GraphLayout, MfCanvasGraph } from '../mf-canvas-graph'
-import '../mf-canvas-graph'
+import type { CanvasGraphDeps, GraphLayout, MfForceGraph } from '../mf-force-graph'
+import '../mf-force-graph'
 
 export interface FakeLayout extends GraphLayout {
   options: LayoutOptions | null
@@ -185,7 +185,7 @@ function watchWipes(canvas: HTMLCanvasElement, out: Recording): void {
 }
 
 export interface Mounted {
-  el: MfCanvasGraph
+  el: MfForceGraph
   layout: FakeLayout
   frames: Frames
   clock: { t: number }
@@ -201,7 +201,7 @@ export const VIEW = { width: 800, height: 600 }
  * at the page's origin, so client and element coordinates agree.
  */
 export async function mountCanvasGraph(
-  props: Partial<MfCanvasGraph> = {},
+  props: Partial<MfForceGraph> = {},
   opts: {
     ticks?: number
     fonts?: EventTarget | null
@@ -220,7 +220,7 @@ export async function mountCanvasGraph(
   const clock = { t: 1000 }
   const frames = manualFrames(clock)
   const drawn = recordingContext(() => opts.onDraw?.(clock))
-  const el = document.createElement('mf-canvas-graph') as MfCanvasGraph
+  const el = document.createElement('mf-force-graph') as MfForceGraph
   el.deps = {
     createLayout: opts.createLayout ?? (async (o: LayoutOptions) => {
       if (opts.gate) await opts.gate
@@ -254,7 +254,7 @@ export async function mountCanvasGraph(
 }
 
 /** Where a drawn word is on screen, from the last frame. */
-export function screenOf(el: MfCanvasGraph, id: string): { x: number; y: number } {
+export function screenOf(el: MfForceGraph, id: string): { x: number; y: number } {
   const n = el.__test_frame?.nodes.find(d => d.id === id)
   if (!n) throw new Error(`"${id}" is not in the last frame`)
   return { x: n.x, y: n.y }

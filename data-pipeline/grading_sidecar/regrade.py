@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Blind re-grade sampling + self-agreement — the intra-rater reliability floor.
 
 The audit's universal prerequisite: no κ gate or geometry-concordance lift is

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Signal/coverage report logic for the grading tool's on-demand dashboard.
 
 Pure functions (no IO) so the route stays thin and this stays unit-testable.

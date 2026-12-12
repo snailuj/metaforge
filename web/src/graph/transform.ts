@@ -5,7 +5,7 @@ import { toRarity } from './types'
 const DEFAULT_MAX_NODES = 80
 
 /**
- * Transform a LookupResult from the API into GraphData for 3d-force-graph.
+ * Transform a LookupResult from the API into GraphData for the graph element.
  *
  * - Central node = the searched word (gold, larger)
  * - Synonym/relation nodes radiate outward
@@ -203,7 +203,7 @@ const INVERSE: Partial<Record<RelationType, RelationType>> = { hyponym: 'hyperny
 const SIM_FIELDS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'fx', 'fy', 'fz'] as const
 
 /** A fresh node object with the node's data and simulation position, so the
- *  renderer rebuilds its label. Library bookkeeping (`__threeObj`, …) is left behind. */
+ *  renderer rebuilds its label. Fields the renderer added are left behind. */
 function copyNode(n: GraphNode, changes: Partial<GraphNode>): GraphNode {
   const node: GraphNode = {
     id: n.id, word: n.word, synsetId: n.synsetId, relationType: n.relationType,

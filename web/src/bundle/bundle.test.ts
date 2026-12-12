@@ -1,58 +1,98 @@
 // @vitest-environment node
 // Guards what ships in the production bundle. Runs a real Vite build in memory,
-// so it is slower than the unit tests (a few seconds).
+// so it is slower than the unit tests (a few seconds). It needs the compiled
+// physics module: run `npm run build:wasm` first.
 import { describe, it, expect, beforeAll } from 'vitest'
 import { build, type Rollup } from 'vite'
-import config from '../../vite.config'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'path'
+import { requireWasm } from '../../e2e/global-setup'
 
 type Chunk = Rollup.OutputChunk
+type Asset = Rollup.OutputAsset
 
 let chunks: Chunk[] = []
+let assets: Asset[] = []
 
 beforeAll(async () => {
+  requireWasm()
   const out = await build({
     root: resolve(__dirname, '../..'),
     logLevel: 'silent',
     build: { write: false },
   }) as Rollup.RollupOutput | Rollup.RollupOutput[]
-  const outputs = Array.isArray(out) ? out : [out]
-  chunks = outputs.flatMap(o => o.output).filter((f): f is Chunk => f.type === 'chunk')
+  const files = (Array.isArray(out) ? out : [out]).flatMap(o => o.output)
+  chunks = files.filter((f): f is Chunk => f.type === 'chunk')
+  assets = files.filter((f): f is Asset => f.type === 'asset')
 }, 120_000)
 
 const modulesOf = (c: Chunk) => Object.keys(c.modules)
 
+// Strings that three.js, three-render-objects and 3d-force-graph keep in their
+// built code, where a rename of a module path could not hide them.
+const LIBRARY_MARKERS = [
+  'THREE.WebGLRenderer',
+  'THREE.Matrix4',
+  'isWebGLRenderer',
+  'OrbitControls',
+  'three-render-objects',
+  'nodeThreeObject',
+  'linkDirectionalParticles',
+]
+const LIBRARY_PACKAGES = /node_modules\/(three|3d-force-graph|three-forcegraph|three-render-objects|three-spritetext)\//
+
+// Rule: the build contains no three.js code.
+describe('Library-Is-Gone: the build holds no three.js or 3d-force-graph code', () => {
+  it('produced chunks to inspect', () => {
+    expect(chunks.length).toBeGreaterThan(1)
+  })
+
+  it('bundles no module from those packages', () => {
+    expect(chunks.flatMap(modulesOf).filter(m => LIBRARY_PACKAGES.test(m))).toEqual([])
+  })
+
+  it.each(LIBRARY_MARKERS)('has no built chunk containing %s', marker => {
+    expect(chunks.filter(c => c.code.includes(marker)).map(c => c.fileName)).toEqual([])
+  })
+})
+
 describe('production bundle', () => {
-  it('produced at least one chunk', () => {
-    expect(chunks.length).toBeGreaterThan(0)
-    expect(chunks.some(c => modulesOf(c).some(m => m.includes('node_modules/three/')))).toBe(true)
-  })
-
-  it('ships no three.js WebGPU build (the app only ever renders with WebGL)', () => {
-    const webgpu = chunks.flatMap(modulesOf).filter(m => m.includes('three.webgpu'))
-    expect(webgpu).toEqual([])
-  })
-
-  it('keeps three.js and the graph library out of the entry chunk, in a lazily loaded one', () => {
-    const heavy = (m: string) => /node_modules\/(three|3d-force-graph)\//.test(m)
+  it('loads the graph as its own chunk, so the search bar renders first', () => {
     const entry = chunks.filter(c => c.isEntry)
     expect(entry.length).toBe(1)
-    expect(modulesOf(entry[0]).filter(heavy)).toEqual([])
-    const lazy = chunks.filter(c => !c.isEntry && modulesOf(c).some(heavy))
-    expect(lazy.length).toBeGreaterThan(0)
-    expect(entry[0].dynamicImports).toEqual(expect.arrayContaining([lazy[0].fileName]))
+    const graph = chunks.find(c => c.name === 'mf-force-graph')
+    expect(graph, 'a chunk named mf-force-graph').toBeDefined()
+    expect(graph!.isEntry).toBe(false)
+    expect(modulesOf(entry[0]).filter(m => m.endsWith('/src/components/mf-force-graph.ts'))).toEqual([])
+    expect(modulesOf(graph!).some(m => m.endsWith('/src/components/mf-force-graph.ts'))).toBe(true)
+    expect(entry[0].dynamicImports).toEqual(expect.arrayContaining([graph!.fileName]))
   })
 
-  // Vite counts kB as 1000 bytes. Only the graph chunk (three.js, which cannot
-  // be split further) may use the raised limit; everything else stays under
-  // Vite's default 500 kB.
-  it('keeps every chunk under the warning limit, and all but the graph chunk under 500 kB', () => {
-    const limit = config.build?.chunkSizeWarningLimit
-    expect(limit).toBeDefined()
+  it('ships the physics module as a file beside the chunks', () => {
+    const wasm = assets.filter(a => /\.wasm$/.test(a.fileName))
+    expect(wasm.map(a => a.fileName)).toEqual([expect.stringMatching(/^assets\/physics-.*\.wasm$/)])
+    expect(wasm[0].source.length).toBeGreaterThan(0)
+  })
+
+  // Vite counts kB as 1000 bytes; its default warning limit is 500.
+  it('keeps every chunk under 500 kB', () => {
     for (const c of chunks) {
-      const kb = Buffer.byteLength(c.code) / 1000
-      const cap = c.name === 'mf-force-graph' ? limit! : 500
-      expect(kb, c.fileName).toBeLessThanOrEqual(cap)
+      expect(Buffer.byteLength(c.code) / 1000, c.fileName).toBeLessThanOrEqual(500)
     }
+  })
+})
+
+// Rule: package.json lists as a runtime dependency only what the app ships; the
+// speed-test page and the tests run from devDependencies.
+describe('Dependencies-Match-The-Bundle', () => {
+  const { dependencies } = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8')) as { dependencies: Record<string, string> }
+
+  // lit is a bundle of packages; its own folder holds only re-exports.
+  const shippedAs = (name: string) => name === 'lit' ? ['lit-html', 'lit-element', '@lit/reactive-element'] : [name]
+
+  it.each(Object.keys(dependencies))('ships %s in a chunk', name => {
+    const modules = chunks.flatMap(modulesOf)
+    const shipped = shippedAs(name).some(pkg => modules.some(m => m.includes(`/node_modules/${pkg}/`)))
+    expect(shipped, `${name} is in dependencies but no chunk holds it`).toBe(true)
   })
 })

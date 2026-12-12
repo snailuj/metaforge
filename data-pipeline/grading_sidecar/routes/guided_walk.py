@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/guided-walk — the operator-prefilled guided walk.
 
 Serves an EXACT ordered candidate list written offline into

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """GET /api/grading/topics — lean list of distinct topics across all chain files."""
 from __future__ import annotations
 from fastapi import APIRouter, Depends

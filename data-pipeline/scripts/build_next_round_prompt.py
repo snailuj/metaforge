@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Build the next-round Sonnet prompt with bad_path anti-examples + topic selection.
 
 A bad path is a resolved verdict whose effective linkage is bad: v2 `linkage: bad`,

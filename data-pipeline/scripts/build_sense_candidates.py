@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Precompute candidate senses per endpoint lemma for the sense-check UI.
 
 The grading sidecar is DB-free, so the candidate-sense list the operator picks the

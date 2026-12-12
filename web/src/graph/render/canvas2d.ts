@@ -4,6 +4,7 @@
 //
 // Order: lines (lit ones last), then word marks far to near, then labels at the
 // boxes label placement chose (labels.ts), so text is never under a line or a mark.
+// The grounds of lit lines go first among the labels.
 // Every drawn word paints its mark, a pill word too (the pill covers it).
 //
 // Extent: a mark paints inside its word's radius, strokes and rings included, so
@@ -20,8 +21,8 @@
 // cut at the near plane would take its scale from a point at the viewer's eye.
 // Thin flat lines are also the mockup's look. Depth reads from the fade instead.
 
-import type { DrawEdge, DrawNode, GlowMethod, Layer, NodeKind } from '../frame'
-import { LABEL_STYLES, SELECT_RING, type MeasureText } from '../labels'
+import type { DrawEdge, DrawNode, Frame, GlowMethod, LabelBox, Layer, NodeKind } from '../frame'
+import { GROUND, LABEL_STYLES, SELECT_RING, type LabelKind, type MeasureText } from '../labels'
 import { FOREST_COLOURS, NODE_COLOURS, withAlpha } from '../colours'
 
 /** An offscreen surface for a pre-drawn glow. */
@@ -53,6 +54,7 @@ const INK = {
   plate: 'rgba(8, 18, 30, 0.94)', // --colour-forest-label-bg-strong
   halo: 'rgba(10, 22, 36, 0.86)', // --colour-forest-label-bg
   branchDim: 'rgba(92, 200, 224, 0.4)', // --colour-forest-branch-dim
+  ground: '#9fd9e6', // --colour-forest-ground
 } as const
 
 /** Opacity left on the farthest mark and line, as a share of their own. */
@@ -64,6 +66,8 @@ const RING_GAP = 1
 /** How far a pressed pill's outline sits inside the pill, and its width. */
 const PRESS_INSET = 2.5
 const PRESS_WIDTH = 1.5
+/** Corner radius of the box the grounds sit in, CSS pixels. */
+const GROUND_RADIUS = 3
 /** Shortest arrowhead drawn, CSS pixels: the frame's 3.5 is too small to read flat. */
 const MIN_ARROW = 6
 /** Where along a line its arrowhead sits, as the old renderer placed it. */
@@ -99,8 +103,9 @@ const MAX_SPRITES = 64
 const TAU = Math.PI * 2
 const isCentre = (kind: NodeKind) => kind === 'central' || kind === 'forest-source'
 
-function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
-  const r = Math.min(h, w) / 2
+/** A box with rounded corners; a pill by default. */
+function roundedBox(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, radius = Math.min(h, w) / 2): void {
+  const r = Math.min(radius, h / 2, w / 2)
   c.beginPath()
   c.moveTo(x + r, y)
   c.arcTo(x + w, y, x + w, y + h, r)
@@ -203,6 +208,39 @@ function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number
   c.fillText(n.label, x + w - style.padX, mid)
 }
 
+/** The sparks the flicker threw, each a dot at the share of the line it has run. */
+function drawSparks(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number): void {
+  c.globalAlpha = alpha
+  c.fillStyle = FOREST_COLOURS.spark
+  c.beginPath()
+  for (const t of e.sparks!) {
+    const px = e.x1 + (e.x2 - e.x1) * t
+    const py = e.y1 + (e.y2 - e.y1) * t
+    c.moveTo(px + SPARK_RADIUS, py)
+    c.arc(px, py, SPARK_RADIUS, 0, TAU)
+  }
+  c.fill()
+}
+
+/** A lit line's grounds, as the old renderer's .mf-ground-label: a dark plate with a branch bar down its start edge, a centred row per ground. The bar sits at the box's inline start, as the old label's border-inline-start did. */
+function drawGrounds(c: CanvasRenderingContext2D, box: LabelBox, rows: readonly string[], rtl: boolean): void {
+  c.globalAlpha = 1
+  roundedBox(c, box.x, box.y, box.w, box.h, GROUND_RADIUS)
+  c.fillStyle = INK.plate
+  c.fill()
+  c.save()
+  c.clip()
+  c.fillStyle = FOREST_COLOURS.branch
+  c.fillRect(rtl ? box.x + box.w - GROUND.bar : box.x, box.y, GROUND.bar, box.h)
+  c.restore()
+  c.font = GROUND.font
+  c.textAlign = 'center'
+  c.textBaseline = 'middle'
+  c.fillStyle = INK.ground
+  const mid = (rtl ? box.x : box.x + GROUND.bar) + (box.w - GROUND.bar) / 2
+  for (let k = 0; k < rows.length; k++) c.fillText(rows[k], mid, box.y + GROUND.padTop + (k + 0.5) * GROUND.row)
+}
+
 const defaultContext = (canvas: HTMLCanvasElement) => canvas.getContext('2d')
 
 function defaultMakeCanvas(widthPx: number, heightPx: number): SpriteTarget {
@@ -218,7 +256,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   const getContext = options.context ?? defaultContext
   const makeCanvas = options.makeCanvas ?? defaultMakeCanvas
   const sprites = new Map<number, SpriteTarget>()
-  const widths = new Map<NodeKind, Map<string, number>>()
+  const widths = new Map<LabelKind, Map<string, number>>()
   const fonts = options.fonts !== undefined ? options.fonts : (globalThis.document?.fonts ?? null)
   // A width measured in a fallback font is wrong once the web font arrives.
   const forgetWidths = () => {
@@ -230,6 +268,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   let width = 0
   let height = 0
   let pixelRatio = 1
+  /** Whether the canvas sits on a right-to-left page, read at each resize. */
+  let rtl = false
   // The depth range of the frame being drawn, set at the start of each draw.
   let nearest = 0
   let depthSpan = 0
@@ -239,7 +279,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   // A missing end is behind the viewer, so nearer than any drawn word.
   const endFade = (nodes: readonly DrawNode[], i: number) => (i >= 0 ? fade(nodes[i].depth) : 1)
 
-  function measure(text: string, kind: NodeKind): number {
+  function measure(text: string, kind: LabelKind): number {
     if (!ctx) throw new Error('canvas layer: measure called before mount')
     let byText = widths.get(kind)
     if (!byText) {
@@ -248,7 +288,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     }
     let w = byText.get(text)
     if (w === undefined) {
-      ctx.font = LABEL_STYLES[kind].font
+      ctx.font = kind === 'ground' ? GROUND.font : LABEL_STYLES[kind].font
       w = ctx.measureText(text).width
       byText.set(text, w)
     }
@@ -301,7 +341,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     if (glow && method === 'full') c.shadowBlur = 0
   }
 
-  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, time: number, method: GlowMethod): void {
+  /** `alpha` is the line's strength now; `steady` is it without the flicker, which sparks ignore, as the old renderer's did. */
+  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, steady: number, time: number, method: GlowMethod): void {
     c.globalAlpha = alpha
     c.strokeStyle = e.colour
     c.lineWidth = e.width
@@ -346,16 +387,29 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       }
       c.fill()
     }
+    if (e.sparks && e.sparks.length > 0) drawSparks(c, e, Math.min(1, steady * SPARK_BOOST))
+  }
+
+  /** Two passes, unlit then lit, so lit lines sit over the rest. */
+  function drawLines(c: CanvasRenderingContext2D, frame: Frame): void {
+    const nodes = frame.nodes
+    for (let pass = 0; pass < 2; pass++) {
+      const lit = pass === 1
+      for (const e of frame.edges) {
+        if (e.lit !== lit) continue
+        const steady = e.opacity * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
+        const alpha = steady * (e.flicker ?? 1)
+        if (alpha > 0) drawEdge(c, e, alpha, steady, frame.time, frame.glow)
+      }
+    }
   }
 
   function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, method: GlowMethod): void {
     const box = n.labelBox!
     const inset = n.selected ? SELECT_RING : 0
     const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
-    // Label placement gives a ghost a box only while it is hovered (or lit), and then it shows in full.
-    // For the forest step: a lit ghost's label ignores the pending (0.75) and fading opacity that
-    // labelOpacity carries; the old renderer scaled it (mf-force-graph.ts:513-519).
-    c.globalAlpha = n.ghost ? 1 : n.labelOpacity
+    // The frame gives a hovered ghost's label 1 and a lit ghost its own fade, as the old renderer did.
+    c.globalAlpha = n.labelOpacity
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
       c.fillStyle = n.colour
@@ -420,6 +474,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       canvas.height = Math.max(1, Math.round(h * ratio))
       canvas.style.width = `${w}px`
       canvas.style.height = `${h}px`
+      // Read here, not per frame: a style read each frame would force style work.
+      rtl = globalThis.getComputedStyle?.(canvas).direction === 'rtl'
     },
 
     draw(frame) {
@@ -437,17 +493,11 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       c.save()
       c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
       c.clearRect(0, 0, width, height)
-      // Two passes, unlit then lit, so lit lines sit over the rest.
-      for (let pass = 0; pass < 2; pass++) {
-        const lit = pass === 1
-        for (const e of frame.edges) {
-          if (e.lit !== lit) continue
-          const alpha = e.opacity * (e.flicker ?? 1) * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
-          if (alpha > 0) drawEdge(c, e, alpha, frame.time, frame.glow)
-        }
-      }
+      drawLines(c, frame)
       // A word at zero opacity is not drawn at all, rings and label included, as pick.ts skips it.
       for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
+      // Grounds before word labels: the old renderer kept lit words above them.
+      for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows, rtl)
       for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame.glow)
       c.restore()
     },

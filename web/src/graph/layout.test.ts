@@ -7,6 +7,7 @@ import type { GraphData, GraphLink, GraphNode } from './types'
 import { composeForest, forestDepthForce, forestToGraph, FOREST_LINK_DISTANCE, FOREST_RING } from './forest'
 import { SEED_SPREAD } from './growth'
 import { createLayout, type Layout, type LayoutOptions } from './layout'
+import { mulberry32 } from '@/lib/random'
 
 // These tests need the compiled engine. They are not skipped when it is
 // missing: a missing file fails every test with the command that builds it.
@@ -125,8 +126,8 @@ describe('Layout-Stays-The-Same', () => {
 
 describe('Growth-Stays-Steady', () => {
   /** A settled star of 12 gets eight glimpsed words under n2, as growth.test.ts does. Returns how far the most-moved settled word went. */
-  async function arrive(holdOnArrival: boolean) {
-    const layout = await make({ holdOnArrival })
+  async function arrive(holdOnArrival: boolean, options: LayoutOptions = {}) {
+    const layout = await make({ holdOnArrival, ...options })
     const g = star(12)
     layout.setGraph(g.nodes, g.links)
     settle(layout)
@@ -149,6 +150,76 @@ describe('Growth-Stays-Steady', () => {
     expect(held.layout.heldCount).toBe(13)
   })
 
+  /**
+   * A seeded graph of 4 to 40 words grows in one to three waves of 1 to 10
+   * newcomers, each tied to a word already there and now and then to a second.
+   * Between waves the clock runs 0 to 120 frames, so a wave can land while the
+   * last is still held or after it went free. Returns how far any word moved
+   * from where the hold took it, and whether every arrival held every word
+   * already there. Without the hold, the words are measured from where they
+   * were first seen, over the same frames.
+   */
+  async function growRandomly(seed: number, holdOnArrival: boolean) {
+    const rand = mulberry32(seed)
+    const pick = <T>(xs: readonly T[]) => xs[Math.floor(rand() * xs.length)]
+    const count = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1))
+    const nodes: GraphNode[] = [node('c', 0)]
+    const links: GraphLink[] = []
+    const add = (id: string) => {
+      const parent = pick(nodes)
+      const born = node(id, Math.min(2, parent.order + 1))
+      links.push(link(parent.id, id, rand() < 0.2 ? { relationType: 'metaphor', metaphor: { grounds: [], pathKeys: [], forestSource: parent.id, forestTarget: id } } : {}))
+      if (nodes.length > 2 && rand() < 0.15) links.push(link(pick(nodes).id, id))
+      nodes.push(born)
+    }
+    for (let i = count(3, 39); i > 0; i--) add(`b${i}`)
+    const layout = await make({ holdOnArrival, random: mulberry32(seed ^ 0x9e3779b9) })
+    layout.setGraph(nodes, links)
+    settle(layout)
+
+    const anchors = new Map<string, [number, number, number]>()
+    let worst = 0
+    let heldAll = true
+    const measure = () => { for (const [id, p] of anchors) worst = Math.max(worst, gap(at(layout, id), p)) }
+    const frame = () => {
+      const wasHeld = !holdOnArrival || layout.heldCount > 0
+      const more = layout.tick()
+      clock += 16
+      if (wasHeld) measure()
+      if (holdOnArrival && layout.heldCount === 0) anchors.clear()
+      return more
+    }
+    const waves = count(1, 3)
+    for (let w = 0; w < waves; w++) {
+      for (const n of nodes) if (!anchors.has(n.id)) anchors.set(n.id, at(layout, n.id))
+      for (let i = count(1, 10); i > 0; i--) add(`w${w}n${i}`)
+      layout.setGraph([...nodes], [...links])
+      if (holdOnArrival && layout.heldCount !== anchors.size) heldAll = false
+      measure()
+      if (w < waves - 1) for (let k = count(0, 120); k > 0; k--) frame()
+    }
+    // Held: run until the hold lets go. Free: run as long as a wave may wait.
+    const tail = holdOnArrival ? 500 : 120
+    for (let k = 0; k < tail && anchors.size > 0; k++) if (!frame()) break
+    return { worst, heldAll, released: layout.heldCount === 0 }
+  }
+
+  // Rule (property): over any run of arrivals, a word the hold took moves less
+  // than 0.5 units from where it was taken until the hold lets it go.
+  it('keeps every held word within 0.5 units across seeded arrivals', async () => {
+    const seeds = Array.from({ length: 60 }, (_, i) => 1000 + i)
+    let baselineMoved = 0
+    for (const seed of seeds) if ((await growRandomly(seed, false)).worst > 0.5) baselineMoved++
+    // The baseline is real: without the hold, nearly every run moves a settled word.
+    expect(baselineMoved).toBeGreaterThan(seeds.length * 0.9)
+    for (const seed of seeds) {
+      const run = await growRandomly(seed, true)
+      expect(run.heldAll, `seed ${seed}: an arrival left a word free`).toBe(true)
+      expect(run.released, `seed ${seed}: the hold never let go`).toBe(true)
+      expect(run.worst, `seed ${seed}`).toBeLessThan(0.5)
+    }
+  })
+
   // Rule: held words stay put for as long as arrivals are recent, then go free.
   it('holds through the quiet period and releases after it', async () => {
     const { layout, fresh } = await arrive(true)
@@ -163,6 +234,54 @@ describe('Growth-Stays-Steady', () => {
     clock += 6000 // the cap: released whatever the newcomers do
     layout.tick()
     expect(layout.heldCount).toBe(0)
+  })
+
+  /** Ticks with the clock stopped, so no quiet time passes, until the layout rests or the budget runs out. */
+  function tickWithoutQuiet(layout: Layout, budget = 1200): { ticks: number; resting: boolean } {
+    for (let ticks = 1; ticks <= budget; ticks++) {
+      if (!layout.tick()) return { ticks, resting: true }
+      if (layout.heldCount === 0) return { ticks, resting: false }
+    }
+    return { ticks: budget, resting: false }
+  }
+
+  // Rule: held words stay held for at least holdQuietMs after the last arrival, however still the newcomers are.
+  it('keeps the hold for the whole quiet period even when the newcomers have settled', async () => {
+    // The baseline is real: with no quiet period, settled newcomers release the hold while the layout still runs.
+    const eager = await arrive(true, { holdQuietMs: 0 })
+    expect(tickWithoutQuiet(eager.layout)).toMatchObject({ resting: false })
+    expect(eager.layout.heldCount).toBe(0)
+
+    const { layout } = await arrive(true) // the default quiet period is 1000 ms
+    const { resting } = tickWithoutQuiet(layout)
+    expect(resting).toBe(false) // it is still running, so only the quiet period is holding
+    expect(layout.heldCount).toBe(13)
+    clock += 999
+    layout.tick()
+    expect(layout.heldCount).toBe(13)
+    clock += 1
+    layout.tick()
+    expect(layout.heldCount).toBe(0)
+  })
+
+  // Rule: a held word follows the pointer, stays where it was dropped, and goes free with the rest
+  // at the release.
+  it('lets a held word follow a drag, then keeps it where it was dropped until the release', async () => {
+    const { layout } = await arrive(true)
+    expect(layout.heldCount).toBe(13)
+    layout.pin('n3', 50, 50, 50)
+    for (let i = 0; i < 20; i++) layout.tick()
+    expect(gap(at(layout, 'n3'), [50, 50, 50])).toBeLessThan(1e-4) // it followed
+    expect(layout.heldCount).toBe(13) // a drag does not free it
+    layout.unpin('n3')
+    expect(layout.heldCount).toBe(13)
+    for (let i = 0; i < 40; i++) layout.tick()
+    expect(gap(at(layout, 'n3'), [50, 50, 50])).toBeLessThan(1e-4) // still held where it was dropped
+    clock += 7000
+    layout.tick()
+    expect(layout.heldCount).toBe(0)
+    for (let i = 0; i < 40; i++) layout.tick()
+    expect(gap(at(layout, 'n3'), [50, 50, 50])).toBeGreaterThan(1) // the release freed it
   })
 
   // Rule: held words go free when the layout comes to rest, as they do on engine stop.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Fast-forward the main repo's grading-data branch to the data clone's tip, so
 # verdicts that now live in the standalone clone still reach the repo.
 #

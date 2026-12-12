@@ -2,11 +2,10 @@ import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-// The renderer switch in the real app: with localStorage 'mf-canvas-graph' set
-// to '1', the browse graph is mf-canvas-graph on the real physics module. The
-// page loads, the canvas paints, and clicking a word sends mf-node-select for
-// that word. The API is stubbed, so no Go server is needed; the physics module
-// must be built first (npm run build:wasm).
+// The browse graph in the real app, on the real physics module: the page loads,
+// the canvas paints, and clicking a word sends mf-node-select for that word.
+// The page makes no request to the grading sidecar. The API is stubbed, so no
+// Go server is needed; the physics module must be built first (npm run build:wasm).
 
 const STRINGS = readFileSync(fileURLToPath(new URL('../../strings/v1/ui.en-GB.ftl', import.meta.url)), 'utf8')
 
@@ -30,14 +29,14 @@ async function stubApi(page: Page): Promise<void> {
   })
   await page.route('**/thesaurus/autocomplete?*', r => r.fulfill({ json: [] }))
   await page.route('**/forge/forest/saved?*', r => r.fulfill({ json: { forests: [] } }))
-  await page.route('**/api/grading/**', r => r.fulfill({ status: 404, body: '' }))
 }
 
-test('with the switch on, the canvas graph paints and a clicked word sends mf-node-select', async ({ page }) => {
+test('the graph paints and a clicked word sends mf-node-select', async ({ page }) => {
   const errors: string[] = []
+  const grading: string[] = []
   page.on('pageerror', err => errors.push(String(err)))
+  page.on('request', req => { if (req.url().includes('/api/grading')) grading.push(req.url()) })
   await page.addInitScript(() => {
-    localStorage.setItem('mf-canvas-graph', '1')
     const w = window as unknown as { selected: string[] }
     w.selected = []
     window.addEventListener('mf-node-select', e => w.selected.push((e as CustomEvent<{ id: string }>).detail.id))
@@ -45,14 +44,11 @@ test('with the switch on, the canvas graph paints and a clicked word sends mf-no
   await stubApi(page)
   await page.goto('/#/word/patience')
 
-  // The switch picked the canvas renderer, not the old one.
-  const graph = page.locator('mf-app mf-canvas-graph')
-  await expect(graph).toHaveCount(1)
-  await expect(page.locator('mf-app mf-force-graph')).toHaveCount(0)
+  await expect(page.locator('mf-app mf-force-graph')).toHaveCount(1)
 
   // The canvas has painted: words and lines leave many pixels that are not clear.
   await page.waitForFunction(() => {
-    const el = document.querySelector('mf-app')?.shadowRoot?.querySelector('mf-canvas-graph')
+    const el = document.querySelector('mf-app')?.shadowRoot?.querySelector('mf-force-graph')
     const canvas = el?.shadowRoot?.querySelector('canvas')
     if (!canvas || canvas.width === 0) return false
     const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data
@@ -64,7 +60,7 @@ test('with the switch on, the canvas graph paints and a clicked word sends mf-no
   // Wait for the words to stop moving, so the click lands where the word is.
   const stillWord = () => page.evaluate(async () => {
     const app = document.querySelector('mf-app')!.shadowRoot!
-    const el = app.querySelector('mf-canvas-graph') as unknown as HTMLElement & { __test_frame?: { nodes: { id: string; x: number; y: number }[] } }
+    const el = app.querySelector('mf-force-graph') as unknown as HTMLElement & { __test_frame?: { nodes: { id: string; x: number; y: number }[] } }
     const where = () => new Map((el.__test_frame?.nodes ?? []).map(n => [n.id, n]))
     const before = where()
     await new Promise(r => setTimeout(r, 300))
@@ -91,4 +87,5 @@ test('with the switch on, the canvas graph paints and a clicked word sends mf-no
   await page.mouse.click(x, y)
   await expect.poll(selected).toStrictEqual([clicked])
   expect(errors).toEqual([])
+  expect(grading).toEqual([])
 })

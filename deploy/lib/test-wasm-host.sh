@@ -74,45 +74,33 @@ run_check "$H"; first="$RC"; run_check "$H"
 [ -s "${H}/rustup.calls" ] || fail "the check never asked rustup anything"
 grep -qE "^(toolchain install|target add|component add|update|default|self)" "${H}/rustup.calls" && fail "the check installed something" || ok "never calls an installing rustup subcommand"
 
-echo "== build_wasm_or_warn (production, while the canvas renderer is behind its switch)"
-# The web dir holds physics-wasm; a fake npm records each call and where it ran.
-WEB="$T"
-fake_npm() { # <home> <exit code>
-    cat > "${1}/.cargo/bin/npm" <<SH
-#!/bin/sh
-echo "\$(pwd) \$*" >> "${1}/npm.calls"
-exit $2
-SH
-    chmod +x "${1}/.cargo/bin/npm"
-}
-run_build() { # <home> -> sets OUT and RC
-    OUT="$(HOME="$1" PATH="${1}/.cargo/bin:/usr/bin:/bin" bash -c ". '${HERE}/wasm-host.sh'; build_wasm_or_warn '${WEB}'" 2>&1)"
-    RC=$?
-}
+# Both deploy scripts need the physics engine: with the old renderer gone, a host
+# without it would serve no graph at all.
+for ENV in production staging; do
+    echo "== ${ENV} deploy"
+    DEPLOY="${HERE}/../${ENV}/deploy.sh"
+    line_of() { grep -n "$1" "$DEPLOY" | head -n1 | cut -d: -f1; }
+    check_line="$(line_of '^check_wasm_toolchain .* || exit 1$')"
+    restore_line="$(line_of 'restore_db.sh')"
+    ci_line="$(line_of '^npm ci')"
+    wasm_line="$(line_of '^npm run build:wasm$')"
+    build_line="$(line_of '^npm run build$')"
+    [ -n "$check_line" ] && [ -n "$restore_line" ] && [ "$check_line" -lt "$restore_line" ] \
+        && ok "stops on a missing toolchain before it restores the database" \
+        || fail "check line '${check_line}', restore line '${restore_line}'"
+    [ -n "$check_line" ] && [ -n "$ci_line" ] && [ "$check_line" -lt "$ci_line" ] \
+        && ok "checks the toolchain before npm ci" || fail "check line '${check_line}', npm ci line '${ci_line}'"
+    [ -n "$wasm_line" ] && [ -n "$build_line" ] && [ "$wasm_line" -lt "$build_line" ] \
+        && ok "builds the physics engine before the frontend build" \
+        || fail "build:wasm line '${wasm_line}', npm run build line '${build_line}'"
+    grep -q 'wasm-host.sh' "$DEPLOY" && ok "sources the wasm toolchain check" || fail "does not source wasm-host.sh"
+    grep -q 'build_wasm_or_warn' "$DEPLOY" && fail "still warns and carries on without the toolchain" || ok "never carries on without the toolchain"
+    head -n 30 "$DEPLOY" | grep -q 'sh.rustup.rs' && head -n 30 "$DEPLOY" | grep -q 'rustup show' \
+        && ok "prints the one-time install steps in its header" || fail "header lacks the install steps"
+done
 
-H="$(fake_home "1.97.0-x86_64-unknown-linux-gnu" "wasm32-unknown-unknown")"; fake_npm "$H" 0
-run_build "$H"
-[ "$RC" = 0 ] && ok "passes when the toolchain is there and the build works" || fail "rc=$RC: $OUT"
-grep -qx "${WEB} run build:wasm" "${H}/npm.calls" 2>/dev/null && ok "builds the physics engine from the web dir" || fail "npm calls: $(cat "${H}/npm.calls" 2>/dev/null)"
-
-H="$(fake_home "" "" "" no-rustup)"; fake_npm "$H" 0
-run_build "$H"
-[ "$RC" = 0 ] && ok "carries on without Rust" || fail "failed without Rust: rc=$RC"
-case "$OUT" in *"WARNING"*"canvas renderer will not load"*) ok "warns that the canvas renderer will not load";; *) fail "message: $OUT";; esac
-[ -e "${H}/npm.calls" ] && fail "ran npm without a toolchain" || ok "builds nothing without a toolchain"
-
-H="$(fake_home "1.97.0-x86_64-unknown-linux-gnu" "wasm32-unknown-unknown")"; fake_npm "$H" 1
-run_build "$H"
-[ "$RC" != 0 ] && ok "fails when the toolchain is there but the build fails" || fail "a failed build passed"
-
-echo "== production deploy"
-PROD="${HERE}/../production/deploy.sh"
-wasm_line="$(grep -n 'build_wasm_or_warn ' "$PROD" | head -n1 | cut -d: -f1)"
-build_line="$(grep -n '^npm run build$' "$PROD" | head -n1 | cut -d: -f1)"
-[ -n "$wasm_line" ] && [ -n "$build_line" ] && [ "$wasm_line" -lt "$build_line" ] \
-    && ok "builds the physics engine, or warns, before the frontend build" \
-    || fail "build_wasm_or_warn line '${wasm_line}', npm run build line '${build_line}'"
-grep -q 'wasm-host.sh' "$PROD" && ok "sources the wasm toolchain check" || fail "does not source wasm-host.sh"
+grep -q 'build_wasm_or_warn' "${HERE}/wasm-host.sh" && fail "wasm-host.sh still defines build_wasm_or_warn" || ok "wasm-host.sh keeps only the toolchain check"
+grep -q 'mf-canvas-graph' "${HERE}/wasm-host.sh" "${HERE}/../production/deploy.sh" && fail "stale mention of the renderer switch" || ok "no mention of the removed renderer switch"
 
 echo ""
 [ "$FAILS" = 0 ] && echo "All passed" || { echo "${FAILS} failed"; exit 1; }

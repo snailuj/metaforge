@@ -2,8 +2,6 @@
 // settings the app gives d3-force-3d today. Plain TypeScript; nothing here knows
 // about Lit, the renderer or the camera. The renderer reads `positions()` and
 // calls `tick()` each frame until it returns false.
-//
-// Not wired into mf-force-graph.ts yet.
 
 import type { GraphLink, GraphNode } from './types'
 import { resolveEndpoint } from './transform'
@@ -12,7 +10,7 @@ import { SEED_SPREAD, seedParents, settledToHold, shouldRelease } from './growth
 import { mulberry32 } from '@/lib/random'
 
 const THESAURUS_LINK_DISTANCE = 30
-/** What 3d-force-graph holds alpha at while a word is dragged. */
+/** The alpha the layout holds while a word is dragged. */
 const DRAG_ALPHA = 0.3
 const INITIAL_CAPACITY = { nodes: 64, links: 128 }
 

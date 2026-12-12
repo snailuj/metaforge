@@ -1,6 +1,7 @@
 metaforge-next.julianit.me {
     # Shared access-log block defined in /etc/caddy/Caddyfile; every site imports it.
     import access_log
+    # DEPRECATED (grade mode retired 2026-12): covers only the two /api/grading handles below, not the rest of this site. Replaced by: nothing; grade mode was retired by the user.
     # Healthz — public, no auth (frontend probe).
     handle /api/grading/healthz {
         reverse_proxy 127.0.0.1:53775

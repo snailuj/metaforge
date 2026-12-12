@@ -4,17 +4,7 @@ import { configDefaults } from 'vitest/config'
 
 export default defineConfig({
   resolve: {
-    alias: [
-      { find: '@', replacement: resolve(__dirname, 'src') },
-      // Drop three.js's unused WebGPU build; see src/bundle/three-webgpu-stub.ts.
-      { find: /^three\/webgpu$/, replacement: resolve(__dirname, 'src/bundle/three-webgpu-stub.ts') },
-    ],
-  },
-  build: {
-    // The lazily loaded graph chunk is ~790 kB, almost all three.js core, which
-    // does not split further. Every other chunk stays under Vite's 500 kB
-    // default; src/bundle/bundle.test.ts enforces both limits.
-    chunkSizeWarningLimit: 800,
+    alias: { '@': resolve(__dirname, 'src') },
   },
   server: {
     port: 5173,

@@ -1,3 +1,4 @@
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 """Export per-synset gloss + POS for the synsets appearing in grading chains.
 
 The grading sidecar is DB-free, so the gloss/POS the grader needs to disambiguate

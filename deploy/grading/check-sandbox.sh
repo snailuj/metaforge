@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# DEPRECATED (grade mode retired 2026-12): feeds grade mode, whose views were deleted. Replaced by: nothing; grade mode was retired by the user.
 # Checks the grading sidecar unit confines the process to its code (read-only) and
 # its data clone, and that it can still do its job.
 #
