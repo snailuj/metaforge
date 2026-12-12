@@ -1390,6 +1390,38 @@ describe('mf-app metaphor forest', () => {
     expect(graph().forestLit).toBeNull()
   })
 
+  // Rule: the graph's forest motion wakes on a new graph, forest, lit set or
+  // selection, compared by reference (mf-force-graph's motionSourcesChanged), so a
+  // render that changes none of them hands the graph the same objects.
+  it('hands the graph the same graph, forest, lit paths and selection on a render where none of them changed', async () => {
+    vi.mocked(fetchForest).mockResolvedValue(forest)
+    panelEvent({ type: 'forge' })
+    await settle()
+    const hover = () => graph().dispatchEvent(new CustomEvent('mf-forest-hover', { detail: { target: { kind: 'node', id: 'dormant seed' } }, bubbles: true, composed: true }))
+    hover()
+    await settle()
+    const g = graph() as ReturnType<typeof graph> & { forestSelectedId: string | null }
+    const seen = () => [g.graphData, g.forest, g.forestVisible, g.forestLit, g.forestSelectedId]
+    const before = seen()
+    // Each is really there, so the comparison below cannot pass on nulls.
+    expect(g.forest).not.toBeNull()
+    expect(g.forestVisible).toBe(true)
+    expect(g.forestLit!.size).toBeGreaterThan(0)
+    expect(metaphorLinks().length).toBeGreaterThan(0)
+    // An unrelated render, a resize, and the same word hovered again.
+    const render = vi.spyOn(el as unknown as { render: () => unknown }, 'render')
+    el.requestUpdate()
+    await settle()
+    window.dispatchEvent(new Event('resize'))
+    await settle()
+    hover()
+    await settle()
+    expect(render).toHaveBeenCalled()
+    render.mockRestore()
+    const after = seen()
+    after.forEach((v, i) => expect(v, `prop ${i}`).toBe(before[i]))
+  })
+
   it('marks the endpoint of a path chosen with Highlight path, and the head of a selected link', async () => {
     vi.mocked(fetchForest).mockResolvedValue(forest)
     panelEvent({ type: 'forge' })
