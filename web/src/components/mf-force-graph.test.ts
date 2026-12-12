@@ -1227,6 +1227,24 @@ describe('Forest-Motion-Settles', () => {
     expect(dots(m).particleSpeed).toBe(0)
   })
 
+  it('an orbit drag wakes settled forest motion, and it settles again afterwards', async () => {
+    m = await settled()
+    const before = dots(m).particleAt
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 340, 300, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 340, 300)
+    const woke = m.clock.t
+    expect(m.frames.pending).toBe(1)
+    m.frames.run(2)
+    expect(dots(m).particleSpeed).toBeCloseTo(FULL, 12)
+    expect(dots(m).particleAt).not.toBe(before)
+    m.frames.runUntilIdle()
+    expect(m.clock.t - woke).toBeGreaterThanOrEqual(SETTLE_MS - 64)
+    expect(m.clock.t - woke).toBeLessThan(SETTLE_MS + 100)
+    expect(dots(m).particleSpeed).toBe(0)
+    expect(m.frames.pending).toBe(0)
+  })
+
   it('stays settled through a redraw for any other reason, and a pointer move that changes nothing', async () => {
     m = await settled()
     const at = dots(m).particleAt
