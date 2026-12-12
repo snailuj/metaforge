@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity } from './types'
 import { createCamera } from './camera'
@@ -231,6 +233,115 @@ function checkHopColours(shown: Painted, tally: Tally): void {
     tally.hops++
   }
 }
+
+// The stage the canvas is drawn over: mf-force-graph's .stage paints
+// --colour-bg-primary. Read from the token file, so a new background is checked too.
+const STAGE = /--colour-bg-primary:\s*(#[0-9a-f]{6});/i.exec(readFileSync(resolve(__dirname, '../styles/tokens.css'), 'utf-8'))![1]
+
+// WCAG 2 contrast, restated here so what the canvas paints is checked against the standard rather than against the code.
+const lin = (v: number) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
+const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+const luminance = (c: number[]) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+/** Contrast of `hex` painted at `alpha` over `under`, against `under` itself. */
+function contrastOver(hex: string, alpha: number, under: string): number {
+  const f = rgb(hex)
+  const b = rgb(under)
+  const [hi, lo] = [luminance(f.map((v, i) => b[i] + (v - b[i]) * alpha)), luminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+// The halo the canvas strokes under a label, read from its token. It is
+// stroked at the label's own opacity, so its strength scales with the label's.
+const HALO = /--colour-forest-label-bg:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\);/i
+  .exec(readFileSync(resolve(__dirname, '../styles/tokens.css'), 'utf-8'))!
+const HALO_RGB = [1, 2, 3].map(i => Number(HALO[i]))
+const HALO_ALPHA = Number(HALO[4])
+const blend = (fg: number[], bg: number[], a: number) => fg.map((v, i) => bg[i] + (v - bg[i]) * a)
+const ratio = (x: number[], y: number[]) => {
+  const [hi, lo] = [luminance(x), luminance(y)].sort((p, q) => q - p)
+  return (hi + 0.05) / (lo + 0.05)
+}
+/** The glyph's colour: `hex` at `alpha` over the halo, itself stroked at `alpha` over the stage. */
+const glyphOf = (hex: string, alpha: number) => blend(rgb(hex), blend(HALO_RGB, rgb(STAGE), HALO_ALPHA * alpha), alpha)
+/**
+ * The worse of the glyph's contrast against the halo round it and against the
+ * bare stage, which shows 2 px from the glyph where the halo ends.
+ */
+function labelContrast(hex: string, alpha: number): number {
+  const halo = blend(HALO_RGB, rgb(STAGE), HALO_ALPHA * alpha)
+  return Math.min(ratio(glyphOf(hex, alpha), halo), ratio(glyphOf(hex, alpha), rgb(STAGE)))
+}
+
+/** Labels that keep their own strength: not the centre's, an unjudged word's (0.75), a dropped word's or a ghost's (each fades by design). */
+const settledLabels = (p: Painted) =>
+  p.frame.nodes.filter(n => n.labelBox && !n.ghost && !n.pending && !n.fading && !isCentre(n.kind))
+
+// Rule: lighting a path, or showing a forest, dims a label only as far as it
+// still meets 4.5:1 against its halo and the bare stage beside it (the UX floor for text
+// under 18px, as every label is). A label dimmed for a lit path is the faintest
+// that does; a receded one sits brighter.
+describe('Labels-Stay-Readable: every label off a lit path, and every receded one, reads at 4.5:1 against its halo and the stage', () => {
+  it('measures as the standard does: white on black is 21:1, a colour on itself 1:1', () => {
+    expect(contrastOver('#ffffff', 1, '#000000')).toBeCloseTo(21, 6)
+    expect(contrastOver('#777777', 1, '#777777')).toBe(1)
+    expect(STAGE).toMatch(/^#[0-9a-f]{6}$/i)
+  })
+
+  it('paints each label off the lit path at the faintest strength that reads, and each receded one readable and brighter', () => {
+    const rand = mulberry32(0x7eada1)
+    let dimmed = 0
+    let receded = 0
+    for (let trial = 0; trial < 150; trial++) {
+      const time = 10_000
+      const scene = randomScene(rand, time)
+      const shown = paint(scene, { lit: randomLit(rand, scene) }, time)
+      const unlit = paint(scene, {}, time)
+      for (const n of settledLabels(shown).filter(d => !d.lit)) {
+        const [alpha, fill] = [shown.alphaOf.get(n.label)!, shown.fillOf.get(n.label)!]
+        expect(labelContrast(fill, alpha), `trial ${trial}: ${n.id} in ${fill} at ${alpha}`).toBeGreaterThanOrEqual(4.5)
+        expect(labelContrast(fill, alpha - 0.01), `trial ${trial}: ${n.id} could dim further`).toBeLessThan(4.5)
+        dimmed++
+      }
+      for (const n of settledLabels(unlit).filter(d => (RARITIES as string[]).includes(d.kind))) {
+        const [alpha, fill] = [unlit.alphaOf.get(n.label)!, unlit.fillOf.get(n.label)!]
+        expect(alpha, `trial ${trial}: ${n.id} recedes`).toBeLessThan(1)
+        expect(labelContrast(fill, alpha), `trial ${trial}: ${n.id} in ${fill} at ${alpha}`).toBeGreaterThanOrEqual(4.5)
+        receded++
+      }
+    }
+    expect(dimmed).toBeGreaterThan(500)
+    expect(receded).toBeGreaterThan(500)
+  })
+
+  it('paints a lit label brighter than the same label off the path, for every label colour', () => {
+    const rand = mulberry32(0x1ab311)
+    const seen = new Set<string>()
+    for (let trial = 0; trial < 150; trial++) {
+      const time = 10_000
+      const scene = randomScene(rand, time)
+      const lit = randomLit(rand, scene)
+      const on = paint(scene, { lit }, time)
+      // Every route lit but none: the same words, each off the path.
+      const off = paint(scene, { lit: new Set(['no-such-path']) }, time)
+      for (const n of settledLabels(on).filter(d => d.lit)) {
+        const offAlpha = off.alphaOf.get(n.label)
+        if (offAlpha === undefined) continue
+        const offFill = off.fillOf.get(n.label)!
+        const [onFill, onAlpha] = [on.fillOf.get(n.label)!, on.alphaOf.get(n.label)!]
+        expect(luminance(glyphOf(onFill, onAlpha)), `trial ${trial}: ${n.id} lit in ${onFill} at ${onAlpha}, off in ${offFill} at ${offAlpha}`)
+          .toBeGreaterThan(luminance(glyphOf(offFill, offAlpha)))
+        seen.add(offFill)
+      }
+    }
+    // Only forest words sit on a path, so these two are every colour a lit label can have off it.
+    expect([...seen].sort()).toEqual([FOREST_COLOURS.hopLabel, FOREST_COLOURS.endpoint].sort())
+  })
+
+  it('takes the halo from the token the canvas mirrors', () => {
+    expect(HALO_RGB).toEqual([10, 22, 36])
+    expect(HALO_ALPHA).toBe(0.86)
+  })
+})
 
 describe('Forest-Looks-The-Same: a lit path shows its grounds and dims every label off the path', () => {
   it('paints every lit line\'s grounds, and paints each label off the path dimmer than each on it and than it was unlit', () => {

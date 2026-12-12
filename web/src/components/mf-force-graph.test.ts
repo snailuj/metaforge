@@ -3,7 +3,8 @@ import type { GraphData } from '@/graph/types'
 import { FOREST_FADE_MS, FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
-import { SPARK_MS } from '@/graph/frame'
+import { MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS } from '@/graph/frame'
+import { mulberry32 } from '@/lib/random'
 
 vi.mock('@/lib/strings', () => ({
   getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
@@ -239,7 +240,7 @@ describe('Return-To-Word', () => {
   it('flies back to the central word after free flight, and a second press ends in the same place', async () => {
     m = await mountCanvasGraph({ graphData: fire })
     pointer(m.stage, 'pointerdown', 400, 300)
-    pointer(m.stage, 'pointermove', 600, 380, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointermove', 600, 380, 'mouse', { buttons: 1, shiftKey: true })
     pointer(m.stage, 'pointerup', 600, 380)
     m.frames.runUntilIdle()
     expect(atCentre(m.el, 'fire')).toBe(false)
@@ -252,6 +253,239 @@ describe('Return-To-Word', () => {
     button(m.el)!.click()
     m.frames.runUntilIdle()
     expect(m.el.__test_frame!.nodes.map(n => [n.id, Math.round(n.x), Math.round(n.y)])).toEqual(once)
+  })
+})
+
+const sizeOf = (el: Mounted['el'], id: string) => el.__test_frame!.nodes.find(n => n.id === id)!.radius
+
+/** A drag of `steps` random moves from (x, y), released where it ends. Frames run after each move. */
+function randomDrag(mounted: Mounted, rand: () => number, kind: 'mouse' | 'touch' | 'pen', steps: number, extra: PointerEventInit = {}) {
+  let x = 200 + 400 * rand()
+  let y = 150 + 300 * rand()
+  pointer(mounted.stage, 'pointerdown', x, y, kind, extra)
+  for (let k = 0; k < steps; k++) {
+    x += (k === 0 ? 30 : 0) + 80 * (rand() - 0.5)
+    y += 80 * (rand() - 0.5)
+    pointer(mounted.stage, 'pointermove', x, y, kind, { buttons: 1, ...extra })
+    mounted.frames.runUntilIdle()
+  }
+  pointer(mounted.stage, 'pointerup', x, y, kind, extra)
+  mounted.frames.runUntilIdle()
+}
+
+// Rule: a drag turns the graph round the pivot word, so that word keeps its
+// screen point and size while the rest of the graph turns; Shift and a mouse or
+// pen drag turns the camera in place instead.
+describe('Drag-Turns-Round-The-Word', () => {
+  it('keeps the central word at the same screen point and size through many random drags, and turns the rest', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const rand = mulberry32(0xd4a6)
+    const kinds = ['mouse', 'touch', 'pen'] as const
+    const start = screenOf(m.el, 'fire')
+    const size = sizeOf(m.el, 'fire')
+    let turned = 0
+    for (let i = 0; i < 30; i++) {
+      const before = screenOf(m.el, 'blaze')
+      randomDrag(m, rand, kinds[i % 3], 6)
+      const after = screenOf(m.el, 'fire')
+      expect(after.x).toBeCloseTo(start.x, 6)
+      expect(after.y).toBeCloseTo(start.y, 6)
+      expect(sizeOf(m.el, 'fire')).toBeCloseTo(size, 6)
+      const blaze = m.el.__test_frame!.nodes.find(n => n.id === 'blaze')
+      if (!blaze || Math.hypot(blaze.x - before.x, blaze.y - before.y) > 1) turned++
+    }
+    expect(turned).toBeGreaterThan(20)
+  })
+
+  it('a drag to the right turns the graph like a turntable whose near side follows the pointer', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    // blaze sits level with fire, to its right, in the z = 0 plane: as the near side swings right it
+    // swings away, so it draws smaller and nearer the middle.
+    const before = { ...screenOf(m.el, 'blaze'), size: sizeOf(m.el, 'blaze') }
+    expect(before.x).toBeGreaterThan(VIEW.width / 2 + 10)
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 340, 300, 'mouse', { buttons: 1 })
+    m.frames.runUntilIdle()
+    expect(sizeOf(m.el, 'blaze')).toBeLessThan(before.size)
+    expect(screenOf(m.el, 'blaze').x).toBeLessThan(before.x - 1)
+  })
+
+  it('a Shift drag with a mouse or pen turns the camera in place, so the central word follows the pointer off its point', async () => {
+    for (const kind of ['mouse', 'pen'] as const) {
+      m?.el.remove()
+      m = await mountCanvasGraph({ graphData: fire })
+      const start = screenOf(m.el, 'fire')
+      pointer(m.stage, 'pointerdown', 300, 300, kind, { shiftKey: true })
+      pointer(m.stage, 'pointermove', 400, 300, kind, { buttons: 1, shiftKey: true })
+      pointer(m.stage, 'pointerup', 400, 300, kind, { shiftKey: true })
+      m.frames.runUntilIdle()
+      // One pixel's turn per pixel at the centre of the view: the word moves with the pointer, give or take perspective.
+      expect(screenOf(m.el, 'fire').x - start.x).toBeGreaterThan(98)
+      expect(screenOf(m.el, 'fire').x - start.x).toBeLessThan(103)
+      expect(screenOf(m.el, 'fire').y).toBeCloseTo(start.y, 6)
+    }
+  })
+})
+
+/** The word a drag turns round: it holds its screen point and size through random drags, and `other` moves. */
+function expectPivot(mounted: Mounted, id: string, other: string, seed: number) {
+  const rand = mulberry32(seed)
+  const start = screenOf(mounted.el, id)
+  const size = sizeOf(mounted.el, id)
+  const otherStart = screenOf(mounted.el, other)
+  for (let i = 0; i < 8; i++) {
+    randomDrag(mounted, rand, i % 2 ? 'touch' : 'mouse', 5)
+    expect(screenOf(mounted.el, id).x).toBeCloseTo(start.x, 6)
+    expect(screenOf(mounted.el, id).y).toBeCloseTo(start.y, 6)
+    expect(sizeOf(mounted.el, id)).toBeCloseTo(size, 6)
+  }
+  const moved = mounted.el.__test_frame!.nodes.find(n => n.id === other)
+  expect(!moved || Math.hypot(moved.x - otherStart.x, moved.y - otherStart.y) > 1).toBe(true)
+}
+
+// Rule: the word a drag turns round is the word the camera last flew to: the
+// central word at first, after Return and after a re-centre, and the word
+// focusNode flew to after that. Its place is read at each move.
+describe('Pivot-Is-The-Word-Flown-To', () => {
+  it('after focusNode, a drag turns round that word', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.el.focusNode('blaze')).toBe(true)
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'blaze')).toBe(true)
+    expectPivot(m, 'blaze', 'fire', 0x1)
+  })
+
+  it('a focusNode that waited for the layout turns round its word once the layout is built', async () => {
+    let build: () => void = () => {}
+    const gate = new Promise<void>(resolve => { build = resolve })
+    m = await mountCanvasGraph({ graphData: fire }, { gate })
+    expect(m.el.focusNode('ember')).toBe(true)
+    build()
+    await m.el.__test_ready
+    await m.el.updateComplete
+    m.frames.settle()
+    expectPivot(m, 'ember', 'fire', 0x2)
+  })
+
+  it('Return to word turns round the central word again', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('blaze')
+    m.frames.runUntilIdle()
+    m.el.shadowRoot!.querySelector<HTMLButtonElement>('button.return')!.click()
+    m.frames.runUntilIdle()
+    expectPivot(m, 'fire', 'blaze', 0x3)
+  })
+
+  it('a new central word is the pivot, even while the word flown to before is still in the graph', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('ember')
+    m.frames.runUntilIdle()
+    m.el.graphData = {
+      nodes: [
+        { id: 'blaze', word: 'blaze', relationType: 'central', val: 8, order: 0 },
+        { id: 'ember', word: 'ember', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+        { id: 'fire', word: 'fire', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+      ],
+      links: [
+        { source: 'blaze', target: 'ember', relationType: 'synonym', order: 1 },
+        { source: 'blaze', target: 'fire', relationType: 'synonym', order: 1 },
+      ],
+    }
+    await m.el.updateComplete
+    m.frames.settle()
+    expectPivot(m, 'blaze', 'ember', 0x4)
+  })
+
+  it('reads the pivot where it is at each move, so a word the physics moved still holds still under a drag', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('blaze')
+    m.frames.runUntilIdle()
+    // The physics carries blaze off the place it was flown to.
+    const i = m.layout.indexOf('blaze')
+    const p = m.layout.positions() as Float32Array
+    p[3 * i] += 12
+    p[3 * i + 1] -= 9
+    m.el.viewportWidth = m.el.viewportWidth + 1
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'blaze')).toBe(false)
+    expectPivot(m, 'blaze', 'fire', 0x5)
+  })
+})
+
+// Rule: a drag always turns round a word that is in the graph, or turns nothing:
+// a pivot that has left the graph gives way to the central word, and with no word
+// placed a drag changes nothing. Each is logged once, not once per move.
+describe('Pivot-Falls-Back', () => {
+  const logged = (spy: ReturnType<typeof vi.spyOn>, text: string) => spy.mock.calls.filter(c => String(c[0]).includes(text))
+
+  it('turns round the central word once the pivot word has left the graph, and logs the change once', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('ember')
+    m.frames.runUntilIdle()
+    m.el.graphData = { nodes: fire.nodes.filter(n => n.id !== 'ember'), links: fire.links.filter(l => l.target !== 'ember') }
+    await m.el.updateComplete
+    m.frames.settle()
+    expect(m.layout.indexOf('ember')).toBe(-1)
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    expectPivot(m, 'fire', 'blaze', 0x6)
+    const fell = logged(debug, 'left the graph')
+    expect(fell).toHaveLength(1)
+    expect(fell[0][1]).toEqual({ gone: 'ember', id: 'fire' })
+  })
+
+  it('turns round the central word while the pivot word is hidden by a filter, and round the pivot again once it shows', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('flame')
+    m.frames.runUntilIdle()
+    m.el.hiddenRarities = new Set(['rare'])
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    expectPivot(m, 'fire', 'blaze', 0x7)
+    expect(logged(debug, 'hidden')).toHaveLength(1)
+    expect(logged(debug, 'left the graph')).toHaveLength(0)
+    m.el.hiddenRarities = new Set()
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expectPivot(m, 'flame', 'fire', 0x8)
+  })
+
+  it('turns round the central word while the word flown to has no place yet, keeps it as the pivot, and logs once', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = {
+      nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'synonym', val: 4, rarity: 'common', order: 1 }],
+      links: [...fire.links, { source: 'fire', target: 'spark', relationType: 'synonym', order: 1 }],
+    }
+    // Flown to before the layout has been given the new graph.
+    expect(m.el.focusNode('spark')).toBe(true)
+    expect(m.layout.indexOf('spark')).toBe(-1)
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const start = screenOf(m.el, 'fire')
+    pointer(m.stage, 'pointerdown', 300, 300)
+    for (let i = 1; i <= 6; i++) pointer(m.stage, 'pointermove', 300 + 15 * i, 300 + 4 * i, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 390, 324)
+    m.frames.runUntilIdle()
+    expect(m.layout.indexOf('spark')).toBe(-1)
+    expect(screenOf(m.el, 'fire').x).toBeCloseTo(start.x, 6)
+    expect(screenOf(m.el, 'fire').y).toBeCloseTo(start.y, 6)
+    expect(logged(debug, 'not placed yet')).toHaveLength(1)
+    expect(logged(debug, 'left the graph')).toHaveLength(0)
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(m.layout.indexOf('spark')).toBeGreaterThanOrEqual(0)
+    expectPivot(m, 'spark', 'fire', 0x9)
+  })
+
+  it('with no word placed yet, a drag changes nothing, asks for no frame, and logs once', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { gate: new Promise(() => {}) })
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const asked = m.frames.requested
+    pointer(m.stage, 'pointerdown', 300, 300)
+    for (let i = 1; i <= 10; i++) pointer(m.stage, 'pointermove', 300 + 20 * i, 300 + 5 * i, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 500, 350)
+    expect(m.frames.requested).toBe(asked)
+    expect(logged(debug, 'no word placed')).toHaveLength(1)
   })
 })
 
@@ -666,8 +900,8 @@ describe('Rest-Draws-Only-On-Change', () => {
     expect(flickers).toBeGreaterThanOrEqual(3)
     expect(flickers).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
 
-    // Judged, the link sparks every frame while the forest is open, as today; no
-    // flicker wake-up is left armed.
+    // Judged, the link's dots run until forest motion settles (Forest-Motion-Settles);
+    // no flicker wake-up is left armed.
     m.el.graphData = judging('kept')
     await m.el.updateComplete
     screen(m, clock, 200)
@@ -903,5 +1137,251 @@ describe('Dropped-Words-Fade', () => {
     for (let k = 1; k < seen.length; k++) expect(seen[k]).toBeLessThanOrEqual(seen[k - 1])
     expect(seen[seen.length - 1]).toBe(0)
     expect(m.frames.pending).toBe(0)
+  })
+})
+
+// Rule: forest motion (the dots on judged lines, and new sparks) runs for
+// MOTION_QUIET_MS after the last change, then eases to a stop. Once settled the
+// graph asks for no frames and the dots stay where they stopped; a change to the
+// forest shown, its lines, the lit paths, the selection, the hover or the camera
+// wakes it, and nothing else does.
+describe('Forest-Motion-Settles', () => {
+  const SETTLE_MS = MOTION_QUIET_MS + MOTION_EASE_MS
+  const dots = (mm: Mounted) => mm.el.__test_frame!.edges.find(e => e.particles > 0)!
+  const FULL = 1 / SPARK_MS
+  /** fire with a second judged line, as a forest grows. */
+  const grown = (): GraphData => {
+    const g = judging('kept')
+    return {
+      nodes: [...g.nodes, { id: 'ash', word: 'ash', relationType: 'metaphor', val: 2, order: 1 }],
+      links: [...g.links, {
+        source: 'fire', target: 'ash', relationType: 'metaphor', order: 1,
+        metaphor: { grounds: ['grey'], pathKeys: [], forestSource: 'fire', forestTarget: 'ash', stream: 'kept' },
+      }],
+    }
+  }
+
+  /** fire with its judged line on path p, so lighting p lights it. */
+  const onPath = (): GraphData => {
+    const g = judging('kept')
+    g.links[3].metaphor!.pathKeys = ['p']
+    return g
+  }
+
+  /** Mounted with a judged line on path p, run until it rests: settled, the baseline every wake starts from. */
+  async function settled(): Promise<Mounted> {
+    const mm = await mountCanvasGraph({ graphData: onPath(), forest: streamOnly() as never }, { settle: false })
+    mm.frames.runUntilIdle()
+    expect(dots(mm).particleSpeed).toBe(0)
+    return mm
+  }
+
+  it('runs the dots for the quiet window and the ease, then asks for no frame, with the dots held where they stopped', async () => {
+    m = await mountCanvasGraph({ graphData: judging('kept'), forest: streamOnly() as never }, { settle: false })
+    const start = m.clock.t
+    m.frames.run(2)
+    const early = dots(m)
+    expect(early.particleSpeed).toBeCloseTo(FULL, 12)
+    m.frames.run(1)
+    expect(dots(m).particleAt).not.toBe(early.particleAt)
+    m.frames.runUntilIdle()
+    expect(m.clock.t - start).toBeGreaterThanOrEqual(SETTLE_MS)
+    expect(m.clock.t - start).toBeLessThan(SETTLE_MS + 100)
+    const still = dots(m)
+    expect(still.particleSpeed).toBe(0)
+    const [asked, draws] = [m.frames.requested, m.drawn.draws]
+    m.clock.t += 60_000
+    vi.advanceTimersByTime(60_000)
+    expect([m.frames.requested, m.drawn.draws]).toEqual([asked, draws])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('eases to a stop: each step along the line is no longer than the last, and the last before rest is tiny', async () => {
+    m = await mountCanvasGraph({ graphData: judging('kept'), forest: streamOnly() as never }, { settle: false })
+    const steps: number[] = []
+    let last = -1
+    for (let ran = 0; m.frames.pending && ran < 2000; ran++) {
+      m.frames.run(1)
+      const at = dots(m).particleAt!
+      if (last >= 0) steps.push((at - last + 1) % 1)
+      last = at
+    }
+    const full = 16 * FULL
+    expect(steps[5]).toBeCloseTo(full, 9)
+    const easing = steps.slice(steps.findIndex(d => d < full - 1e-9))
+    expect(easing.length).toBeGreaterThan(MOTION_EASE_MS / 16 - 3)
+    for (let k = 1; k < easing.length; k++) expect(easing[k]).toBeLessThanOrEqual(easing[k - 1] + 1e-12)
+    expect(easing[easing.length - 1]).toBeLessThan(full / 100)
+  })
+
+  const wakes: Array<[string, (mm: Mounted) => Promise<void>]> = [
+    ['the forest shown', async mm => {
+      mm.el.forestVisible = false
+      await mm.el.updateComplete
+      mm.frames.runUntilIdle()
+      mm.clock.t += SETTLE_MS * 2
+      mm.el.forestVisible = true
+      await mm.el.updateComplete
+    }],
+    ['new forest lines arriving', async mm => {
+      mm.el.graphData = grown()
+      await mm.el.updateComplete
+    }],
+    ['a path lit', async mm => {
+      mm.el.forestLit = new Set(['p'])
+      await mm.el.updateComplete
+    }],
+    ['a path unlit', async mm => {
+      mm.el.forestLit = new Set(['p'])
+      await mm.el.updateComplete
+      mm.frames.runUntilIdle()
+      expect(mm.frames.pending).toBe(0)
+      mm.el.forestLit = null
+      await mm.el.updateComplete
+    }],
+    ['a selection change', async mm => {
+      mm.el.forestSelectedId = 'spark'
+      await mm.el.updateComplete
+    }],
+    ['a hover change', async mm => {
+      const at = screenOf(mm.el, 'blaze')
+      pointer(mm.stage, 'pointermove', at.x, at.y)
+    }],
+    ['a camera move', async mm => {
+      mm.stage.focus()
+      mm.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+      mm.frames.run(3)
+      mm.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    }],
+  ]
+
+  it.each(wakes)('wakes on %s, at full speed, and settles again a quiet window and an ease later', async (_name, wake) => {
+    m = await settled()
+    const before = dots(m).particleAt
+    await wake(m)
+    const woke = m.clock.t
+    expect(m.frames.pending).toBe(1)
+    m.frames.run(2)
+    expect(dots(m).particleSpeed).toBeCloseTo(FULL, 12)
+    expect(dots(m).particleAt).not.toBe(before)
+    m.frames.runUntilIdle()
+    expect(m.clock.t - woke).toBeGreaterThanOrEqual(SETTLE_MS - 64)
+    expect(m.clock.t - woke).toBeLessThan(SETTLE_MS + 100)
+    expect(dots(m).particleSpeed).toBe(0)
+  })
+
+  it('reads reduced motion once, at setup: turned on while settled it changes nothing until the graph is set up again', async () => {
+    m = await settled()
+    const [before, asked] = [dots(m).particleAt, m.frames.requested]
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    try {
+      m.clock.t += 60_000
+      vi.advanceTimersByTime(60_000)
+      expect(m.frames.requested).toBe(asked)
+      expect(dots(m).particleAt).toBe(before)
+      // Added back, the new setup reads it: the judged line draws no dots, and the graph rests.
+      m.el.remove()
+      document.body.appendChild(m.el)
+      await m.el.__test_ready
+      await m.el.updateComplete
+      m.frames.runUntilIdle()
+      expect(m.el.__test_frame!.edges.some(e => e.particles > 0)).toBe(false)
+      expect(m.frames.pending).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    // Turned off again, the next setup's new camera wakes the dots, and they settle.
+    m.el.remove()
+    document.body.appendChild(m.el)
+    await m.el.__test_ready
+    await m.el.updateComplete
+    m.frames.run(2)
+    expect(dots(m).particleSpeed).toBeCloseTo(FULL, 12)
+    m.frames.runUntilIdle()
+    expect(dots(m).particleSpeed).toBe(0)
+  })
+
+  it('an orbit drag wakes settled forest motion, and it settles again afterwards', async () => {
+    m = await settled()
+    const before = dots(m).particleAt
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 340, 300, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 340, 300)
+    const woke = m.clock.t
+    expect(m.frames.pending).toBe(1)
+    m.frames.run(2)
+    expect(dots(m).particleSpeed).toBeCloseTo(FULL, 12)
+    expect(dots(m).particleAt).not.toBe(before)
+    m.frames.runUntilIdle()
+    expect(m.clock.t - woke).toBeGreaterThanOrEqual(SETTLE_MS - 64)
+    expect(m.clock.t - woke).toBeLessThan(SETTLE_MS + 100)
+    expect(dots(m).particleSpeed).toBe(0)
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('stays settled through a redraw for any other reason, and a pointer move that changes nothing', async () => {
+    m = await settled()
+    const at = dots(m).particleAt
+    const draws = m.drawn.draws
+    m.el.hiddenRarities = new Set(['rare'])
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1) // the baseline is real: it drew
+    pointer(m.stage, 'pointermove', 5, 5)
+    m.frames.runUntilIdle()
+    expect([dots(m).particleAt, dots(m).particleSpeed]).toEqual([at, 0])
+    expect(m.frames.pending).toBe(0)
+  })
+
+  /** A 60 Hz screen for `ms`: the clock and timers move 16 ms, then any frame asked for runs. Returns how many ran. */
+  function screen(mm: Mounted, clock: { t: number }, ms: number): number {
+    let ran = 0
+    for (let t = 0; t < ms; t += 16) {
+      clock.t += 16
+      vi.advanceTimersByTime(16)
+      if (mm.frames.pending) {
+        mm.frames.run(1)
+        ran++
+      }
+    }
+    return ran
+  }
+
+  it('lets an unjudged line flicker after settling, one frame a spell, without moving the dots', async () => {
+    const clock = { t: 5000 }
+    // ash is judged; spark is still being judged, and flickers.
+    const data: GraphData = { nodes: grown().nodes, links: [...fire.links, judging('pending').links[3], grown().links[4]] }
+    // Every roll 0.5: spells of 160 ms, and no spark.
+    m = await mountCanvasGraph({ graphData: data, forest: streamOnly() as never }, { settle: false, deps: { now: () => clock.t, random: () => 0.5 } })
+    screen(m, clock, SETTLE_MS + 500)
+    const at = dots(m).particleAt
+    expect(dots(m).particleSpeed).toBe(0)
+    const ran = screen(m, clock, 1000)
+    expect(ran).toBeGreaterThanOrEqual(3)
+    expect(ran).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
+    expect([dots(m).particleAt, dots(m).particleSpeed]).toEqual([at, 0])
+  })
+
+  it('throws no spark once the quiet window ends, and lets one in flight run its line', async () => {
+    const clock = { t: 5000 }
+    // Every roll 0.1: every new spell throws a spark.
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { settle: false, deps: { now: () => clock.t, random: () => 0.1 } })
+    const woke = clock.t
+    const record = (m.el as unknown as { sparks: Map<string, number[]> }).sparks
+    let lastThrow = -Infinity
+    const watch = (ms: number) => {
+      for (let t = 0; t < ms; t += 16) {
+        screen(m!, clock, 16)
+        for (const times of record.values()) lastThrow = Math.max(lastThrow, ...times)
+      }
+    }
+    watch(MOTION_QUIET_MS - 200)
+    // The baseline is real: sparks were thrown all through the window.
+    expect(lastThrow).toBeGreaterThan(woke + MOTION_QUIET_MS - 400)
+    watch(200 + SPARK_MS + 300)
+    expect(lastThrow).toBeLessThan(woke + MOTION_QUIET_MS)
+    const sparksNow = m.el.__test_frame!.edges.find(e => e.flicker !== undefined)?.sparks ?? []
+    expect(sparksNow).toEqual([])
+    expect(screen(m, clock, 1000)).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
   })
 })
