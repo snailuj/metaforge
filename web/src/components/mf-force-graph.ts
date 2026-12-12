@@ -71,6 +71,19 @@
 //
 // Pressed ring: input's TAP_WAIT names a point; the word there carries the pressed
 // ring until the wait ends.
+//
+// Drag pivot (the word input's orbit turns the graph round)
+//   CENTRAL  the central word: after setup, a new central word, Return to word
+//            and a forest framing, which all fly to it.
+//   WORD     the word focusNode last flew to. Presentation for both: the word a
+//            drag leaves at its screen point.
+//   any + a flight to a word        -> that word. Logged when it changes.
+//   any + orbit                     -> the camera turns round the pivot, read from the
+//                                      layout at that move, since physics moves words.
+//   WORD + orbit, word not in the layout -> CENTRAL, and turns round it. Logged once.
+//   any + orbit, no word placed     -> nothing, no frame. Logged once, until an orbit
+//                                      turns again.
+//   Repeat: each orbit turns again; Return to word undoes any of them.
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
