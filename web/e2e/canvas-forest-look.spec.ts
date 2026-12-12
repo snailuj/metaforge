@@ -29,7 +29,8 @@ test('a lit route paints its grounds, and a word off the route is dimmer than on
       expect([r.on.lit, r.off.lit], where).toEqual([true, false])
       expect(r.off.labelOpacity, where).toBeLessThan(r.on.labelOpacity)
       expect(r.on.max, where).toBeGreaterThan(200)
-      expect(r.off.max, where).toBeLessThan(r.on.max / 2)
+      // The off-path opacity is set by the readable-contrast floor in colours.ts (readableOpacity).
+      expect(r.off.max, where).toBeLessThan(r.on.max * 0.6)
     }
   }
 
