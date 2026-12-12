@@ -23,7 +23,7 @@
 
 import type { DrawEdge, DrawNode, Frame, GlowMethod, LabelBox, Layer, NodeKind } from '../frame'
 import { GROUND, LABEL_STYLES, SELECT_RING, type LabelKind, type MeasureText } from '../labels'
-import { FOREST_COLOURS, NODE_COLOURS, withAlpha } from '../colours'
+import { FOREST_COLOURS, NODE_COLOURS, labelColour, withAlpha } from '../colours'
 
 /** An offscreen surface for a pre-drawn glow. */
 export interface SpriteTarget {
@@ -424,8 +424,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       c.stroke()
       drawText(c, n, x, y, w, h, n.colour, false)
     } else {
-      const colour = n.kind === 'forest-hop' ? (n.lit ? FOREST_COLOURS.endpoint : FOREST_COLOURS.hopLabel) : n.colour
-      drawText(c, n, x, y, w, h, colour, true)
+      drawText(c, n, x, y, w, h, labelColour(n.kind, n.colour, n.lit), true)
     }
     if (n.pressed && LABEL_STYLES[n.kind].pill) {
       // Dark on the gold pill, light on the dark plate: either way unlike the gold selection ring.
