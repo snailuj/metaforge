@@ -7,12 +7,31 @@
 // and hovers are answered by pick and pickEdge against the last frame drawn.
 //
 // Rest when settled: an animation frame is asked for only while something moves
-// (the layout ticks, the camera flies, a direction key is held, sparks or a fade
-// run). Otherwise a change asks for one frame and the canvas rests. An unjudged
-// link's flicker changes only when a spell ends, so a timer wakes the loop then;
-// a new spell may throw a spark, as the old renderer's emitParticle did, which
-// keeps the loop running until it reaches the end of its line (SPARK_MS). A
-// pointer move is picked against the last frame and draws only on a change.
+// (the layout ticks, the camera flies, a direction key is held, a fade runs, or
+// forest motion runs). Otherwise a change asks for one frame and the canvas
+// rests. An unjudged link's flicker changes only when a spell ends, so a timer
+// wakes the loop then, for one frame. A pointer move is picked against the last
+// frame and draws only on a change.
+//
+// Forest motion (the dots on judged forest lines, and the sparks a new flicker
+// spell may throw, as the old renderer's emitParticle did) runs for
+// MOTION_QUIET_MS after the last change, then settles, so a phone can rest.
+//   MOVING   the dots run at full speed; a new spell may throw a spark, which runs
+//            its line once (SPARK_MS).
+//   EASING   the quiet window is over: the dots slow to a stop over MOTION_EASE_MS
+//            (frame.ts, motionRate); no new spark is thrown; one in flight runs on.
+//   SETTLED  the dots stay where they stopped. The loop rests once the last spark
+//            lands; an unjudged link's flicker still draws one frame a spell.
+//   any + change -> MOVING at full speed, the quiet window restarted. A change is
+//            the forest shown or hidden, the graph (new forest lines), the lit
+//            paths, the selection, the hovered word or line, or the camera.
+//            Logged when it wakes EASING or SETTLED.
+//   MOVING + MOTION_QUIET_MS with no change -> EASING.
+//   EASING + MOTION_EASE_MS with no change  -> SETTLED. Logged.
+//   SETTLED + flicker spell ends -> SETTLED: one frame, the dots unmoved, no spark.
+//   any + any other redraw, or a pointer move that changes no hover -> unchanged.
+//   Reduced motion has no forest motion: judged lines draw no dots, unjudged ones
+//   draw still dots, and no spark is thrown.
 //
 // STATE MACHINE (input.ts holds the approved pointer, tap, key and wheel machines)
 //
@@ -79,7 +98,10 @@ import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
 import { createCamera, fitDistance, flyTo, look, move, resize, step, type Camera, type Vec3 } from '@/graph/camera'
-import { buildFrame, flickerKey, isVisible, SPARK_MS, type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod } from '@/graph/frame'
+import {
+  buildFrame, flickerKey, isVisible, motionRate, motionRun, MOTION_QUIET_MS, SPARK_MS,
+  type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod,
+} from '@/graph/frame'
 import { placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
 import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/render/quality'
@@ -130,7 +152,7 @@ const defaultDeps = (): CanvasGraphDeps => ({
   random: Math.random,
 })
 
-/** A line with sparks moving along it, so the picture changes every frame. */
+/** A line whose dots or sparks move, so the picture changes every frame. Settled dots have no speed. */
 const sparkles = (e: DrawEdge) => (e.particles > 0 && e.particleSpeed > 0) || (e.sparks !== undefined && e.sparks.length > 0)
 
 const TAG = 'mf-force-graph'
@@ -281,6 +303,15 @@ export class MfForceGraph extends LitElement {
   private streamAt = -Infinity
   /** Wakes a resting loop when the next flicker spell ends. */
   private streamTimer: ReturnType<typeof setTimeout> | null = null
+  // Forest motion (see the header): when a change last woke it, how far the
+  // dots have run in ms at full speed, and whether the settle has been logged.
+  private motionWokeAt = -Infinity
+  private motionTime = 0
+  private motionSettled = true
+  /** Each thing that wakes forest motion, as the last frame saw it. */
+  private readonly motionSeen: Record<'graph' | 'forest' | 'lit' | 'selected' | 'hoverId' | 'hoverKey' | 'camera', unknown> = {
+    graph: null, forest: null, lit: null, selected: null, hoverId: null, hoverKey: null, camera: null,
+  }
   /** Something asked for a draw, not only for a hover pick. */
   private drawWanted = false
   private forestFrameTimers: ReturnType<typeof setTimeout>[] = []
@@ -761,14 +792,16 @@ export class MfForceGraph extends LitElement {
     const flight = step(this.camera, now)
     this.camera = flight.camera
     moving ||= flight.moving
-    moving = this.stepStream(now) || moving
     this.updateGhostFades(layoutStepped)
     if (this.hoverDirty) this.resolveHover()
+    // Before the flicker step, so a spark a change allows is thrown in the same frame.
+    this.stepMotion(now, dt)
+    moving = this.stepStream(now) || moving
 
     // The lowest rung drops the glow only while the picture moves: a still
     // picture is drawn once, so it can afford sprite glow.
     const glow = !moving && this.quality.glow === 'off' ? 'sprite' : this.quality.glow
-    const frame = this.layout ? buildFrame(this.fillFrameInput(this.layout, now, glow)) : { time: now, nodes: [], edges: [], glow }
+    const frame = this.layout ? buildFrame(this.frameInputAt(this.layout, now, glow)) : { time: now, nodes: [], edges: [], glow }
     placeLabels(frame, layer.measure, this.hoverId, { viewport: { width: this.camera.width, height: this.camera.height } })
     const t1 = this.d.now()
     layer.draw(frame)
@@ -817,13 +850,15 @@ export class MfForceGraph extends LitElement {
     return false
   }
 
-  /** Add the sparks this step threw, and forget any that ran out or whose link is no longer unjudged. */
+  /** Add the sparks this step threw, unless forest motion is settling, and forget any that ran out or whose link is no longer unjudged. */
   private keepSparks(thrown: readonly GraphLink[], now: number): void {
     for (const [key, times] of this.sparks) {
       const running = this.spells.has(key) ? times.filter(t => now - t < SPARK_MS) : []
       if (running.length > 0) this.sparks.set(key, running)
       else this.sparks.delete(key)
     }
+    // Past the quiet window no new spark is thrown; one in flight runs on.
+    if (now - this.motionWokeAt >= MOTION_QUIET_MS) return
     for (const link of thrown) {
       const key = flickerKey(link)
       const times = this.sparks.get(key)
@@ -844,6 +879,47 @@ export class MfForceGraph extends LitElement {
       this.streamTimer = null
       this.requestDraw()
     }, Math.max(0, at - now))
+  }
+
+  /** Restart the quiet window if anything forest motion answers to has changed
+   *  since the last frame, then run the dots' clock on by this frame's share. */
+  private stepMotion(now: number, dt: number): void {
+    if (this.motionSourcesChanged()) {
+      if (this.activeForest && motionRate(now - this.motionWokeAt) < 1) console.debug(`[${TAG}] forest motion wakes`)
+      this.motionWokeAt = now
+      this.motionSettled = false
+    }
+    const since = now - this.motionWokeAt
+    this.motionTime += motionRun(since) - motionRun(since - dt)
+    if (!this.motionSettled && motionRate(since) === 0) {
+      this.motionSettled = true
+      if (this.activeForest) console.debug(`[${TAG}] forest motion settled`, { quietMs: MOTION_QUIET_MS })
+    }
+  }
+
+  /** True when a thing that wakes forest motion differs from what the last frame saw; the record is brought up to date. */
+  private motionSourcesChanged(): boolean {
+    const seen = this.motionSeen
+    const changed = seen.graph !== this.graphData || seen.forest !== this.activeForest || seen.lit !== this.forestLit
+      || seen.selected !== this.forestSelectedId || seen.hoverId !== this.hoverId || seen.hoverKey !== this.hoverKey
+      || seen.camera !== this.camera
+    if (!changed) return false
+    seen.graph = this.graphData
+    seen.forest = this.activeForest
+    seen.lit = this.forestLit
+    seen.selected = this.forestSelectedId
+    seen.hoverId = this.hoverId
+    seen.hoverKey = this.hoverKey
+    seen.camera = this.camera
+    return true
+  }
+
+  /** The frame's input, with the dots' clock and how fast it runs now. */
+  private frameInputAt(layout: GraphLayout, now: number, glow: GlowMethod): FrameInput {
+    const input = this.fillFrameInput(layout, now, glow)
+    input.motionTime = this.motionTime
+    input.motionRate = motionRate(now - this.motionWokeAt)
+    return input
   }
 
   private clearStreamTimer(): void {

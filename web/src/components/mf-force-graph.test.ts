@@ -3,7 +3,7 @@ import type { GraphData } from '@/graph/types'
 import { FOREST_FADE_MS, FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
-import { SPARK_MS } from '@/graph/frame'
+import { MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS } from '@/graph/frame'
 
 vi.mock('@/lib/strings', () => ({
   getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
@@ -666,8 +666,8 @@ describe('Rest-Draws-Only-On-Change', () => {
     expect(flickers).toBeGreaterThanOrEqual(3)
     expect(flickers).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
 
-    // Judged, the link sparks every frame while the forest is open, as today; no
-    // flicker wake-up is left armed.
+    // Judged, the link's dots run until forest motion settles (Forest-Motion-Settles);
+    // no flicker wake-up is left armed.
     m.el.graphData = judging('kept')
     await m.el.updateComplete
     screen(m, clock, 200)
@@ -903,5 +903,202 @@ describe('Dropped-Words-Fade', () => {
     for (let k = 1; k < seen.length; k++) expect(seen[k]).toBeLessThanOrEqual(seen[k - 1])
     expect(seen[seen.length - 1]).toBe(0)
     expect(m.frames.pending).toBe(0)
+  })
+})
+
+// Rule: forest motion (the dots on judged lines, and new sparks) runs for
+// MOTION_QUIET_MS after the last change, then eases to a stop. Once settled the
+// graph asks for no frames and the dots stay where they stopped; a change to the
+// forest shown, its lines, the lit paths, the selection, the hover or the camera
+// wakes it, and nothing else does.
+describe('Forest-Motion-Settles', () => {
+  const SETTLE_MS = MOTION_QUIET_MS + MOTION_EASE_MS
+  const dots = (mm: Mounted) => mm.el.__test_frame!.edges.find(e => e.particles > 0)!
+  const FULL = 1 / SPARK_MS
+  /** fire with a second judged line, as a forest grows. */
+  const grown = (): GraphData => {
+    const g = judging('kept')
+    return {
+      nodes: [...g.nodes, { id: 'ash', word: 'ash', relationType: 'metaphor', val: 2, order: 1 }],
+      links: [...g.links, {
+        source: 'fire', target: 'ash', relationType: 'metaphor', order: 1,
+        metaphor: { grounds: ['grey'], pathKeys: [], forestSource: 'fire', forestTarget: 'ash', stream: 'kept' },
+      }],
+    }
+  }
+
+  /** fire with its judged line on path p, so lighting p lights it. */
+  const onPath = (): GraphData => {
+    const g = judging('kept')
+    g.links[3].metaphor!.pathKeys = ['p']
+    return g
+  }
+
+  /** Mounted with a judged line on path p, run until it rests: settled, the baseline every wake starts from. */
+  async function settled(): Promise<Mounted> {
+    const mm = await mountCanvasGraph({ graphData: onPath(), forest: streamOnly() as never }, { settle: false })
+    mm.frames.runUntilIdle()
+    expect(dots(mm).particleSpeed).toBe(0)
+    return mm
+  }
+
+  it('runs the dots for the quiet window and the ease, then asks for no frame, with the dots held where they stopped', async () => {
+    m = await mountCanvasGraph({ graphData: judging('kept'), forest: streamOnly() as never }, { settle: false })
+    const start = m.clock.t
+    m.frames.run(2)
+    const early = dots(m)
+    expect(early.particleSpeed).toBeCloseTo(FULL, 12)
+    m.frames.run(1)
+    expect(dots(m).particleAt).not.toBe(early.particleAt)
+    m.frames.runUntilIdle()
+    expect(m.clock.t - start).toBeGreaterThanOrEqual(SETTLE_MS)
+    expect(m.clock.t - start).toBeLessThan(SETTLE_MS + 100)
+    const still = dots(m)
+    expect(still.particleSpeed).toBe(0)
+    const [asked, draws] = [m.frames.requested, m.drawn.draws]
+    m.clock.t += 60_000
+    vi.advanceTimersByTime(60_000)
+    expect([m.frames.requested, m.drawn.draws]).toEqual([asked, draws])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('eases to a stop: each step along the line is no longer than the last, and the last before rest is tiny', async () => {
+    m = await mountCanvasGraph({ graphData: judging('kept'), forest: streamOnly() as never }, { settle: false })
+    const steps: number[] = []
+    let last = -1
+    for (let ran = 0; m.frames.pending && ran < 2000; ran++) {
+      m.frames.run(1)
+      const at = dots(m).particleAt!
+      if (last >= 0) steps.push((at - last + 1) % 1)
+      last = at
+    }
+    const full = 16 * FULL
+    expect(steps[5]).toBeCloseTo(full, 9)
+    const easing = steps.slice(steps.findIndex(d => d < full - 1e-9))
+    expect(easing.length).toBeGreaterThan(MOTION_EASE_MS / 16 - 3)
+    for (let k = 1; k < easing.length; k++) expect(easing[k]).toBeLessThanOrEqual(easing[k - 1] + 1e-12)
+    expect(easing[easing.length - 1]).toBeLessThan(full / 100)
+  })
+
+  const wakes: Array<[string, (mm: Mounted) => Promise<void>]> = [
+    ['the forest shown', async mm => {
+      mm.el.forestVisible = false
+      await mm.el.updateComplete
+      mm.frames.runUntilIdle()
+      mm.clock.t += SETTLE_MS * 2
+      mm.el.forestVisible = true
+      await mm.el.updateComplete
+    }],
+    ['new forest lines arriving', async mm => {
+      mm.el.graphData = grown()
+      await mm.el.updateComplete
+    }],
+    ['a path lit', async mm => {
+      mm.el.forestLit = new Set(['p'])
+      await mm.el.updateComplete
+    }],
+    ['a path unlit', async mm => {
+      mm.el.forestLit = new Set(['p'])
+      await mm.el.updateComplete
+      mm.frames.runUntilIdle()
+      expect(mm.frames.pending).toBe(0)
+      mm.el.forestLit = null
+      await mm.el.updateComplete
+    }],
+    ['a selection change', async mm => {
+      mm.el.forestSelectedId = 'spark'
+      await mm.el.updateComplete
+    }],
+    ['a hover change', async mm => {
+      const at = screenOf(mm.el, 'blaze')
+      pointer(mm.stage, 'pointermove', at.x, at.y)
+    }],
+    ['a camera move', async mm => {
+      mm.stage.focus()
+      mm.stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w', bubbles: true }))
+      mm.frames.run(3)
+      mm.stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW', key: 'w', bubbles: true }))
+    }],
+  ]
+
+  it.each(wakes)('wakes on %s, at full speed, and settles again a quiet window and an ease later', async (_name, wake) => {
+    m = await settled()
+    const before = dots(m).particleAt
+    await wake(m)
+    const woke = m.clock.t
+    expect(m.frames.pending).toBe(1)
+    m.frames.run(2)
+    expect(dots(m).particleSpeed).toBeCloseTo(FULL, 12)
+    expect(dots(m).particleAt).not.toBe(before)
+    m.frames.runUntilIdle()
+    expect(m.clock.t - woke).toBeGreaterThanOrEqual(SETTLE_MS - 64)
+    expect(m.clock.t - woke).toBeLessThan(SETTLE_MS + 100)
+    expect(dots(m).particleSpeed).toBe(0)
+  })
+
+  it('stays settled through a redraw for any other reason, and a pointer move that changes nothing', async () => {
+    m = await settled()
+    const at = dots(m).particleAt
+    const draws = m.drawn.draws
+    m.el.hiddenRarities = new Set(['rare'])
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(m.drawn.draws).toBe(draws + 1) // the baseline is real: it drew
+    pointer(m.stage, 'pointermove', 5, 5)
+    m.frames.runUntilIdle()
+    expect([dots(m).particleAt, dots(m).particleSpeed]).toEqual([at, 0])
+    expect(m.frames.pending).toBe(0)
+  })
+
+  /** A 60 Hz screen for `ms`: the clock and timers move 16 ms, then any frame asked for runs. Returns how many ran. */
+  function screen(mm: Mounted, clock: { t: number }, ms: number): number {
+    let ran = 0
+    for (let t = 0; t < ms; t += 16) {
+      clock.t += 16
+      vi.advanceTimersByTime(16)
+      if (mm.frames.pending) {
+        mm.frames.run(1)
+        ran++
+      }
+    }
+    return ran
+  }
+
+  it('lets an unjudged line flicker after settling, one frame a spell, without moving the dots', async () => {
+    const clock = { t: 5000 }
+    // ash is judged; spark is still being judged, and flickers.
+    const data: GraphData = { nodes: grown().nodes, links: [...fire.links, judging('pending').links[3], grown().links[4]] }
+    // Every roll 0.5: spells of 160 ms, and no spark.
+    m = await mountCanvasGraph({ graphData: data, forest: streamOnly() as never }, { settle: false, deps: { now: () => clock.t, random: () => 0.5 } })
+    screen(m, clock, SETTLE_MS + 500)
+    const at = dots(m).particleAt
+    expect(dots(m).particleSpeed).toBe(0)
+    const ran = screen(m, clock, 1000)
+    expect(ran).toBeGreaterThanOrEqual(3)
+    expect(ran).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
+    expect([dots(m).particleAt, dots(m).particleSpeed]).toEqual([at, 0])
+  })
+
+  it('throws no spark once the quiet window ends, and lets one in flight run its line', async () => {
+    const clock = { t: 5000 }
+    // Every roll 0.1: every new spell throws a spark.
+    m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { settle: false, deps: { now: () => clock.t, random: () => 0.1 } })
+    const woke = clock.t
+    const record = (m.el as unknown as { sparks: Map<string, number[]> }).sparks
+    let lastThrow = -Infinity
+    const watch = (ms: number) => {
+      for (let t = 0; t < ms; t += 16) {
+        screen(m!, clock, 16)
+        for (const times of record.values()) lastThrow = Math.max(lastThrow, ...times)
+      }
+    }
+    watch(MOTION_QUIET_MS - 200)
+    // The baseline is real: sparks were thrown all through the window.
+    expect(lastThrow).toBeGreaterThan(woke + MOTION_QUIET_MS - 400)
+    watch(200 + SPARK_MS + 300)
+    expect(lastThrow).toBeLessThan(woke + MOTION_QUIET_MS)
+    const sparksNow = m.el.__test_frame!.edges.find(e => e.flicker !== undefined)?.sparks ?? []
+    expect(sparksNow).toEqual([])
+    expect(screen(m, clock, 1000)).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
   })
 })
