@@ -47,11 +47,11 @@ graph-relation-hyponym = Hyponyms
 graph-relation-hypernym = Hypernyms
 graph-relation-similar = Similar
 
-## Graph navigation (Re-Centre and Undo)
-recentre-button = Re-centre on { $word }
-recentre-failed = Couldn’t re-centre on “{ $word }”. Try again in a moment.
+## Graph navigation (Build around a word, and Undo)
+recentre-button = Build around { $word }
+recentre-failed = Couldn’t build around “{ $word }”. Try again in a moment.
 undo-action = Undo
-undo-recentred = Re-centred on { $word }
+undo-recentred = Built around { $word }
 undo-started-over = Started afresh at { $word }
 
 ## Canvas graph (the mf-canvas-graph renderer)

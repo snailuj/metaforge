@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { FluentBundle, FluentResource } from '@fluent/bundle'
+import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 import type { LookupResult } from '@/types/api'
 
 // Mock the API client module
@@ -1890,5 +1892,27 @@ describe('MfApp browse graph', () => {
     await el.updateComplete
     expect(el.shadowRoot!.querySelector('mf-error-banner')?.message).toBe('graph-load-failed')
     expect(error).toHaveBeenCalled()
+  })
+})
+
+// Rule: the button that rebuilds the graph around a word reads as building,
+// never as moving the view back. Its label avoids "centre" and shares no word
+// with the Return button, and its failure and undo messages name the same action.
+describe('Rebuild-Reads-Apart-From-Return', () => {
+  const bundle = new FluentBundle('en-GB', { useIsolating: false })
+  bundle.addResource(new FluentResource(ftl))
+  const say = (id: string) => bundle.formatPattern(bundle.getMessage(id)!.value!, { word: 'blaze' })
+  const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z]+/).filter(w => w && w !== 'blaze'))
+
+  it('names the rebuild in plain words, apart from Return, in the button and both of its messages', () => {
+    expect(say('recentre-button')).toBe('Build around blaze')
+    expect(say('recentre-failed')).toBe('Couldn’t build around “blaze”. Try again in a moment.')
+    expect(say('undo-recentred')).toBe('Built around blaze')
+    const back = words(say('graph-return'))
+    expect([...words(say('recentre-button'))].filter(w => back.has(w))).toEqual([])
+    for (const id of ['recentre-button', 'recentre-failed', 'undo-recentred']) {
+      expect(say(id), id).not.toMatch(/cent(re|er)|return|back/i)
+      expect(say(id), id).toMatch(/\bbuil[dt] around\b/i)
+    }
   })
 })
