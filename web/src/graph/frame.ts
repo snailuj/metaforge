@@ -13,7 +13,7 @@
 //   linkColor (rgba string)              -> DrawEdge.colour (hex) and DrawEdge.opacity
 //   linkOpacity(0.6)                     -> folded into DrawEdge.opacity
 //   linkWidth                            -> DrawEdge.width (the accessor's number, now flat CSS pixels)
-//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed (per millisecond; the library's is per 60 Hz frame)
+//   linkDirectionalParticles / Speed     -> DrawEdge.particles / .particleSpeed (per millisecond; the library's is per 60 Hz frame) and .particleAt
 //   linkDirectionalArrowLength           -> DrawEdge.arrow (likewise flat CSS pixels)
 //   linkThreeObject (ground label)       -> DrawEdge.label (the grounds, one row each) and .groundAt (where they hang)
 //   the flicker map behind linkColor     -> DrawEdge.flicker
@@ -133,10 +133,12 @@ export interface DrawEdge {
   lit: boolean
   /** Arrowhead length toward `b`, flat CSS pixels, not scaled by perspective; 0 for none. */
   arrow: number
-  /** Sparks along the line from `a` to `b`; 0 for none. */
+  /** Dots along the line from `a` to `b`; 0 for none. */
   particles: number
-  /** Share of the line each spark travels per millisecond; 0 holds them still. */
+  /** Share of the line each dot travels per millisecond now; 0 holds them still. The owner reads it to know the picture moves. */
   particleSpeed: number
+  /** How far the dots have run, as a share of the line: dot k of n sits at (k + 0.5) / n plus this, wrapped. Absent or 0 for evenly spaced dots. */
+  particleAt?: number
   /** Current brightness, 0 to 1, of a link still being judged: multiply it into `opacity`. Absent on every other link. */
   flicker?: number
   /** Single sparks the flicker threw along a link still being judged, as the share of the line each has run from `a` toward `b`, 0 to 1. Absent when none is in flight. */
@@ -201,6 +203,10 @@ export interface FrameInput {
   flicker?: ReadonlyMap<string, number>
   /** When each spark the flicker threw was thrown, on the `time` clock, by `flickerKey`. Each runs its line once, in SPARK_MS. */
   sparks?: ReadonlyMap<string, readonly number[]>
+  /** The clock the dots on forest lines run on, ms (motionRun): it keeps pace with `time` while forest motion runs, slows as it settles and stops once settled. Absent means `time`. */
+  motionTime?: number
+  /** How fast `motionTime` runs now, 0 to 1 (motionRate): 0 once forest motion has settled, which holds every dot still. Absent means 1. */
+  motionRate?: number
   reducedMotion?: boolean
   /** The word a tap or click is waiting on (the double-click window); null or absent for none. */
   pressedId?: string | null
@@ -231,6 +237,34 @@ const PARTICLE_SPEED = 0.0045 * 60 / 1000
 export const SPARK_MS = 1 / PARTICLE_SPEED
 const STILL_DOTS = 6
 const ARROW_LENGTH = 3.5
+
+/** How long forest motion runs at full speed after the last change, ms. */
+export const MOTION_QUIET_MS = 6000
+/** How long the dots then take to ease to a stop, ms. */
+export const MOTION_EASE_MS = 1200
+
+/** How far through the ease forest motion is `t` ms after the last change: 0 until the quiet window ends, 1 once it has settled. */
+const easeShare = (t: number) => Math.min(1, Math.max(0, (t - MOTION_QUIET_MS) / MOTION_EASE_MS))
+
+/**
+ * How fast forest motion runs `t` ms after the last change, 0 to 1: full
+ * through the quiet window, then a cosine ease that starts and ends with no
+ * jolt, then still. Before the change (t < 0) it is full.
+ */
+export function motionRate(t: number): number {
+  return (1 + Math.cos(Math.PI * easeShare(t))) / 2
+}
+
+/**
+ * How far forest motion has run `t` ms after the last change, in ms at full
+ * speed: the sum of motionRate up to `t`, so a clock moved by the difference
+ * between two readings never jumps.
+ */
+export function motionRun(t: number): number {
+  const u = easeShare(t)
+  if (u === 0) return t
+  return MOTION_QUIET_MS + (MOTION_EASE_MS * (u + Math.sin(Math.PI * u) / Math.PI)) / 2
+}
 
 type Emphasis = 'lit' | 'dim' | 'normal'
 type Fade = 'recede' | 'dim' | 'lit' | null
@@ -268,6 +302,21 @@ interface Scene {
   /** Null when nothing is lit. */
   litSet: ReadonlySet<string> | null
   reducedMotion: boolean
+  /** The dots' speed now, and how far they have run as a share of a line (FrameInput.motionRate and .motionTime). */
+  dotSpeed: number
+  dotsAt: number
+}
+
+function sceneOf(input: FrameInput): Scene {
+  const run = (input.motionTime ?? input.time) * PARTICLE_SPEED
+  return {
+    input,
+    forest: input.forest ?? null,
+    litSet: input.lit && input.lit.size > 0 ? input.lit : null,
+    reducedMotion: input.reducedMotion ?? false,
+    dotSpeed: PARTICLE_SPEED * (input.motionRate ?? 1),
+    dotsAt: run - Math.floor(run),
+  }
 }
 
 /** Share of a dropped mark's fade still to run at `time`: 1 when it starts, 0 when it is gone. */
@@ -379,10 +428,12 @@ interface LineLook {
   alpha: number
   width: number
   particles: number
+  particleSpeed: number
+  particleAt: number
   flicker: number | undefined
   emphasis: Emphasis
 }
-const lineLook: LineLook = { colour: DEFAULT_NODE_COLOUR, alpha: 0.15, width: 1, particles: 0, flicker: undefined, emphasis: 'normal' }
+const lineLook: LineLook = { colour: DEFAULT_NODE_COLOUR, alpha: 0.15, width: 1, particles: 0, particleSpeed: 0, particleAt: 0, flicker: undefined, emphasis: 'normal' }
 
 /** The look of a forest line: lit, dimmed, unjudged (flickering), dropped (fading) or kept. */
 function forestLineLook(link: GraphLink, m: MetaphorLinkInfo, s: Scene, look: LineLook): void {
@@ -394,6 +445,8 @@ function forestLineLook(link: GraphLink, m: MetaphorLinkInfo, s: Scene, look: Li
     if (s.reducedMotion) {
       look.alpha = 0.45
       look.particles = STILL_DOTS
+      look.particleSpeed = 0
+      look.particleAt = 0
     } else {
       look.colour = FOREST_COLOURS.spark
       look.alpha = 1
@@ -413,6 +466,8 @@ function lineLookOf(link: GraphLink, sourceId: string, targetId: string, s: Scen
   look.alpha = 0.15
   look.width = 1
   look.particles = 0
+  look.particleSpeed = s.dotSpeed
+  look.particleAt = s.dotsAt
   look.flicker = undefined
   look.emphasis = 'normal'
   const m = link.metaphor
@@ -495,7 +550,8 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
     lit,
     arrow: s.reducedMotion && m ? ARROW_LENGTH : 0,
     particles: look.particles,
-    particleSpeed: s.reducedMotion && m?.stream === 'pending' ? 0 : PARTICLE_SPEED,
+    particleSpeed: look.particleSpeed,
+    particleAt: look.particleAt,
     flicker: look.flicker,
     sparks: sparksAlong(link, s),
   }
@@ -503,8 +559,8 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
 
 export function buildFrame(input: FrameInput): Frame {
   const { nodes, links, layout, filters, camera, time } = input
-  const forest = input.forest ?? null
-  const s: Scene = { input, forest, litSet: input.lit && input.lit.size > 0 ? input.lit : null, reducedMotion: input.reducedMotion ?? false }
+  const s = sceneOf(input)
+  const forest = s.forest
 
   const project = projector(camera)
   const pos = layout.positions()
