@@ -1270,6 +1270,37 @@ describe('Forest-Motion-Settles', () => {
     expect(dots(m).particleSpeed).toBe(0)
   })
 
+  it('reads reduced motion once, at setup: turned on while settled it changes nothing until the graph is set up again', async () => {
+    m = await settled()
+    const [before, asked] = [dots(m).particleAt, m.frames.requested]
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    try {
+      m.clock.t += 60_000
+      vi.advanceTimersByTime(60_000)
+      expect(m.frames.requested).toBe(asked)
+      expect(dots(m).particleAt).toBe(before)
+      // Added back, the new setup reads it: the judged line draws no dots, and the graph rests.
+      m.el.remove()
+      document.body.appendChild(m.el)
+      await m.el.__test_ready
+      await m.el.updateComplete
+      m.frames.runUntilIdle()
+      expect(m.el.__test_frame!.edges.some(e => e.particles > 0)).toBe(false)
+      expect(m.frames.pending).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    // Turned off again, the next setup's new camera wakes the dots, and they settle.
+    m.el.remove()
+    document.body.appendChild(m.el)
+    await m.el.__test_ready
+    await m.el.updateComplete
+    m.frames.run(2)
+    expect(dots(m).particleSpeed).toBeCloseTo(FULL, 12)
+    m.frames.runUntilIdle()
+    expect(dots(m).particleSpeed).toBe(0)
+  })
+
   it('an orbit drag wakes settled forest motion, and it settles again afterwards', async () => {
     m = await settled()
     const before = dots(m).particleAt

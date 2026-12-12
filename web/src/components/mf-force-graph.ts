@@ -32,6 +32,10 @@
 //   any + any other redraw, or a pointer move that changes no hover -> unchanged.
 //   Reduced motion has no forest motion: judged lines draw no dots, unjudged ones
 //   draw still dots, and no spark is thrown.
+//   any + reduced motion turned on or off -> unchanged until the next setup, which
+//            reads it once. Harmless while SETTLED: no frame is asked for and the
+//            dots stay still. Added back, on: no dots on judged lines, the loop
+//            rests; off: the new camera wakes it -> MOVING.
 //
 // STATE MACHINE (input.ts holds the approved pointer, tap, key and wheel machines)
 //
