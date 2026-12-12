@@ -389,7 +389,7 @@ describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and 
   it('sits an unjudged label at 0.75 and fades a dropped one with its mark, over any dimming', () => {
     const lit = new Set(['x']) // none of the three is on a lit path, so each would otherwise dim
     const label = (time: number, id: string) => build({ lit, time }).nodes.find(n => n.id === id)!.labelOpacity
-    expect(label(0, 'b')).toBe(0.48) // kept: dims to the faintest its endpoint white reads at 4.5:1
+    expect(label(0, 'b')).toBe(0.49) // kept: dims to the faintest its endpoint white reads at 4.5:1 on its halo and the stage
     expect(label(0, 'a')).toBe(0.75) // unjudged: overrides dim, as the stylesheet does
     expect(build({}).nodes.find(n => n.id === 'a')!.labelOpacity).toBe(0.75)
     const seen = [400 - FOREST_FADE_MS, 400 - FOREST_FADE_MS / 2, 400 - FOREST_FADE_MS / 4, 400].map(t => label(t, 'c'))
@@ -745,8 +745,8 @@ describe('Forest-Looks-The-Same: a ghost\'s label keeps its own fade, as the old
       expect(label('litGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g, 3)
       // Unjudged words are off every lit path, so with one lit they dim, as the old inline opacity dimmed them.
       expect(label('pendGhost', { ghostFades: fades })).toBeCloseTo(g, 3)
-      // 0.6: the faintest the hop label colour reads at 4.5:1.
-      expect(label('pendGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g * 0.6, 3)
+      // 0.61: the faintest the hop label colour reads at 4.5:1 on its halo and the stage.
+      expect(label('pendGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g * 0.61, 3)
       expect(label('fadeGhost', { ghostFades: fades, time: 300 - FOREST_FADE_MS / 2 })).toBeCloseTo(0.5, 3)
     }
     // A word that is not a ghost keeps the stylesheet's 0.75 while unjudged.

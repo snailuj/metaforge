@@ -69,29 +69,45 @@ const linear = (v: number) => {
 }
 const luminance = ([r, g, b]: readonly number[]) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 
-/** WCAG contrast of `hex` painted at `alpha` over `under`, blended as the canvas blends it, against `under` itself. */
-function contrastOver(hex: string, alpha: number, under: string): number {
-  const fg = rgbOf(hex)
-  const bg = rgbOf(under)
-  const a = luminance(fg.map((v, i) => bg[i] + (v - bg[i]) * alpha))
-  const b = luminance(bg)
+/** The halo stroked under a label (--colour-forest-label-bg), at the label's own opacity. */
+export const LABEL_HALO = { colour: '#0a1624', alpha: 0.86 } as const
+
+type Rgb = readonly number[]
+const blend = (fg: Rgb, bg: Rgb, alpha: number) => fg.map((v, i) => bg[i] + (v - bg[i]) * alpha)
+const ratio = (x: Rgb, y: Rgb) => {
+  const [a, b] = [luminance(x), luminance(y)]
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+/**
+ * WCAG contrast of a label in `hex` at `alpha`, as the canvas paints it: the
+ * halo is stroked at `alpha` over the stage and the text filled at `alpha` over
+ * the halo. The worse of the text against the halo round it and against the
+ * bare stage, which shows 2 px from the glyph where the halo ends.
+ */
+function labelContrast(hex: string, alpha: number): number {
+  const stage = rgbOf(STAGE_BACKGROUND)
+  const halo = blend(rgbOf(LABEL_HALO.colour), stage, LABEL_HALO.alpha * alpha)
+  const glyph = blend(rgbOf(hex), halo, alpha)
+  return Math.min(ratio(glyph, halo), ratio(glyph, stage))
 }
 
 const readable = new Map<string, number>()
 
 /**
  * The faintest a label in `hex` can be painted, in hundredths, and still meet
- * TEXT_CONTRAST against the stage; 1 when even full strength falls short. The
- * halo or plate behind a label is darker than the stage in every channel, so
- * the bare stage is the worst case. Worked out once per colour.
+ * TEXT_CONTRAST against both the halo and the bare stage; 1 when even full
+ * strength falls short. The halo darkens the glyph a little, so against the
+ * stage it needs more strength than it would painted straight on the stage.
+ * An endpoint's text sits inside a plate darker than the halo, so this bound
+ * holds for it too. Worked out once per colour.
  */
 export function readableOpacity(hex: string): number {
   let alpha = readable.get(hex)
   if (alpha === undefined) {
     alpha = 1
     for (let h = 1; h < 100; h++) {
-      if (contrastOver(hex, h / 100, STAGE_BACKGROUND) >= TEXT_CONTRAST) {
+      if (labelContrast(hex, h / 100) >= TEXT_CONTRAST) {
         alpha = h / 100
         break
       }

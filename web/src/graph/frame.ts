@@ -356,8 +356,8 @@ function forestWordLook(info: ForestNodeInfo | undefined, central: boolean, s: S
 
 /**
  * A label's strength off the lit path ('dim') or behind a shown forest
- * ('recede'). Dimmed, it is the faintest its colour still reads against the
- * stage (readableOpacity); receded, halfway from there to full, so lighting a
+ * ('recede'). Dimmed, it is the faintest its colour still reads against its
+ * halo and the stage (readableOpacity); receded, halfway from there to full, so lighting a
  * path still dims it further.
  */
 function fadedLabel(fade: 'recede' | 'dim', look: WordLook): number {

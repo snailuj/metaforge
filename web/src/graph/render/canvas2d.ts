@@ -23,7 +23,7 @@
 
 import type { DrawEdge, DrawNode, Frame, GlowMethod, LabelBox, Layer, NodeKind } from '../frame'
 import { GROUND, LABEL_STYLES, SELECT_RING, type LabelKind, type MeasureText } from '../labels'
-import { FOREST_COLOURS, NODE_COLOURS, labelColour, withAlpha } from '../colours'
+import { FOREST_COLOURS, NODE_COLOURS, LABEL_HALO, labelColour, withAlpha } from '../colours'
 
 /** An offscreen surface for a pre-drawn glow. */
 export interface SpriteTarget {
@@ -52,7 +52,7 @@ const INK = {
   onGold: '#1a1a2e', // --colour-bg-primary
   text: '#e8e0d4', // --colour-text-primary
   plate: 'rgba(8, 18, 30, 0.94)', // --colour-forest-label-bg-strong
-  halo: 'rgba(10, 22, 36, 0.86)', // --colour-forest-label-bg
+  halo: withAlpha(LABEL_HALO.colour, LABEL_HALO.alpha), // --colour-forest-label-bg
   branchDim: 'rgba(92, 200, 224, 0.4)', // --colour-forest-branch-dim
   ground: '#9fd9e6', // --colour-forest-ground
 } as const
