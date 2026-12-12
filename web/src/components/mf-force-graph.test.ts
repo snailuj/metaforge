@@ -4,6 +4,7 @@ import { FOREST_FADE_MS, FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
 import { SPARK_MS } from '@/graph/frame'
+import { mulberry32 } from '@/lib/random'
 
 vi.mock('@/lib/strings', () => ({
   getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
@@ -239,7 +240,7 @@ describe('Return-To-Word', () => {
   it('flies back to the central word after free flight, and a second press ends in the same place', async () => {
     m = await mountCanvasGraph({ graphData: fire })
     pointer(m.stage, 'pointerdown', 400, 300)
-    pointer(m.stage, 'pointermove', 600, 380, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointermove', 600, 380, 'mouse', { buttons: 1, shiftKey: true })
     pointer(m.stage, 'pointerup', 600, 380)
     m.frames.runUntilIdle()
     expect(atCentre(m.el, 'fire')).toBe(false)
@@ -252,6 +253,77 @@ describe('Return-To-Word', () => {
     button(m.el)!.click()
     m.frames.runUntilIdle()
     expect(m.el.__test_frame!.nodes.map(n => [n.id, Math.round(n.x), Math.round(n.y)])).toEqual(once)
+  })
+})
+
+const sizeOf = (el: Mounted['el'], id: string) => el.__test_frame!.nodes.find(n => n.id === id)!.radius
+
+/** A drag of `steps` random moves from (x, y), released where it ends. Frames run after each move. */
+function randomDrag(mounted: Mounted, rand: () => number, kind: 'mouse' | 'touch' | 'pen', steps: number, extra: PointerEventInit = {}) {
+  let x = 200 + 400 * rand()
+  let y = 150 + 300 * rand()
+  pointer(mounted.stage, 'pointerdown', x, y, kind, extra)
+  for (let k = 0; k < steps; k++) {
+    x += (k === 0 ? 30 : 0) + 80 * (rand() - 0.5)
+    y += 80 * (rand() - 0.5)
+    pointer(mounted.stage, 'pointermove', x, y, kind, { buttons: 1, ...extra })
+    mounted.frames.runUntilIdle()
+  }
+  pointer(mounted.stage, 'pointerup', x, y, kind, extra)
+  mounted.frames.runUntilIdle()
+}
+
+// Rule: a drag turns the graph round the pivot word, so that word keeps its
+// screen point and size while the rest of the graph turns; Shift and a mouse or
+// pen drag turns the camera in place instead.
+describe('Drag-Turns-Round-The-Word', () => {
+  it('keeps the central word at the same screen point and size through many random drags, and turns the rest', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const rand = mulberry32(0xd4a6)
+    const kinds = ['mouse', 'touch', 'pen'] as const
+    const start = screenOf(m.el, 'fire')
+    const size = sizeOf(m.el, 'fire')
+    let turned = 0
+    for (let i = 0; i < 30; i++) {
+      const before = screenOf(m.el, 'blaze')
+      randomDrag(m, rand, kinds[i % 3], 6)
+      const after = screenOf(m.el, 'fire')
+      expect(after.x).toBeCloseTo(start.x, 6)
+      expect(after.y).toBeCloseTo(start.y, 6)
+      expect(sizeOf(m.el, 'fire')).toBeCloseTo(size, 6)
+      const blaze = m.el.__test_frame!.nodes.find(n => n.id === 'blaze')
+      if (!blaze || Math.hypot(blaze.x - before.x, blaze.y - before.y) > 1) turned++
+    }
+    expect(turned).toBeGreaterThan(20)
+  })
+
+  it('a drag to the right turns the graph like a turntable whose near side follows the pointer', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    // blaze sits level with fire, to its right, in the z = 0 plane: as the near side swings right it
+    // swings away, so it draws smaller and nearer the middle.
+    const before = { ...screenOf(m.el, 'blaze'), size: sizeOf(m.el, 'blaze') }
+    expect(before.x).toBeGreaterThan(VIEW.width / 2 + 10)
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 340, 300, 'mouse', { buttons: 1 })
+    m.frames.runUntilIdle()
+    expect(sizeOf(m.el, 'blaze')).toBeLessThan(before.size)
+    expect(screenOf(m.el, 'blaze').x).toBeLessThan(before.x - 1)
+  })
+
+  it('a Shift drag with a mouse or pen turns the camera in place, so the central word follows the pointer off its point', async () => {
+    for (const kind of ['mouse', 'pen'] as const) {
+      m?.el.remove()
+      m = await mountCanvasGraph({ graphData: fire })
+      const start = screenOf(m.el, 'fire')
+      pointer(m.stage, 'pointerdown', 300, 300, kind, { shiftKey: true })
+      pointer(m.stage, 'pointermove', 400, 300, kind, { buttons: 1, shiftKey: true })
+      pointer(m.stage, 'pointerup', 400, 300, kind, { shiftKey: true })
+      m.frames.runUntilIdle()
+      // One pixel's turn per pixel at the centre of the view: the word moves with the pointer, give or take perspective.
+      expect(screenOf(m.el, 'fire').x - start.x).toBeGreaterThan(98)
+      expect(screenOf(m.el, 'fire').x - start.x).toBeLessThan(103)
+      expect(screenOf(m.el, 'fire').y).toBeCloseTo(start.y, 6)
+    }
   })
 })
 

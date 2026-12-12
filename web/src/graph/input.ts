@@ -212,8 +212,10 @@
 // most two timers run (long press, tap wait). Nothing runs between events.
 
 export interface InputHandlers {
-  /** Turn the camera: `camera.look(cam, dYaw, dPitch)`. */
+  /** Turn the camera in place: `camera.look(cam, dYaw, dPitch)`. */
   look(dYaw: number, dPitch: number): void
+  /** Turn the graph round its pivot word: `camera.orbit(cam, pivot, dYaw, dPitch)`. */
+  orbit(dYaw: number, dPitch: number): void
   /** Shift the camera along its own axes: `camera.move(cam, forward, right, up)`. */
   move(forward: number, right: number, up: number): void
   /** The mouse or pen is over the element at this point. Never fired for touch. */
@@ -237,8 +239,10 @@ export interface InputHandlers {
 }
 
 export interface InputOptions {
-  /** Radians of turn per CSS pixel dragged. */
+  /** Radians the camera turns in place per CSS pixel dragged with Shift. */
   lookSpeed?: number
+  /** Radians the graph turns round its pivot per CSS pixel dragged. */
+  orbitSpeed?: number
   /** Movement in world units per second while a direction key is held. */
   moveSpeed?: number
   /** World units per CSS pixel of wheel delta. */
@@ -268,6 +272,7 @@ export interface InputOptions {
 /** Used when the camera gives nothing usable; see `speedsFor`. */
 const LOOK_FALLBACK = 0.0018
 const SLIDE_FALLBACK = 0.2
+const ORBIT_FALLBACK = (2 * Math.PI) / 600
 
 /**
  * The look and slide speeds that make a drag follow the picture one to one:
@@ -279,18 +284,21 @@ const SLIDE_FALLBACK = 0.2
  * Anything unusable gives the fixed fallbacks. Hand the result to `setOptions`
  * whenever the viewport resizes.
  */
-export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number } {
-  if (!(fovDeg > 0 && fovDeg < 180)) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
+export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number; orbitSpeed: number } {
+  const fallback = { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK, orbitSpeed: ORBIT_FALLBACK }
+  if (!(fovDeg > 0 && fovDeg < 180)) return fallback
   const focal = heightPx / 2 / Math.tan((fovDeg * Math.PI) / 360)
   const lookSpeed = 1 / focal
   const slideSpeed = depth / focal
-  if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
-  return { lookSpeed, slideSpeed }
+  if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return fallback
+  // The old graph's orbit controls: a drag the height of the view turns the graph once round.
+  return { lookSpeed, slideSpeed, orbitSpeed: (2 * Math.PI) / heightPx }
 }
 
 // Defaults are first guesses: how the controls feel is for the player to judge.
 const DEFAULTS: Required<InputOptions> = {
   lookSpeed: LOOK_FALLBACK,
+  orbitSpeed: ORBIT_FALLBACK,
   moveSpeed: 60,
   wheelSpeed: 0.1,
   pinchSpeed: 0.4,
@@ -315,8 +323,8 @@ interface Tracked {
   startY: number
 }
 
-// `rejoined`: the one finger left after a pinch. It may look again, but is never a tap or a long press.
-type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'rejoined' | 'spent'
+// `rejoined`: the one finger left after a pinch. It may drag again, but is never a tap or a long press.
+type PointerState = 'idle' | 'pressed' | 'dragging' | 'pinching' | 'rejoined' | 'spent'
 
 /** The detach function, which also carries `tick`. */
 export type InputHandle = (() => void) & {
@@ -454,7 +462,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     // A new primary pointer means the gesture before it is over, whatever id it had: Chromium
     // gives every touch a new id, so a lost up is never met again by id.
     if (pointers.has(e.pointerId) || (e.isPrimary && [...pointers.values()].some(p => p.type === e.pointerType))) dropAll()
-    if ((state === 'pressed' || state === 'looking' || state === 'rejoined') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
+    if ((state === 'pressed' || state === 'dragging' || state === 'rejoined') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
       track(e)
       stopLongPress()
       state = 'pinching'
@@ -477,6 +485,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     }
   }
 
+  /** A drag turns the graph round its pivot, which follows the pointer. Shift on a mouse or pen
+   *  move turns the camera in place instead; touch has no Shift to give. */
+  const drag = (type: string, dx: number, dy: number, shift: boolean) => {
+    if (shift && type !== 'touch') handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
+    else handlers.orbit(dx * o.orbitSpeed, -dy * o.orbitSpeed)
+  }
+
   const onMove = (e: PointerEvent) => {
     let p = pointers.get(e.pointerId)
     // A mouse or pen moving with no button down has lost its up: end the press, with no tap.
@@ -495,14 +510,14 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     p.y = e.clientY
     if (state === 'pressed' || state === 'rejoined') {
       if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) <= slopFor(p.type)) return
-      state = 'looking'
+      state = 'dragging'
       stopLongPress()
       // The word under the pointer is about to move away; do not leave it lit.
       endHover()
       // The whole distance since the press, so the slop costs the player nothing.
-      handlers.look(-(e.clientX - p.startX) * o.lookSpeed, (e.clientY - p.startY) * o.lookSpeed)
-    } else if (state === 'looking') {
-      handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
+      drag(p.type, e.clientX - p.startX, e.clientY - p.startY, e.shiftKey)
+    } else if (state === 'dragging') {
+      drag(p.type, dx, dy, e.shiftKey)
     } else if (state === 'pinching') {
       const now = measure()
       // Each axis keeps its own baseline, which moves only when the axis does: a pinch does not
@@ -572,7 +587,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       return
     }
     // A ctrl-click on macOS is a press and a menu: the menu wins, so the press must not tap.
-    if (state === 'pressed' || state === 'looking') dropAll()
+    if (state === 'pressed' || state === 'dragging') dropAll()
     const [x, y] = local(e.clientX, e.clientY)
     if (handlers.context?.(x, y)) e.preventDefault()
   }

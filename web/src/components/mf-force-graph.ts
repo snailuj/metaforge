@@ -78,7 +78,7 @@ import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/gr
 import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
-import { createCamera, fitDistance, flyTo, look, move, resize, step, type Camera, type Vec3 } from '@/graph/camera'
+import { createCamera, fitDistance, flyTo, look, move, orbit, resize, step, type Camera, type Vec3 } from '@/graph/camera'
 import { buildFrame, flickerKey, isVisible, SPARK_MS, type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod } from '@/graph/frame'
 import { placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
@@ -388,6 +388,7 @@ export class MfForceGraph extends LitElement {
     stage.addEventListener('pointermove', this.notePointer, { capture: true })
     this.input = attachInput(stage, {
       look: (dYaw, dPitch) => this.setCamera(look(this.camera, dYaw, dPitch)),
+      orbit: (dYaw, dPitch) => this.orbitBy(dYaw, dPitch),
       move: (forward, right, up) => this.setCamera(move(this.camera, forward, right, up)),
       hover: (x, y) => this.hoverAt({ x, y }),
       hoverEnd: () => this.hoverAt(null),
@@ -587,6 +588,13 @@ export class MfForceGraph extends LitElement {
   private scheduleForestFraming(): void {
     this.forestFrameTimers.forEach(clearTimeout)
     this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => this.flyHome(FIT_FLY_MS), ms))
+  }
+
+  /** Turn the graph round the central word, read where it is now: physics may have moved it. */
+  private orbitBy(dYaw: number, dPitch: number): void {
+    const at: Vec3 = { x: 0, y: 0, z: 0 }
+    if (this.centralId === null || !this.positionOf({ id: this.centralId }, at)) return
+    this.setCamera(orbit(this.camera, at, dYaw, dPitch))
   }
 
   private setCamera(camera: Camera): void {
