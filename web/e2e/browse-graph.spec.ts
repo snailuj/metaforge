@@ -89,3 +89,60 @@ test('the graph paints and a clicked word sends mf-node-select', async ({ page }
   expect(errors).toEqual([])
   expect(grading).toEqual([])
 })
+
+// Rule: a drag turns the graph round the central word, so its label stays at its
+// screen point while the labels of the words round it move.
+test('dragging the canvas leaves the central word\'s label in place and moves another word\'s', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', err => errors.push(String(err)))
+  await stubApi(page)
+  await page.goto('/#/word/patience')
+  await expect(page.locator('mf-app mf-force-graph')).toHaveCount(1)
+
+  type Box = { x: number; y: number }
+  /** Every drawn label's top left in the last frame, by word, once two reads 300 ms apart agree. */
+  const stillLabels = () => page.evaluate(async () => {
+    const el = document.querySelector('mf-app')!.shadowRoot!.querySelector('mf-force-graph') as unknown as {
+      __test_frame?: { nodes: { id: string; labelBox: { x: number; y: number } | null }[] }
+    }
+    const read = () => new Map((el.__test_frame?.nodes ?? []).flatMap(n => (n.labelBox ? [[n.id, { x: n.labelBox.x, y: n.labelBox.y }] as const] : [])))
+    const before = read()
+    await new Promise(r => setTimeout(r, 300))
+    const after = read()
+    if (!after.has('patience') || after.size < 3 || after.size !== before.size) return null
+    for (const [id, b] of after) {
+      const a = before.get(id)
+      if (!a || Math.hypot(a.x - b.x, a.y - b.y) > 0.5) return null
+    }
+    return Object.fromEntries(after)
+  })
+  let before: Record<string, Box> | null = null
+  await expect.poll(async () => (before = await stillLabels()), { timeout: 20000 }).not.toBeNull()
+
+  // A point on the canvas itself, clear of any panel, a quarter of the way in from the left.
+  const start = await page.evaluate(() => {
+    const app = document.querySelector('mf-app')!.shadowRoot!
+    const el = app.querySelector('mf-force-graph')!
+    const r = el.getBoundingClientRect()
+    for (const fx of [0.25, 0.35, 0.5, 0.65]) {
+      const x = r.left + r.width * fx
+      const y = r.top + r.height * 0.6
+      if (app.elementFromPoint(x, y) === el) return { x, y }
+    }
+    return null
+  })
+  expect(start).not.toBeNull()
+  await page.mouse.move(start!.x, start!.y)
+  await page.mouse.down()
+  await page.mouse.move(start!.x + 120, start!.y + 40, { steps: 12 })
+  await page.mouse.up()
+
+  let after: Record<string, Box> | null = null
+  await expect.poll(async () => (after = await stillLabels()), { timeout: 20000 }).not.toBeNull()
+  const centre = [before!.patience, after!.patience]
+  expect(Math.abs(centre[1].x - centre[0].x)).toBeLessThan(1.5)
+  expect(Math.abs(centre[1].y - centre[0].y)).toBeLessThan(1.5)
+  const moved = Object.keys(after!).filter(id => id !== 'patience' && before![id] && Math.hypot(after![id].x - before![id].x, after![id].y - before![id].y) > 10)
+  expect(moved.length).toBeGreaterThan(0)
+  expect(errors).toEqual([])
+})
