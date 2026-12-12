@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, segmentProjector, type Segment, DEFAULT_FOV, flyTo, look, lookAt, move, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance } from './camera'
+import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -459,5 +459,184 @@ describe('fitDistance', () => {
     const d = fitDistance(cam, 100, 500)
     const focal = 100 / Math.tan((cam.fov * Math.PI) / 360)
     expect(d).toBeCloseTo((100 * focal) / 25, 6)
+  })
+})
+
+// Independent of orbit's own maths: where the camera stands from the pivot, and
+// which way it faces along the ground.
+const offset = (cam: Camera, pivot: Vec3) => ({ x: cam.x - pivot.x, y: cam.y - pivot.y, z: cam.z - pivot.z })
+const distance = (cam: Camera, pivot: Vec3) => Math.hypot(cam.x - pivot.x, cam.y - pivot.y, cam.z - pivot.z)
+/** Positive while the camera stands behind the pivot, measured along the way it faces on the ground. */
+const behind = (cam: Camera, pivot: Vec3) => {
+  const v = offset(cam, pivot)
+  return -(v.x * Math.sin(cam.yaw) - v.z * Math.cos(cam.yaw))
+}
+
+describe('Orbit-Keeps-The-Pivot: an orbit keeps the pivot word at the same screen point and the same distance from the camera', () => {
+  const r = mulberry32(0x0b17)
+  const within = (lo: number, hi: number) => lo + (hi - lo) * r()
+  const point = (spread: number) => ({ x: within(-spread, spread), y: within(-spread, spread), z: within(-spread, spread) })
+  const randomCam = () => createCamera({ ...point(200), yaw: within(-6, 6), pitch: within(-1.4, 1.4), width: within(300, 1400), height: within(300, 1000) })
+
+  it('holds the pivot still on screen and at its distance, over many random cameras, pivots and drags', () => {
+    let compared = 0
+    let clamped = 0
+    for (let i = 0; i < 2000; i++) {
+      let cam = randomCam()
+      // A pivot somewhere in view, not always at the centre.
+      const ahead = within(5, 300)
+      const aim = look(cam, within(-0.4, 0.4), within(-0.3, 0.3))
+      const fx = Math.cos(aim.pitch) * Math.sin(aim.yaw), fy = Math.sin(aim.pitch), fz = -Math.cos(aim.pitch) * Math.cos(aim.yaw)
+      const p = { x: cam.x + fx * ahead, y: cam.y + fy * ahead, z: cam.z + fz * ahead }
+      const before = project(cam, p.x, p.y, p.z, 1)
+      if (!before) continue
+      const d0 = distance(cam, p)
+      for (let k = 0; k < 5; k++) {
+        const dPitch = within(-2, 2)
+        const next = orbit(cam, p, within(-3, 3), dPitch)
+        if (Math.abs(next.pitch - cam.pitch - dPitch) > 1e-9) clamped++
+        cam = next
+        const after = project(cam, p.x, p.y, p.z, 1)!
+        expect(after).not.toBeNull()
+        expect(after.x).toBeCloseTo(before.x, 6)
+        expect(after.y).toBeCloseTo(before.y, 6)
+        expect(after.depth).toBeCloseTo(before.depth, 6)
+        expect(distance(cam, p)).toBeCloseTo(d0, 6)
+        compared++
+      }
+    }
+    expect(compared).toBeGreaterThan(5000)
+    // The limit cut many of the tilts short, and the pivot held there too.
+    expect(clamped).toBeGreaterThan(1000)
+  })
+
+  it('a turn alone swings the camera round the world\'s up axis through the pivot, and turns its facing by the same angle', () => {
+    let turned = 0
+    for (let i = 0; i < 500; i++) {
+      const cam = randomCam()
+      const p = point(300)
+      const dYaw = within(-3, 3)
+      const next = orbit(cam, p, dYaw, 0)
+      const a = offset(cam, p)
+      const b = offset(next, p)
+      expect(b.y).toBeCloseTo(a.y, 6)
+      expect(Math.hypot(b.x, b.z)).toBeCloseTo(Math.hypot(a.x, a.z), 6)
+      expect(next.yaw).toBeCloseTo(cam.yaw + dYaw, 12)
+      expect(next.pitch).toBe(cam.pitch)
+      // The bearing from the pivot to the camera turned by the same angle as the facing.
+      const swing = Math.atan2(Math.sin(Math.atan2(b.x, -b.z) - Math.atan2(a.x, -a.z) - dYaw), Math.cos(Math.atan2(b.x, -b.z) - Math.atan2(a.x, -a.z) - dYaw))
+      if (Math.hypot(a.x, a.z) > 1) {
+        expect(swing).toBeCloseTo(0, 6)
+        turned++
+      }
+    }
+    expect(turned).toBeGreaterThan(400)
+  })
+
+  it('a tilt alone with the pivot straight ahead changes the pitch by the tilt and raises or lowers the camera the opposite way', () => {
+    let tilted = 0
+    for (let i = 0; i < 500; i++) {
+      const p = point(200)
+      const cam = lookAt(createCamera({ ...point(200), yaw: within(-6, 6) }), p)
+      if (Math.abs(cam.pitch) > 1) continue
+      const dPitch = within(-0.4, 0.4)
+      const next = orbit(cam, p, 0, dPitch)
+      expect(next.pitch).toBeCloseTo(cam.pitch + dPitch, 12)
+      expect(next.yaw).toBe(cam.yaw)
+      // Looking up at the pivot means standing below it.
+      const v = offset(next, p)
+      expect(Math.asin(v.y / Math.hypot(v.x, v.y, v.z))).toBeCloseTo(-next.pitch, 6)
+      tilted++
+    }
+    expect(tilted).toBeGreaterThan(300)
+  })
+
+  it('turns the graph with the drag: a positive turn moves a word nearer than the pivot to the right and one beyond it to the left', () => {
+    for (let i = 0; i < 300; i++) {
+      const p = point(200)
+      const cam = lookAt(createCamera({ ...point(200), yaw: within(-6, 6), width: 800, height: 600 }), p)
+      const d = distance(cam, p)
+      if (d < 20 || Math.abs(cam.pitch) > 1.2) continue
+      const f = { x: (p.x - cam.x) / d, y: (p.y - cam.y) / d, z: (p.z - cam.z) / d }
+      const near = { x: cam.x + f.x * d * 0.5, y: cam.y + f.y * d * 0.5, z: cam.z + f.z * d * 0.5 }
+      const far = { x: cam.x + f.x * d * 1.5, y: cam.y + f.y * d * 1.5, z: cam.z + f.z * d * 1.5 }
+      const next = orbit(cam, p, 0.1, 0)
+      expect(project(next, near.x, near.y, near.z, 0)!.x).toBeGreaterThan(400 + 1)
+      expect(project(next, far.x, far.y, far.z, 0)!.x).toBeLessThan(400 - 1)
+    }
+  })
+
+  it('takes over from a guided move, and does not change the camera it was given', () => {
+    const cam = flyTo(createCamera(), { x: 50, y: 0, z: 0 }, 0, 900)
+    expect(cam.flight).not.toBeNull()
+    const copy = structuredClone(cam)
+    const next = orbit(cam, { x: 0, y: 0, z: 0 }, 0.2, 0.1)
+    expect(next.flight).toBeNull()
+    expect(cam).toEqual(copy)
+  })
+
+  it('changes nothing when the pivot or the drag is not a number', () => {
+    const cam = createCamera()
+    for (const [pivot, dYaw, dPitch] of [
+      [{ x: Number.NaN, y: 0, z: 0 }, 0.1, 0.1],
+      [{ x: 0, y: Infinity, z: 0 }, 0.1, 0.1],
+      [{ x: 0, y: 0, z: 0 }, Number.NaN, 0.1],
+      [{ x: 0, y: 0, z: 0 }, 0.1, -Infinity],
+    ] as const) {
+      expect(orbit(cam, pivot, dYaw, dPitch)).toBe(cam)
+    }
+  })
+})
+
+describe('Orbit-Stops-Over-The-Pivot: a tilt never takes the camera over the top or bottom of the pivot, and stops at the limit', () => {
+  const r = mulberry32(0x7117)
+  const within = (lo: number, hi: number) => lo + (hi - lo) * r()
+  const point = (spread: number) => ({ x: within(-spread, spread), y: within(-spread, spread), z: within(-spread, spread) })
+
+  it('keeps the camera on the same side of the pivot and inside the pitch limit, through many large random drags', () => {
+    let atLimit = 0
+    let steps = 0
+    for (let i = 0; i < 1000; i++) {
+      // Pivots anywhere, behind the camera included, off-centre and not.
+      const p = point(200)
+      let cam = createCamera({ ...point(200), yaw: within(-6, 6), pitch: within(-1.4, 1.4) })
+      const side = Math.sign(behind(cam, p))
+      if (Math.abs(behind(cam, p)) < 1e-3) continue
+      for (let k = 0; k < 8; k++) {
+        const before = cam
+        cam = orbit(cam, p, within(-1, 1), within(-3, 3))
+        expect(Math.sign(behind(cam, p))).toBe(side)
+        expect(Math.abs(cam.pitch)).toBeLessThanOrEqual(MAX_PITCH + 1e-12)
+        if (Math.abs(cam.pitch - before.pitch) < 1e-12 || Math.abs(cam.pitch) > MAX_PITCH - 1e-9) atLimit++
+        steps++
+      }
+    }
+    expect(steps).toBeGreaterThan(7000)
+    expect(atLimit).toBeGreaterThan(500)
+  })
+
+  it('stops a tilt toward the limit at the limit, takes only the part that fits, and lets a tilt back move away', () => {
+    const p = { x: 0, y: 0, z: 0 }
+    const start = lookAt(createCamera({ x: 0, y: 0, z: 100 }), p)
+    // Looking down from above, as far as the limit allows: a 2 radian tilt has only MAX_PITCH to give.
+    const top = orbit(start, p, 0, -2)
+    expect(top.pitch).toBeCloseTo(-MAX_PITCH, 12)
+    expect(top.y).toBeGreaterThan(99)
+    const stuck = orbit(top, p, 0, -0.5)
+    for (const k of ['x', 'y', 'z', 'yaw', 'pitch'] as const) expect(stuck[k]).toBeCloseTo(top[k], 9)
+    const back = orbit(top, p, 0, 0.5)
+    expect(back.pitch).toBeCloseTo(-MAX_PITCH + 0.5, 12)
+  })
+
+  it('with the pivot below the centre of the view, stops over the pivot before the pitch limit', () => {
+    const p = { x: 0, y: 0, z: 0 }
+    // The pivot sits 0.3 radians below the centre of the view.
+    const start = look(lookAt(createCamera({ x: 0, y: 0, z: 100 }), p), 0, 0.3)
+    const top = orbit(start, p, 0, -3)
+    // Straight over the pivot, less the margin, and not yet at the pitch limit.
+    const v = offset(top, p)
+    expect(Math.asin(v.y / Math.hypot(v.x, v.y, v.z))).toBeCloseTo(MAX_PITCH, 9)
+    expect(top.pitch).toBeGreaterThan(-MAX_PITCH + 0.2)
+    expect(behind(top, p)).toBeGreaterThan(0)
   })
 })
