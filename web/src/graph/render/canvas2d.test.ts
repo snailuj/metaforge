@@ -147,7 +147,8 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
   const byId = (f: Frame, id: string) => f.nodes.find(n => n.id === id)!
   // `pending`, `fading` and `ghost` reach the picture through `opacity`,
   // `labelOpacity` and label placement, which the frame and placeLabels set for
-  // them; the grounds on `DrawEdge.label` reach it through `labelRows`.
+  // them; the grounds on `DrawEdge.label` reach it through `labelRows`. The
+  // dots are drawn at `particleAt`; `particleSpeed` tells the owner they move.
   const changes: Change[] = [
     ['node x', f => { byId(f, 'common').x += 5 }],
     ['node y', f => { byId(f, 'common').y += 5 }],
@@ -178,7 +179,7 @@ describe('Canvas-Draws-The-Frame: a change to any drawn field changes the pictur
     ['edge lit', f => { f.edges[6].lit = true }],
     ['edge arrow', f => { f.edges[7].arrow = 0 }],
     ['edge particles', f => { f.edges[6].particles = 0 }],
-    ['edge particleSpeed', f => { f.edges[6].particleSpeed = 0.001 }],
+    ['edge particleAt', f => { f.edges[6].particleAt = 0.3 }],
     ['edge flicker', f => { f.edges[8].flicker = 0.9 }],
     ['edge labelBox', f => { f.edges[4].labelBox!.x += 10 }],
     ['edge labelRows', f => { f.edges[4].labelRows = ['other'] }],
@@ -274,26 +275,38 @@ describe('Canvas-Draws-The-Frame: each glow method does the work it names, and n
   })
 })
 
-describe('Canvas-Draws-The-Frame: time moves only sparks that have a speed, so a frame built for reduced motion holds still', () => {
-  // Under reduced motion buildFrame gives every spark a speed of 0 and no link a
-  // flicker (frame.test.ts, "holds an unjudged link still and dotted"); the layer
-  // must add no motion of its own.
-  const stillFrame = (measure: MeasureText, time: number) => {
+// Rule: the layer draws each dot where the frame puts it and adds no motion of
+// its own, so a frame draws the same at any time. buildFrame moves the dots by its
+// motion clock and holds them still once forest motion settles (frame.test.ts,
+// Forest-Motion-Settles).
+describe('Canvas-Draws-The-Frame: the dots sit where the frame puts them, so time alone moves nothing', () => {
+  const at = (measure: MeasureText, time: number, run?: number) => {
     const frame = richFrame(measure, 'full', time)
-    for (const e of frame.edges) {
-      e.particleSpeed = 0
-      delete e.flicker
-    }
+    for (const e of frame.edges) e.particleAt = run
     return frame
   }
 
-  it('draws a still frame the same at any time, and a moving one differently', () => {
+  it('draws a frame the same at any time', () => {
     const { layer, main } = mounted()
-    const still = drawLog(layer, main, stillFrame(layer.measure, 0))
+    const still = drawLog(layer, main, at(layer.measure, 0))
     expect(still.some(e => e[0] === 'arc')).toBe(true)
-    for (const time of [16, 1000, 98765.4]) expect(drawLog(layer, main, stillFrame(layer.measure, time))).toEqual(still)
-    const moving = (time: number) => JSON.stringify(drawLog(layer, main, richFrame(layer.measure, 'full', time)))
-    expect(moving(1000)).not.toBe(moving(1016))
+    for (const time of [16, 1000, 98765.4]) expect(drawLog(layer, main, at(layer.measure, time))).toEqual(still)
+  })
+
+  it('spaces n dots evenly from particleAt along the line, wrapping at the far end', () => {
+    const { layer, main } = mounted()
+    for (const run of [undefined, 0, 0.3, 0.9]) {
+      const frame = at(layer.measure, 1234, run)
+      const e = frame.edges[6]
+      expect(e.particles).toBe(2) // the baseline is real: the line has dots
+      const centres = drawLog(layer, main, frame).filter(c => c[0] === 'arc' && c[3] === 1.5).map(c => [c[1], c[2]] as number[])
+      for (let k = 0; k < e.particles; k++) {
+        const t0 = (k + 0.5) / e.particles + (run ?? 0)
+        const t = t0 - Math.floor(t0)
+        const want = [e.x1 + (e.x2 - e.x1) * t, e.y1 + (e.y2 - e.y1) * t]
+        expect(centres.some(([x, y]) => Math.abs(x - want[0]) < 1e-9 && Math.abs(y - want[1]) < 1e-9), `run ${run}, dot ${k}`).toBe(true)
+      }
+    }
   })
 })
 

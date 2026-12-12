@@ -342,7 +342,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
   }
 
   /** `alpha` is the line's strength now; `steady` is it without the flicker, which sparks ignore, as the old renderer's did. */
-  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, steady: number, time: number, method: GlowMethod): void {
+  function drawEdge(c: CanvasRenderingContext2D, e: DrawEdge, alpha: number, steady: number, method: GlowMethod): void {
     c.globalAlpha = alpha
     c.strokeStyle = e.colour
     c.lineWidth = e.width
@@ -378,8 +378,10 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       c.globalAlpha = Math.min(1, alpha * SPARK_BOOST)
       c.fillStyle = FOREST_COLOURS.spark
       c.beginPath()
+      // The frame says where the dots have run to; the layer adds no motion of its own.
+      const run = e.particleAt ?? 0
       for (let k = 0; k < e.particles; k++) {
-        const t0 = (k + 0.5) / e.particles + time * e.particleSpeed
+        const t0 = (k + 0.5) / e.particles + run
         const t = t0 - Math.floor(t0)
         const px = e.x1 + dx * t, py = e.y1 + dy * t
         c.moveTo(px + SPARK_RADIUS, py)
@@ -399,7 +401,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
         if (e.lit !== lit) continue
         const steady = e.opacity * (lit ? 1 : Math.min(endFade(nodes, e.a), endFade(nodes, e.b)))
         const alpha = steady * (e.flicker ?? 1)
-        if (alpha > 0) drawEdge(c, e, alpha, steady, frame.time, frame.glow)
+        if (alpha > 0) drawEdge(c, e, alpha, steady, frame.glow)
       }
     }
   }
