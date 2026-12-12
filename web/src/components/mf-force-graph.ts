@@ -256,6 +256,8 @@ export class MfForceGraph extends LitElement {
 
   private reach: Set<string> | null = null
   private centralId: string | null = null
+  /** The word a drag turns the graph round: the word last flown to. Null until the first flight. */
+  private pivotId: string | null = null
   private pendingFocus: string | null = null
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
@@ -357,6 +359,7 @@ export class MfForceGraph extends LitElement {
     this.phase = 'loading'
     // The first picture after any setup cuts to the central word.
     this.centralId = null
+    this.pivotId = null
     this.d = { ...defaultDeps(), ...this.deps }
     this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
     try {
@@ -550,6 +553,7 @@ export class MfForceGraph extends LitElement {
    *  not placed yet is aimed at the origin, where a fresh layout centres. */
   private flyToWord(id: string, durationMs: number): void {
     if (!this.layout) return
+    this.setPivot(id)
     const at: Vec3 = { x: 0, y: 0, z: 0 }
     if (!this.positionOf({ id }, at)) at.x = at.y = at.z = 0
     const distance = fitDistance(this.camera, this.reachFrom(at), forestFramePadding(this.viewportWidth))
@@ -590,10 +594,17 @@ export class MfForceGraph extends LitElement {
     this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => this.flyHome(FIT_FLY_MS), ms))
   }
 
-  /** Turn the graph round the central word, read where it is now: physics may have moved it. */
+  private setPivot(id: string): void {
+    if (id === this.pivotId) return
+    this.pivotId = id
+    console.debug(`[${TAG}] orbit pivot`, { id })
+  }
+
+  /** Turn the graph round the pivot word, read where it is now: physics may have moved it. */
   private orbitBy(dYaw: number, dPitch: number): void {
     const at: Vec3 = { x: 0, y: 0, z: 0 }
-    if (this.centralId === null || !this.positionOf({ id: this.centralId }, at)) return
+    const id = this.pivotId ?? this.centralId
+    if (id === null || !this.positionOf({ id }, at)) return
     this.setCamera(orbit(this.camera, at, dYaw, dPitch))
   }
 

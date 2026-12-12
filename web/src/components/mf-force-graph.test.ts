@@ -327,6 +327,92 @@ describe('Drag-Turns-Round-The-Word', () => {
   })
 })
 
+/** The word a drag turns round: it holds its screen point and size through random drags, and `other` moves. */
+function expectPivot(mounted: Mounted, id: string, other: string, seed: number) {
+  const rand = mulberry32(seed)
+  const start = screenOf(mounted.el, id)
+  const size = sizeOf(mounted.el, id)
+  const otherStart = screenOf(mounted.el, other)
+  for (let i = 0; i < 8; i++) {
+    randomDrag(mounted, rand, i % 2 ? 'touch' : 'mouse', 5)
+    expect(screenOf(mounted.el, id).x).toBeCloseTo(start.x, 6)
+    expect(screenOf(mounted.el, id).y).toBeCloseTo(start.y, 6)
+    expect(sizeOf(mounted.el, id)).toBeCloseTo(size, 6)
+  }
+  const moved = mounted.el.__test_frame!.nodes.find(n => n.id === other)
+  expect(!moved || Math.hypot(moved.x - otherStart.x, moved.y - otherStart.y) > 1).toBe(true)
+}
+
+// Rule: the word a drag turns round is the word the camera last flew to: the
+// central word at first, after Return and after a re-centre, and the word
+// focusNode flew to after that. Its place is read at each move.
+describe('Pivot-Is-The-Word-Flown-To', () => {
+  it('after focusNode, a drag turns round that word', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.el.focusNode('blaze')).toBe(true)
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'blaze')).toBe(true)
+    expectPivot(m, 'blaze', 'fire', 0x1)
+  })
+
+  it('a focusNode that waited for the layout turns round its word once the layout is built', async () => {
+    let build: () => void = () => {}
+    const gate = new Promise<void>(resolve => { build = resolve })
+    m = await mountCanvasGraph({ graphData: fire }, { gate })
+    expect(m.el.focusNode('ember')).toBe(true)
+    build()
+    await m.el.__test_ready
+    await m.el.updateComplete
+    m.frames.settle()
+    expectPivot(m, 'ember', 'fire', 0x2)
+  })
+
+  it('Return to word turns round the central word again', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('blaze')
+    m.frames.runUntilIdle()
+    m.el.shadowRoot!.querySelector<HTMLButtonElement>('button.return')!.click()
+    m.frames.runUntilIdle()
+    expectPivot(m, 'fire', 'blaze', 0x3)
+  })
+
+  it('a new central word is the pivot, even while the word flown to before is still in the graph', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('ember')
+    m.frames.runUntilIdle()
+    m.el.graphData = {
+      nodes: [
+        { id: 'blaze', word: 'blaze', relationType: 'central', val: 8, order: 0 },
+        { id: 'ember', word: 'ember', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+        { id: 'fire', word: 'fire', relationType: 'synonym', val: 4, rarity: 'common', order: 1 },
+      ],
+      links: [
+        { source: 'blaze', target: 'ember', relationType: 'synonym', order: 1 },
+        { source: 'blaze', target: 'fire', relationType: 'synonym', order: 1 },
+      ],
+    }
+    await m.el.updateComplete
+    m.frames.settle()
+    expectPivot(m, 'blaze', 'ember', 0x4)
+  })
+
+  it('reads the pivot where it is at each move, so a word the physics moved still holds still under a drag', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.focusNode('blaze')
+    m.frames.runUntilIdle()
+    // The physics carries blaze off the place it was flown to.
+    const i = m.layout.indexOf('blaze')
+    const p = m.layout.positions() as Float32Array
+    p[3 * i] += 12
+    p[3 * i + 1] -= 9
+    m.el.viewportWidth = m.el.viewportWidth + 1
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(atCentre(m.el, 'blaze')).toBe(false)
+    expectPivot(m, 'blaze', 'fire', 0x5)
+  })
+})
+
 // Rule: a physics module that will not load is logged and reaches the caller as
 // mf-graph-error; the element asks for no frames and shows no controls after it.
 describe('Load-Failure-Reaches-The-Caller', () => {
