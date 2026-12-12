@@ -90,6 +90,19 @@
 //
 // Pressed ring: input's TAP_WAIT names a point; the word there carries the pressed
 // ring until the wait ends.
+//
+// Drag pivot (the word input's orbit turns the graph round)
+//   CENTRAL  the central word: after setup, a new central word, Return to word
+//            and a forest framing, which all fly to it.
+//   WORD     the word focusNode last flew to. Presentation for both: the word a
+//            drag leaves at its screen point.
+//   any + a flight to a word        -> that word. Logged when it changes.
+//   any + orbit                     -> the camera turns round the pivot, read from the
+//                                      layout at that move, since physics moves words.
+//   WORD + orbit, word not in the layout -> CENTRAL, and turns round it. Logged once.
+//   any + orbit, no word placed     -> nothing, no frame. Logged once, until an orbit
+//                                      turns again.
+//   Repeat: each orbit turns again; Return to word undoes any of them.
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
@@ -97,7 +110,7 @@ import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/gr
 import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
-import { createCamera, fitDistance, flyTo, look, move, resize, step, type Camera, type Vec3 } from '@/graph/camera'
+import { createCamera, fitDistance, flyTo, look, move, orbit, resize, step, type Camera, type Vec3 } from '@/graph/camera'
 import {
   buildFrame, flickerKey, isVisible, motionRate, motionRun, MOTION_QUIET_MS, SPARK_MS,
   type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod,
@@ -278,6 +291,10 @@ export class MfForceGraph extends LitElement {
 
   private reach: Set<string> | null = null
   private centralId: string | null = null
+  /** The word a drag turns the graph round: the word last flown to. Null until the first flight. */
+  private pivotId: string | null = null
+  /** A drag found no word to turn round and said so; quiet until one turns. */
+  private orbitStalled = false
   private pendingFocus: string | null = null
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
@@ -388,6 +405,7 @@ export class MfForceGraph extends LitElement {
     this.phase = 'loading'
     // The first picture after any setup cuts to the central word.
     this.centralId = null
+    this.pivotId = null
     this.d = { ...defaultDeps(), ...this.deps }
     this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
     try {
@@ -419,6 +437,7 @@ export class MfForceGraph extends LitElement {
     stage.addEventListener('pointermove', this.notePointer, { capture: true })
     this.input = attachInput(stage, {
       look: (dYaw, dPitch) => this.setCamera(look(this.camera, dYaw, dPitch)),
+      orbit: (dYaw, dPitch) => this.orbitBy(dYaw, dPitch),
       move: (forward, right, up) => this.setCamera(move(this.camera, forward, right, up)),
       hover: (x, y) => this.hoverAt({ x, y }),
       hoverEnd: () => this.hoverAt(null),
@@ -580,6 +599,7 @@ export class MfForceGraph extends LitElement {
    *  not placed yet is aimed at the origin, where a fresh layout centres. */
   private flyToWord(id: string, durationMs: number): void {
     if (!this.layout) return
+    this.setPivot(id)
     const at: Vec3 = { x: 0, y: 0, z: 0 }
     if (!this.positionOf({ id }, at)) at.x = at.y = at.z = 0
     const distance = fitDistance(this.camera, this.reachFrom(at), forestFramePadding(this.viewportWidth))
@@ -618,6 +638,35 @@ export class MfForceGraph extends LitElement {
   private scheduleForestFraming(): void {
     this.forestFrameTimers.forEach(clearTimeout)
     this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => this.flyHome(FIT_FLY_MS), ms))
+  }
+
+  private setPivot(id: string): void {
+    if (id === this.pivotId) return
+    this.pivotId = id
+    console.debug(`[${TAG}] orbit pivot`, { id })
+  }
+
+  /** Where the pivot word is now. A pivot that has left the graph gives way to the central word. */
+  private pivotAt(out: Vec3): boolean {
+    const id = this.pivotId ?? this.centralId
+    if (id !== null && this.positionOf({ id }, out)) return true
+    const central = this.centralId
+    if (central === null || id === central || !this.positionOf({ id: central }, out)) return false
+    console.debug(`[${TAG}] orbit pivot left the graph; turning round the central word`, { gone: id, id: central })
+    this.pivotId = central
+    return true
+  }
+
+  /** Turn the graph round the pivot word, read where it is now: physics may have moved it. */
+  private orbitBy(dYaw: number, dPitch: number): void {
+    const at: Vec3 = { x: 0, y: 0, z: 0 }
+    if (!this.pivotAt(at)) {
+      if (!this.orbitStalled) console.debug(`[${TAG}] orbit: no word placed yet; the drag turns nothing`, { pivot: this.pivotId ?? this.centralId })
+      this.orbitStalled = true
+      return
+    }
+    this.orbitStalled = false
+    this.setCamera(orbit(this.camera, at, dYaw, dPitch))
   }
 
   private setCamera(camera: Camera): void {

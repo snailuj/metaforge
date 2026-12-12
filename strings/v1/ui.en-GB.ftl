@@ -56,7 +56,7 @@ undo-started-over = Started afresh at { $word }
 
 ## Canvas graph (the mf-canvas-graph renderer)
 graph-label = Word graph
-graph-keys = Drag to look around. Move with W, A, S and D or the arrow keys. Hold Shift and press an arrow key to turn. Every word is also listed in the panel.
+graph-keys = Drag to turn the graph around the current word. Move with W, A, S and D or the arrow keys. Hold Shift and drag, or hold Shift and press an arrow key, to look around. Every word is also listed in the panel.
 graph-return = Return to { $word }
 graph-load-failed = The graph could not load. Reload the page to try again.
 

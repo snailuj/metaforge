@@ -1,27 +1,33 @@
 // Input: turns pointer, wheel and key events on one element into intents, and
 // nothing else. It never calls pick or the camera. The component wires each
-// intent: `look` and `move` go to camera.ts, `select`, `activate`, `copy`,
-// `hover` and `context` go through pick(frame, x, y) to today's events.
+// intent: `look`, `orbit` and `move` go to camera.ts (the component picks the
+// word `orbit` turns round), `select`, `activate`, `copy`, `hover` and `context`
+// go through pick(frame, x, y) to today's events.
 //
 // Coordinates in intents are CSS pixels from the element's top left, the same
-// space as Frame. Angles are radians (camera.look), distances are world units
-// (camera.move).
+// space as Frame. Angles are radians (camera.look, camera.orbit), distances are
+// world units (camera.move).
 //
 // The element must have `tabindex` (keys act only while it has focus) and
 // `touch-action: none` (or the browser takes touch drags for scrolling). A press
 // on the element focuses it. Reduced motion needs nothing here: every intent
-// is the player's own continuous input, and the guided move a double click
+// is the player's own continuous input (a drag follows the pointer, with no
+// inertia after it), and the guided move a double click
 // starts is the camera's to cut short. So there is no reducedMotion option.
 //
 // CONTROLS
 // Approved: the rows of the table in docs/plans/2026-11-19-canvas-graph-switch.md,
-// "Free flight, effects and grade mode", copied as written.
+// "Free flight, effects and grade mode", copied as written. Its drag cells changed on
+// 12 December (the first item below).
 //
-//   | Input | Look around | Move | Other |
-//   | Mouse and keys | Drag | W A S D or arrow keys, wheel for forward and back | Double click a word to fly to it |
-//   | Touch | One-finger drag | Pinch for forward and back, two-finger drag to slide sideways | Tap a word to select, double tap to fly to it |
+//   | Input | Turn the graph | Look around | Move | Other |
+//   | Mouse and keys | Drag, round the word last flown to | Shift and drag | W A S D or arrow keys, wheel for forward and back | Double click a word to fly to it |
+//   | Touch | One-finger drag, round the word last flown to | None | Pinch for forward and back, two-finger drag to slide sideways | Tap a word to select, double tap to fly to it |
 //
 // Added to that table, and where each came from:
+//   - The Turn the graph column, and Shift with a drag to look around: a drag turned the camera
+//     in place until 12 December. Source: the user's request that day ("with the old graph,
+//     this rotated the graph around the centered word") and the coordinator's rulings.
 //   - Right click copies a word. Source: the plan's build-step row Pick-Matches-The-Picture
 //     ("click, double click, right-click, long-press to copy"), which keeps today's right click.
 //   - Long press copies a word (touch and pen). Source: the plan's review table, row Touch copy.
@@ -31,7 +37,7 @@
 //     Source: the designer's ruling, pending the user's call. It is its own commit, to revert.
 //   - A trackpad pinch (a wheel with ctrl) moves forward and back, five times as far as a
 //     plain wheel, and a sideways wheel delta slides sideways. Source: the coordinator's ruling.
-//   - After a pinch, the finger left looks again, from a fresh slop. Source: the designer's ruling.
+//   - After a pinch, the finger left drags again, from a fresh slop. Source: the designer's ruling.
 //
 // STATE MACHINE
 // Four small machines run side by side. They share no state, except that a
@@ -43,14 +49,15 @@
 //     PRESSED   one pointer down, still inside the slop. Touch and pen run the
 //               long-press timer. Presentation: none yet (the press has no
 //               effect until it resolves).
-//     LOOKING   one pointer down and past the slop. Every move emits look.
+//     DRAGGING  one pointer down and past the slop. Every move emits the drag: orbit,
+//               or look for a mouse or pen move with Shift held (machine 1a).
 //     PINCHING  two touch pointers down. Every move emits move: change in finger
 //               spread gives forward, change in midpoint gives right and up. Each of
 //               the three axes has its own baseline and sends nothing until it has
 //               changed by `deadZone` (2 px), so a pinch does not drift sideways and
 //               a slide does not creep forward; slow movement still adds up.
-//     REJOINED  the one finger left after a pinch. It looks again once it has moved
-//               `touchSlop` from where the pinch ended (look covers that whole
+//     REJOINED  the one finger left after a pinch. It drags again once it has moved
+//               `touchSlop` from where the pinch ended (the drag covers that whole
 //               distance), but is never a tap or a long press. A new touch makes
 //               another pinch.
 //     SPENT     a long press fired. The finger is ignored until it lifts.
@@ -58,7 +65,7 @@
 //   events and transitions
 //     pointerdown, mouse button 0 or touch or pen, new pointer id
 //       IDLE                      -> PRESSED. Capture the pointer, focus the element.
-//       PRESSED, LOOKING or REJOINED -> PINCHING if both pointers are touch: stop
+//       PRESSED, DRAGGING or REJOINED -> PINCHING if both pointers are touch: stop
 //                                    the long-press timer, drop any tap, take
 //                                    fresh baselines so nothing jumps. A mouse or
 //                                    pen second pointer, or a different pointer
@@ -71,14 +78,14 @@
 //     pointerdown, mouse button 1 or 2 -> ignored. Right click arrives as contextmenu.
 //     pointermove, tracked pointer
 //       PRESSED, inside slop      -> PRESSED, nothing.
-//       PRESSED, past slop        -> LOOKING. Stop the long-press timer. hoverEnd, so
+//       PRESSED, past slop        -> DRAGGING. Stop the long-press timer. hoverEnd, so
 //                                    the word under the pointer is not left lit as it
-//                                    moves away. Emit look for the whole distance since
-//                                    the press.
-//       LOOKING                   -> LOOKING, look(delta since last move).
+//                                    moves away. Emit the drag for the whole distance
+//                                    since the press.
+//       DRAGGING                  -> DRAGGING, the drag for the delta since the last move.
 //       PINCHING                  -> PINCHING, move(spread, midpoint deltas).
 //       REJOINED, inside slop     -> REJOINED, nothing. Past `touchSlop` from where the
-//                                    pinch ended: LOOKING, with look for that whole distance.
+//                                    pinch ended: DRAGGING, with the drag for that whole distance.
 //       SPENT                     -> SPENT, nothing.
 //     pointermove, tracked mouse or pen with no button down (its up was lost)
 //                                 -> as pointercancel (no tap), then as an untracked move.
@@ -89,7 +96,7 @@
 //     pointerup, tracked pointer
 //       PRESSED                   -> IDLE. A tap: see machine 2, unless the point is
 //                                    outside the element, which is no click on it.
-//       LOOKING                   -> IDLE. No intent: a drag never selects.
+//       DRAGGING                  -> IDLE. No intent: a drag never selects.
 //       PINCHING                  -> REJOINED (the other finger is still down).
 //       REJOINED                  -> IDLE; no tap.
 //       SPENT                     -> IDLE; no tap.
@@ -97,7 +104,7 @@
 //                                    element, else hoverEnd if one was showing. Release
 //                                    the capture.
 //     pointercancel, lostpointercapture (tracked pointer, still down)
-//       PRESSED, LOOKING          -> IDLE. Nothing is emitted: no tap, no copy.
+//       PRESSED, DRAGGING         -> IDLE. Nothing is emitted: no tap, no copy.
 //       PINCHING                  -> REJOINED (the other finger is still down).
 //       REJOINED, SPENT           -> IDLE; no tap.
 //     pointerup or pointercancel on the window, tracked pointer
@@ -116,6 +123,18 @@
 //                                    false. If it is false, stays PRESSED and the
 //                                    lift is an ordinary tap.
 //       any other state           -> cannot fire (the timer is stopped on leaving PRESSED).
+//
+// 1a. The drag (what each move that emits one sends; no state of its own)
+//     touch, or mouse or pen with shiftKey false on this move
+//                  -> orbit(dx * orbitSpeed, -dy * orbitSpeed). The graph turns round the
+//                     pivot word and its near side follows the pointer; the pivot keeps its
+//                     screen point. A drag the height of the view is one full turn.
+//     mouse or pen with shiftKey true on this move
+//                  -> look(-dx * lookSpeed, dy * lookSpeed). The camera turns in place.
+//     Shift is read from each move, so pressing or releasing it mid-drag switches between
+//     turning the graph and looking from that move on, as Shift does for held arrows. Each
+//     move goes to one of the two, so no pixel is lost or counted twice. Touch ignores
+//     shiftKey (a hardware keyboard can set it): touch has no look-around.
 //
 // 2. Tap machine (a click or tap versus a double click or double tap)
 //   states
@@ -186,9 +205,10 @@
 //                     times as far on deltaY. A line delta counts 16 px and a page
 //                     delta the element's height.
 //
-// Options: defaults are first guesses. `lookSpeed` and `slideSpeed` should follow the
-// camera (`speedsFor(height, fov, depth)`: 1 / focal and depth / focal); the component
-// passes them to `setOptions` on the handle at start and on every resize.
+// Options: defaults are first guesses. `lookSpeed`, `slideSpeed` and `orbitSpeed` should
+// follow the camera (`speedsFor(height, fov, depth)`: 1 / focal, depth / focal and
+// 2 pi / height); the component passes them to `setOptions` on the handle at start
+// and on every resize.
 //
 // Right click and the browser's own long-press menu
 //   contextmenu from a mouse        -> context(x, y); preventDefault if it returns true.
@@ -197,12 +217,15 @@
 //                                      it from the same long press that already copied.
 //
 // Repeated gestures
-//   tap, tap: a double (above). double, double: each flies again, the camera restarts
-//   its move. long press, long press and right click, right click: each copies again;
+//   drag, drag: each turns the graph again from where the camera is. A drag and the same
+//   drag back return the camera to where it was, unless the tilt limit cut one short or
+//   the pivot word moved in between. tap, tap: a double (above). double, double: each
+//   flies again, the camera restarts its move. long press, long press and right click, right click: each copies again;
 //   the clipboard is overwritten with the same word. A wheel or key repeat moves again.
 //
 // Undo: every intent moves the camera or selects; the "Return to word" button is
-// the inverse of any camera move and selecting elsewhere is the inverse of select.
+// the inverse of any camera move (and makes the central word the pivot again), and
+// selecting elsewhere is the inverse of select.
 // `copy` replaces the clipboard and has no inverse; it is harmless.
 //
 // Cost: a pointer, wheel or key event is O(1). A pointer event or a tap reads the
@@ -212,8 +235,10 @@
 // most two timers run (long press, tap wait). Nothing runs between events.
 
 export interface InputHandlers {
-  /** Turn the camera: `camera.look(cam, dYaw, dPitch)`. */
+  /** Turn the camera in place: `camera.look(cam, dYaw, dPitch)`. */
   look(dYaw: number, dPitch: number): void
+  /** Turn the graph round its pivot word: `camera.orbit(cam, pivot, dYaw, dPitch)`. */
+  orbit(dYaw: number, dPitch: number): void
   /** Shift the camera along its own axes: `camera.move(cam, forward, right, up)`. */
   move(forward: number, right: number, up: number): void
   /** The mouse or pen is over the element at this point. Never fired for touch. */
@@ -237,8 +262,10 @@ export interface InputHandlers {
 }
 
 export interface InputOptions {
-  /** Radians of turn per CSS pixel dragged. */
+  /** Radians the camera turns in place per CSS pixel dragged with Shift. */
   lookSpeed?: number
+  /** Radians the graph turns round its pivot per CSS pixel dragged. */
+  orbitSpeed?: number
   /** Movement in world units per second while a direction key is held. */
   moveSpeed?: number
   /** World units per CSS pixel of wheel delta. */
@@ -268,6 +295,7 @@ export interface InputOptions {
 /** Used when the camera gives nothing usable; see `speedsFor`. */
 const LOOK_FALLBACK = 0.0018
 const SLIDE_FALLBACK = 0.2
+const ORBIT_FALLBACK = (2 * Math.PI) / 600
 
 /**
  * The look and slide speeds that make a drag follow the picture one to one:
@@ -279,18 +307,21 @@ const SLIDE_FALLBACK = 0.2
  * Anything unusable gives the fixed fallbacks. Hand the result to `setOptions`
  * whenever the viewport resizes.
  */
-export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number } {
-  if (!(fovDeg > 0 && fovDeg < 180)) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
+export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number; orbitSpeed: number } {
+  const fallback = { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK, orbitSpeed: ORBIT_FALLBACK }
+  if (!(fovDeg > 0 && fovDeg < 180)) return fallback
   const focal = heightPx / 2 / Math.tan((fovDeg * Math.PI) / 360)
   const lookSpeed = 1 / focal
   const slideSpeed = depth / focal
-  if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK }
-  return { lookSpeed, slideSpeed }
+  if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return fallback
+  // The old graph's orbit controls: a drag the height of the view turns the graph once round.
+  return { lookSpeed, slideSpeed, orbitSpeed: (2 * Math.PI) / heightPx }
 }
 
 // Defaults are first guesses: how the controls feel is for the player to judge.
 const DEFAULTS: Required<InputOptions> = {
   lookSpeed: LOOK_FALLBACK,
+  orbitSpeed: ORBIT_FALLBACK,
   moveSpeed: 60,
   wheelSpeed: 0.1,
   pinchSpeed: 0.4,
@@ -315,8 +346,8 @@ interface Tracked {
   startY: number
 }
 
-// `rejoined`: the one finger left after a pinch. It may look again, but is never a tap or a long press.
-type PointerState = 'idle' | 'pressed' | 'looking' | 'pinching' | 'rejoined' | 'spent'
+// `rejoined`: the one finger left after a pinch. It may drag again, but is never a tap or a long press.
+type PointerState = 'idle' | 'pressed' | 'dragging' | 'pinching' | 'rejoined' | 'spent'
 
 /** The detach function, which also carries `tick`. */
 export type InputHandle = (() => void) & {
@@ -454,7 +485,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     // A new primary pointer means the gesture before it is over, whatever id it had: Chromium
     // gives every touch a new id, so a lost up is never met again by id.
     if (pointers.has(e.pointerId) || (e.isPrimary && [...pointers.values()].some(p => p.type === e.pointerType))) dropAll()
-    if ((state === 'pressed' || state === 'looking' || state === 'rejoined') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
+    if ((state === 'pressed' || state === 'dragging' || state === 'rejoined') && e.pointerType === 'touch' && [...pointers.values()][0].type === 'touch') {
       track(e)
       stopLongPress()
       state = 'pinching'
@@ -477,6 +508,13 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     }
   }
 
+  /** A drag turns the graph round its pivot, which follows the pointer. Shift on a mouse or pen
+   *  move turns the camera in place instead; touch has no Shift to give. */
+  const drag = (type: string, dx: number, dy: number, shift: boolean) => {
+    if (shift && type !== 'touch') handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
+    else handlers.orbit(dx * o.orbitSpeed, -dy * o.orbitSpeed)
+  }
+
   const onMove = (e: PointerEvent) => {
     let p = pointers.get(e.pointerId)
     // A mouse or pen moving with no button down has lost its up: end the press, with no tap.
@@ -495,14 +533,14 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
     p.y = e.clientY
     if (state === 'pressed' || state === 'rejoined') {
       if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) <= slopFor(p.type)) return
-      state = 'looking'
+      state = 'dragging'
       stopLongPress()
       // The word under the pointer is about to move away; do not leave it lit.
       endHover()
       // The whole distance since the press, so the slop costs the player nothing.
-      handlers.look(-(e.clientX - p.startX) * o.lookSpeed, (e.clientY - p.startY) * o.lookSpeed)
-    } else if (state === 'looking') {
-      handlers.look(-dx * o.lookSpeed, dy * o.lookSpeed)
+      drag(p.type, e.clientX - p.startX, e.clientY - p.startY, e.shiftKey)
+    } else if (state === 'dragging') {
+      drag(p.type, dx, dy, e.shiftKey)
     } else if (state === 'pinching') {
       const now = measure()
       // Each axis keeps its own baseline, which moves only when the axis does: a pinch does not
@@ -572,7 +610,7 @@ export function attachInput(el: HTMLElement, handlers: InputHandlers, options: I
       return
     }
     // A ctrl-click on macOS is a press and a menu: the menu wins, so the press must not tap.
-    if (state === 'pressed' || state === 'looking') dropAll()
+    if (state === 'pressed' || state === 'dragging') dropAll()
     const [x, y] = local(e.clientX, e.clientY)
     if (handlers.context?.(x, y)) e.preventDefault()
   }
