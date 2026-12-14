@@ -26,17 +26,17 @@ describe('MfUndoToast', () => {
   })
 
   it('shows the message with an Undo button', async () => {
-    el.show('Re-centred on blaze')
+    el.show('Built around blaze')
     await el.updateComplete
 
     expect(plaque().classList.contains('visible')).toBe(true)
-    expect(plaque().textContent).toContain('Re-centred on blaze')
+    expect(plaque().textContent).toContain('Built around blaze')
     expect(undo()?.textContent).toContain('Undo')
   })
 
   it('keeps the hidden Undo button out of the tab order', async () => {
     expect(undo()?.tabIndex).toBe(-1)
-    el.show('Re-centred on blaze')
+    el.show('Built around blaze')
     await el.updateComplete
     expect(undo()?.tabIndex).toBe(0)
   })
@@ -44,7 +44,7 @@ describe('MfUndoToast', () => {
   it('fires mf-undo and hides when Undo is pressed', async () => {
     const spy = vi.fn()
     document.body.addEventListener('mf-undo', spy)
-    el.show('Re-centred on blaze')
+    el.show('Built around blaze')
     await el.updateComplete
 
     undo()!.click()
@@ -56,7 +56,7 @@ describe('MfUndoToast', () => {
   })
 
   it('hides by itself after its duration', async () => {
-    el.show('Re-centred on blaze', 5000)
+    el.show('Built around blaze', 5000)
     vi.advanceTimersByTime(4900)
     await el.updateComplete
     expect(plaque().classList.contains('visible')).toBe(true)
@@ -67,7 +67,7 @@ describe('MfUndoToast', () => {
   })
 
   it('holds while the pointer or focus is on it, then runs out the time left', async () => {
-    el.show('Re-centred on blaze', 5000)
+    el.show('Built around blaze', 5000)
     vi.advanceTimersByTime(3000)
     plaque().dispatchEvent(new Event('pointerenter'))
     vi.advanceTimersByTime(10_000)
@@ -95,7 +95,7 @@ describe('MfUndoToast', () => {
   })
 
   it('hide() dismisses it at once', async () => {
-    el.show('Re-centred on blaze')
+    el.show('Built around blaze')
     el.hide()
     await el.updateComplete
     expect(plaque().classList.contains('visible')).toBe(false)

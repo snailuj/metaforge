@@ -134,9 +134,10 @@ async function make(props: Partial<Props>, opts: MakeOptions = {}): Promise<Driv
       return centred ? Math.round(Math.min(VIEW.width, VIEW.height) / 2 - reach) : null
     },
     disturb() {
-      pointer(m.stage, 'pointerdown', 400, 300)
-      pointer(m.stage, 'pointermove', 520, 360, 'mouse', { buttons: 1 })
-      pointer(m.stage, 'pointerup', 520, 360)
+      // Shift turns the camera in place, off the central word; a plain drag turns the graph round it.
+      pointer(m.stage, 'pointerdown', 400, 300, 'mouse', { shiftKey: true })
+      pointer(m.stage, 'pointermove', 520, 360, 'mouse', { buttons: 1, shiftKey: true })
+      pointer(m.stage, 'pointerup', 520, 360, 'mouse', { shiftKey: true })
       settle()
     },
     click(id, kind = 'mouse') {

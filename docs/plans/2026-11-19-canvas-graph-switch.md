@@ -115,10 +115,10 @@ Free flight is in from the start. The camera is a full perspective camera the vi
 
 Steering needs a control scheme, and touch is the hard part. The proposal, open for your call in the review table:
 
-| Input | Look around | Move | Other |
-| --- | --- | --- | --- |
-| Mouse and keys | Drag | W A S D or arrow keys, wheel for forward and back | Double click a word to fly to it |
-| Touch | One-finger drag | Pinch for forward and back, two-finger drag to slide sideways | Tap a word to select, double tap to fly to it |
+| Input | Turn the graph | Look around | Move | Other |
+| --- | --- | --- | --- | --- |
+| Mouse and keys | Drag, round the word last flown to | Shift and drag | W A S D or arrow keys, wheel for forward and back | Double click a word to fly to it |
+| Touch | One-finger drag, round the word last flown to | None | Pinch for forward and back, two-finger drag to slide sideways | Tap a word to select, double tap to fly to it |
 
 A "Return to word" button brings the camera back to the central word, so nobody gets lost. With reduced motion set, guided moves cut to their end point with no flight.
 
@@ -159,6 +159,14 @@ The third pull request changed four things from the rows above, decided while it
 - A click on a label picks that label's word even where a nearer word's circle lies under it, because labels are painted above every word.
 - Flight controls gained Shift with the arrow keys to look around, and the two-finger slide moves up and down as well as sideways (decided 4 December).
 - A line with one end behind the viewer is still drawn, cut at the edge of view, as the old renderer did.
+
+On 12 December the drag changed, at your request: it turns the graph round a word, as the old graph's orbit controls did, and no longer turns the camera in place. The table above shows the controls after that change.
+
+- A drag turns the graph round the central word, or round the word the camera last flew to. That word keeps its place on screen. A drag the height of the view is one full turn, the old graph's speed.
+- The old graph kept turning for a moment after a drag ended. This one stops when the pointer stops.
+- A tilt stops just short of carrying the camera over the top or bottom of that word.
+- Shift and a mouse or pen drag looks around, as Shift and the arrow keys do. Pressing or letting go of Shift during a drag switches between the two from that point on.
+- Touch has no look-around. Pinch and the two-finger slide are unchanged.
 
 ## Risks
 

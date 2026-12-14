@@ -177,6 +177,54 @@ export function look(cam: Camera, dYaw: number, dPitch: number): Camera {
   return { ...cam, yaw: cam.yaw + dYaw, pitch: clamp(cam.pitch + dPitch, -MAX_PITCH, MAX_PITCH), flight: null }
 }
 
+/** How close to straight over or under the pivot an orbit may take the camera: as close as the camera may look straight up or down. */
+const ORBIT_MARGIN = Math.PI / 2 - MAX_PITCH
+
+/**
+ * How much of a tilt fits. `b` and `c` are the camera's offset from the pivot
+ * along its own forward and up axes, which a tilt keeps. That offset's angle above
+ * the ground, in the plane the tilt turns, grows by the tilt; once it is vertical
+ * the camera is over the top (or under the bottom) of the pivot. A camera already
+ * inside the margin may still tilt back out.
+ */
+function tiltThatFits(pitch: number, b: number, c: number, dPitch: number): number {
+  const angle = pitch + Math.atan2(c, b)
+  const vertical = Math.floor((angle - Math.PI / 2) / Math.PI) * Math.PI + Math.PI / 2
+  const lo = Math.max(-MAX_PITCH - pitch, vertical + ORBIT_MARGIN - angle)
+  const hi = Math.min(MAX_PITCH - pitch, vertical + Math.PI - ORBIT_MARGIN - angle)
+  return clamp(dPitch, Math.min(0, lo), Math.max(0, hi))
+}
+
+/**
+ * Swing round `pivot`, as an orbit control does: turn by `dYaw` about the world's
+ * up axis through the pivot, then tilt by `dPitch` about the camera's right axis
+ * through it. Position and facing turn together, so the pivot keeps its place on
+ * screen and its distance. A tilt stops short of carrying the camera over the
+ * top or bottom of the pivot, and at the pitch limit; only the part that fits is
+ * applied. Takes over from a guided move.
+ */
+export function orbit(cam: Camera, pivot: Vec3, dYaw: number, dPitch: number): Camera {
+  if (![pivot.x, pivot.y, pivot.z, dYaw, dPitch].every(Number.isFinite)) return cam
+  const before = viewOf(cam)
+  const dx = cam.x - pivot.x, dy = cam.y - pivot.y, dz = cam.z - pivot.z
+  // The camera's place in its own axes: the turn keeps it, and rebuilds it on the turned axes.
+  const a = dx * before.rx + dz * before.rz
+  const b = dx * before.fx + dy * before.fy + dz * before.fz
+  const c = dx * before.ux + dy * before.uy + dz * before.uz
+  const yaw = cam.yaw + dYaw
+  const pitch = cam.pitch + tiltThatFits(cam.pitch, b, c, dPitch)
+  const v = viewOf({ ...cam, yaw, pitch })
+  return {
+    ...cam,
+    yaw,
+    pitch,
+    x: pivot.x + a * v.rx + b * v.fx + c * v.ux,
+    y: pivot.y + b * v.fy + c * v.uy,
+    z: pivot.z + a * v.rz + b * v.fz + c * v.uz,
+    flight: null,
+  }
+}
+
 /** Shift along the camera's own forward, right and up axes. Takes over from a guided move. */
 export function move(cam: Camera, forward: number, right: number, up: number): Camera {
   const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw)

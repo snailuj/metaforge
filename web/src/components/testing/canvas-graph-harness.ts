@@ -90,8 +90,11 @@ export interface Frames {
   run(count?: number): void
   /** Runs frames until none is asked for; fails past `limit`. Returns how many ran. */
   runUntilIdle(limit?: number): number
-  /** Runs frames until none is asked for or `max` have run, whichever is first: a
-   *  forest's sparks keep asking for ever. Returns how many ran. */
+  /** Runs frames until none is asked for or `max` have run, whichever is first.
+   *  On the harness clock forest motion settles a quiet window and an ease after
+   *  the last change, well inside the default cap; a test that passes its own
+   *  `now` freezes time for the frames, so its sparks, fades and motion ask for
+   *  ever and only the cap stops them. Returns how many ran. */
   settle(max?: number): number
 }
 

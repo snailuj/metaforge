@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
 import { createCamera, project } from './camera'
-import { buildFrame, flickerKey, MIN_MARK_RADIUS, SPARK_MS, type Frame, type FrameFilters, type LayoutView } from './frame'
+import {
+  buildFrame, flickerKey, motionRate, motionRun, MIN_MARK_RADIUS, MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS,
+  type Frame, type FrameFilters, type LayoutView,
+} from './frame'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { FOREST_COLOURS, NODE_COLOURS } from './colours'
 import { ghostAlphas } from './ghost-fade'
@@ -384,9 +387,9 @@ describe('Frame-Holds-What-Is-Drawn: an unjudged link flickers until judged and 
   })
 
   it('sits an unjudged label at 0.75 and fades a dropped one with its mark, over any dimming', () => {
-    const lit = new Set(['x']) // none of the three is on a lit path, so each would otherwise dim to 0.18
+    const lit = new Set(['x']) // none of the three is on a lit path, so each would otherwise dim
     const label = (time: number, id: string) => build({ lit, time }).nodes.find(n => n.id === id)!.labelOpacity
-    expect(label(0, 'b')).toBe(0.18) // kept: dims
+    expect(label(0, 'b')).toBe(0.49) // kept: dims to the faintest its endpoint white reads at 4.5:1 on its halo and the stage
     expect(label(0, 'a')).toBe(0.75) // unjudged: overrides dim, as the stylesheet does
     expect(build({}).nodes.find(n => n.id === 'a')!.labelOpacity).toBe(0.75)
     const seen = [400 - FOREST_FADE_MS, 400 - FOREST_FADE_MS / 2, 400 - FOREST_FADE_MS / 4, 400].map(t => label(t, 'c'))
@@ -742,7 +745,8 @@ describe('Forest-Looks-The-Same: a ghost\'s label keeps its own fade, as the old
       expect(label('litGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g, 3)
       // Unjudged words are off every lit path, so with one lit they dim, as the old inline opacity dimmed them.
       expect(label('pendGhost', { ghostFades: fades })).toBeCloseTo(g, 3)
-      expect(label('pendGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g * 0.18, 3)
+      // 0.61: the faintest the hop label colour reads at 4.5:1 on its halo and the stage.
+      expect(label('pendGhost', { ghostFades: fades, lit: new Set(['p0']) })).toBeCloseTo(g * 0.61, 3)
       expect(label('fadeGhost', { ghostFades: fades, time: 300 - FOREST_FADE_MS / 2 })).toBeCloseTo(0.5, 3)
     }
     // A word that is not a ghost keeps the stylesheet's 0.75 while unjudged.
@@ -800,5 +804,84 @@ describe('Forest-Looks-The-Same: a spark thrown along an unjudged line runs from
     expect(toward(build(1500), 'b').sparks ?? []).toEqual([])
     expect(toward(build(1500, true), 'a').sparks ?? []).toEqual([])
     expect(toward(buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time: 1500, forest }), 'a').sparks ?? []).toEqual([])
+  })
+})
+
+// Rule: forest motion runs at full speed through the quiet window after the
+// last change, then slows to a stop with no jolt and no jump, and stays still.
+describe('Forest-Motion-Settles: the motion clock runs, eases and stops', () => {
+  const Q = MOTION_QUIET_MS
+  const E = MOTION_EASE_MS
+
+  it('runs at full speed through the quiet window and stands still after the ease, wherever the clock is read', () => {
+    for (const t of [-500, 0, 16, Q / 2, Q]) {
+      expect(motionRate(t)).toBe(1)
+      expect(motionRun(t)).toBeCloseTo(t, 9)
+    }
+    for (const t of [Q + E, Q + E + 1, 1e9, Infinity]) {
+      expect(motionRate(t)).toBe(0)
+      expect(motionRun(t)).toBeCloseTo(motionRun(Q + E), 9)
+    }
+  })
+
+  it('slows without a jolt: the speed only falls, eases out of full and into still, and the run is the speed summed', () => {
+    let last = 1
+    for (let t = Q; t <= Q + E; t += E / 200) {
+      const rate = motionRate(t)
+      expect(rate).toBeLessThanOrEqual(last)
+      last = rate
+      // The run grows by the speed: a 1 ms step moves it by the rate at its middle.
+      expect(motionRun(t + 0.5) - motionRun(t - 0.5)).toBeCloseTo(motionRate(t), 4)
+    }
+    // No jolt at either end: a sixtieth into the ease it has barely slowed, and a sixtieth before the end it has barely any speed left.
+    expect(motionRate(Q + E / 60)).toBeGreaterThan(0.99)
+    expect(motionRate(Q + E - E / 60)).toBeLessThan(0.01)
+    expect(motionRate(Q + E / 2)).toBeCloseTo(0.5, 9)
+  })
+})
+
+// Rule: buildFrame places the dots on judged forest lines by the motion clock and
+// gives them the motion rate's speed, so at rate 0 they hold still where the clock left them.
+describe('Forest-Motion-Settles: the dots run on the motion clock', () => {
+  const nodes: GraphNode[] = [
+    { id: 'src', word: 'src', relationType: 'central', val: 4, order: 0 },
+    { id: 'a', word: 'a', relationType: 'metaphor', val: 1, order: 1 },
+    { id: 'b', word: 'b', relationType: 'metaphor', val: 1, order: 1 },
+  ]
+  const mark = (target: string, stream: 'pending' | 'kept'): GraphLink => ({
+    source: 'src', target, relationType: 'metaphor', order: 1,
+    metaphor: { grounds: ['edge'], pathKeys: [], forestSource: 'src', forestTarget: target, stream },
+  })
+  const links = [mark('a', 'pending'), mark('b', 'kept')]
+  const forest = new Map<string, ForestNodeInfo>([
+    ['src', { role: 'source', forestId: 'src', depth: 0, pathKeys: [], live: false }],
+    ['a', { role: 'endpoint', forestId: 'a', depth: 1, pathKeys: [], live: false, stream: 'pending' }],
+    ['b', { role: 'endpoint', forestId: 'b', depth: 1, pathKeys: [], live: false, stream: 'kept' }],
+  ])
+  const layout = fakeLayout(nodes)
+  const build = (extra: Partial<Parameters<typeof buildFrame>[0]>) =>
+    buildFrame({ nodes, links, layout, filters: noFilters, camera: facingAll(), time: 50_000, forest, ...extra })
+  const toward = (f: Frame, id: string) => f.edges.find(e => f.nodes[e.b].id === id)!
+  const SPEED = 1 / SPARK_MS
+  const share = (ms: number) => ms * SPEED - Math.floor(ms * SPEED)
+
+  it('places the dots by the motion clock, or by the time when there is none', () => {
+    const kept = toward(build({}), 'b')
+    expect(kept.particles).toBe(2) // the baseline is real: the line has dots
+    expect(kept.particleAt).toBeCloseTo(share(50_000), 9)
+    for (const motionTime of [0, 1234, 7300.5]) expect(toward(build({ motionTime }), 'b').particleAt).toBeCloseTo(share(motionTime), 9)
+  })
+
+  it('gives the dots the motion rate\'s speed, and none once settled, where the clock left them', () => {
+    expect(toward(build({}), 'b').particleSpeed).toBeCloseTo(SPEED, 12)
+    expect(toward(build({ motionRate: 0.25 }), 'b').particleSpeed).toBeCloseTo(SPEED / 4, 12)
+    const still = toward(build({ motionTime: 7300.5, motionRate: 0 }), 'b')
+    expect([still.particleSpeed, still.particleAt]).toEqual([0, toward(build({ motionTime: 7300.5 }), 'b').particleAt])
+    expect(toward(build({ motionTime: 7300.5, motionRate: 0, lit: new Set(['x']) }), 'b').particleSpeed).toBe(0)
+  })
+
+  it('keeps an unjudged line\'s still dots evenly spaced under reduced motion, whatever the clock says', () => {
+    const e = toward(build({ reducedMotion: true, motionTime: 1234, motionRate: 1 }), 'a')
+    expect([e.particles, e.particleSpeed, e.particleAt]).toEqual([6, 0, 0])
   })
 })

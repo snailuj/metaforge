@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mulberry32 } from '@/lib/random'
 import { attachInput, speedsFor, type InputHandlers, type InputOptions } from './input'
 
 // Synthetic events for happy-dom. Coordinates are client coordinates; the element
@@ -12,20 +13,21 @@ function recorder(extra: Partial<InputHandlers> = {}): InputHandlers {
   const log = (name: string) => (...args: number[]) => { calls.push([name, ...args]) }
   const hoverLog = (name: string) => (...args: number[]) => { if (recordHover) calls.push([name, ...args]) }
   return {
-    look: log('look'), move: log('move'), hover: hoverLog('hover'), hoverEnd: hoverLog('hoverEnd'),
+    look: log('look'), orbit: log('orbit'), move: log('move'), hover: hoverLog('hover'), hoverEnd: hoverLog('hoverEnd'),
     select: log('select'), activate: log('activate'), copy: log('copy'),
     ...extra,
   }
 }
 const names = () => calls.map(c => c[0])
 const only = (name: string) => calls.filter(c => c[0] === name)
+const sum = (name: string, col: number) => only(name).reduce((t, c) => t + c[col], 0)
 
-type PointerInit = { id?: number; primary?: boolean; type?: 'mouse' | 'touch' | 'pen'; x: number; y: number; button?: number; buttons?: number }
+type PointerInit = { id?: number; primary?: boolean; type?: 'mouse' | 'touch' | 'pen'; x: number; y: number; button?: number; buttons?: number; shift?: boolean }
 function pointer(type: string, target: EventTarget, init: PointerInit) {
   const pointerType = init.type ?? 'mouse'
   const e = new PointerEvent(type, {
     pointerId: init.id ?? 1, pointerType, clientX: init.x, clientY: init.y, bubbles: true, cancelable: true,
-    button: init.button ?? 0, buttons: init.buttons ?? 0, isPrimary: init.primary ?? true,
+    button: init.button ?? 0, buttons: init.buttons ?? 0, isPrimary: init.primary ?? true, shiftKey: init.shift ?? false,
   })
   target.dispatchEvent(e)
   return e
@@ -59,29 +61,30 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('Drag-Looks-Around: a press that moves past the slop turns the camera by the distance travelled, and never selects', () => {
-  it('turns by the distance dragged, in radians per CSS pixel', () => {
-    attach({ lookSpeed: 0.01, dragSlop: 4 })
+describe('Drag-Turns-The-Graph: a press that moves past the slop turns the graph round its pivot by the distance travelled, and never selects', () => {
+  it('turns by the distance dragged, in radians per CSS pixel, so the graph follows the pointer', () => {
+    attach({ orbitSpeed: 0.01, lookSpeed: 0.5, dragSlop: 4 })
     down({ x: 100, y: 100 })
     moveTo({ x: 110, y: 100, buttons: 1 })
-    // Dragging the world right turns the camera left (negative yaw); dragging down looks up.
-    expect(only('look')).toHaveLength(1)
-    expect(only('look')[0][1]).toBeCloseTo(-0.1, 12)
-    expect(only('look')[0][2]).toBeCloseTo(0, 12)
+    // Dragging right swings the camera left round the pivot (positive yaw); dragging down raises it to look down.
+    expect(only('orbit')).toHaveLength(1)
+    expect(only('orbit')[0][1]).toBeCloseTo(0.1, 12)
+    expect(only('orbit')[0][2]).toBeCloseTo(0, 12)
     moveTo({ x: 110, y: 120, buttons: 1 })
-    expect(only('look')[1][1]).toBeCloseTo(0, 12)
-    expect(only('look')[1][2]).toBeCloseTo(0.2, 12)
+    expect(only('orbit')[1][1]).toBeCloseTo(0, 12)
+    expect(only('orbit')[1][2]).toBeCloseTo(-0.2, 12)
+    expect(only('look')).toHaveLength(0)
   })
 
   it('does not turn while the press stays inside the slop, and then catches up on the whole distance', () => {
-    attach({ lookSpeed: 0.01, dragSlop: 4 })
+    attach({ orbitSpeed: 0.01, dragSlop: 4 })
     down({ x: 100, y: 100 })
     moveTo({ x: 102, y: 101, buttons: 1 })
     moveTo({ x: 99, y: 98, buttons: 1 })
-    expect(only('look')).toHaveLength(0)
+    expect(only('orbit')).toHaveLength(0)
     moveTo({ x: 106, y: 100, buttons: 1 })
-    // Nothing the finger travelled is lost: the first turn carries all 6 px.
-    expect(only('look')[0][1]).toBeCloseTo(-0.06, 12)
+    // Nothing the pointer travelled is lost: the first turn carries all 6 px.
+    expect(only('orbit')[0][1]).toBeCloseTo(0.06, 12)
   })
 
   it('a drag never selects, even if it ends where it began', () => {
@@ -138,6 +141,96 @@ const tap = (x: number, y: number, type: 'mouse' | 'touch' | 'pen' = 'mouse', id
 function placeAt(left: number, top: number, width = 800, height = 600) {
   el.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) })
 }
+
+describe('Shift-Drag-Looks: Shift on a mouse or pen move turns the camera in place instead of the graph, and every pixel dragged goes to exactly one of the two', () => {
+  const rand = mulberry32(0x5f17)
+  const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
+  /** A first step well past either slop, so every move after the press is a drag. */
+  const firstStep = () => (rand() < 0.5 ? -1 : 1) * between(15, 40)
+
+  it('splits many random mouse and pen drags between orbit and look by the Shift on each move', () => {
+    attach({ orbitSpeed: 0.01, lookSpeed: 0.002, dragSlop: 4 })
+    let looks = 0
+    let orbits = 0
+    for (let i = 0; i < 200; i++) {
+      const type = rand() < 0.5 ? 'mouse' : 'pen'
+      calls = []
+      let x = 400
+      let y = 300
+      down({ type, x, y })
+      const want = { orbitYaw: 0, orbitPitch: 0, lookYaw: 0, lookPitch: 0, orbits: 0, looks: 0 }
+      for (let k = 0; k < 10; k++) {
+        const dx = k === 0 ? firstStep() : between(-30, 30)
+        const dy = between(-30, 30)
+        const shift = rand() < 0.5
+        x += dx
+        y += dy
+        moveTo({ type, x, y, buttons: 1, shift })
+        if (shift) {
+          want.lookYaw -= dx * 0.002
+          want.lookPitch += dy * 0.002
+          want.looks++
+        } else {
+          want.orbitYaw += dx * 0.01
+          want.orbitPitch -= dy * 0.01
+          want.orbits++
+        }
+      }
+      up({ type, x, y })
+      expect(only('orbit')).toHaveLength(want.orbits)
+      expect(only('look')).toHaveLength(want.looks)
+      expect(sum('orbit', 1)).toBeCloseTo(want.orbitYaw, 9)
+      expect(sum('orbit', 2)).toBeCloseTo(want.orbitPitch, 9)
+      expect(sum('look', 1)).toBeCloseTo(want.lookYaw, 9)
+      expect(sum('look', 2)).toBeCloseTo(want.lookPitch, 9)
+      looks += want.looks
+      orbits += want.orbits
+    }
+    expect(looks).toBeGreaterThan(500)
+    expect(orbits).toBeGreaterThan(500)
+  })
+
+  it('Shift held at the press looks; let go mid-drag, the next move turns the graph; pressed again, it looks again', () => {
+    attach({ orbitSpeed: 0.01, lookSpeed: 0.002, dragSlop: 4 })
+    down({ x: 100, y: 100, shift: true })
+    moveTo({ x: 120, y: 100, buttons: 1, shift: true })
+    moveTo({ x: 130, y: 100, buttons: 1, shift: false })
+    moveTo({ x: 140, y: 100, buttons: 1, shift: true })
+    expect(names()).toEqual(['look', 'orbit', 'look'])
+    expect(calls[0][1]).toBeCloseTo(-0.04, 12)
+    expect(calls[1][1]).toBeCloseTo(0.1, 12)
+  })
+
+  it('touch never looks: a one-finger drag turns the graph whatever Shift says', () => {
+    attach({ orbitSpeed: 0.01, lookSpeed: 0.002, touchSlop: 10 })
+    let moves = 0
+    for (let i = 0; i < 100; i++) {
+      calls = []
+      let x = 400
+      let y = 300
+      down({ type: 'touch', id: 1, x, y })
+      let yaw = 0
+      let pitch = 0
+      for (let k = 0; k < 8; k++) {
+        const dx = k === 0 ? firstStep() : between(-30, 30)
+        const dy = between(-30, 30)
+        x += dx
+        y += dy
+        moveTo({ type: 'touch', id: 1, x, y, buttons: 1, shift: rand() < 0.5 })
+        yaw += dx * 0.01
+        pitch -= dy * 0.01
+        moves++
+      }
+      up({ type: 'touch', id: 1, x, y })
+      vi.advanceTimersByTime(1000)
+      expect(only('look')).toHaveLength(0)
+      expect(only('orbit')).toHaveLength(8)
+      expect(sum('orbit', 1)).toBeCloseTo(yaw, 9)
+      expect(sum('orbit', 2)).toBeCloseTo(pitch, 9)
+    }
+    expect(moves).toBe(800)
+  })
+})
 
 describe('Tap-Or-Double: a click or tap selects once, after the double-click wait; a second within the slop activates instead and selects nothing', () => {
   it('selects once, in element coordinates, only after the wait', () => {
@@ -219,7 +312,7 @@ describe('Tap-Or-Double: a click or tap selects once, after the double-click wai
     moveTo({ type: 'mouse', x: 108, y: 100, buttons: 1 }) // past the mouse slop
     up({ type: 'mouse', x: 108, y: 100 })
     vi.advanceTimersByTime(300)
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
   })
 
   it('detach drops a tap that is waiting', () => {
@@ -237,7 +330,7 @@ describe('Tap-Or-Double: a click or tap selects once, after the double-click wai
     moveTo({ x: 160, y: 100, buttons: 1 })
     up({ x: 160, y: 100 })
     vi.advanceTimersByTime(300)
-    expect(names()).toEqual(['look', 'select'])
+    expect(names()).toEqual(['orbit', 'select'])
   })
 })
 
@@ -264,13 +357,13 @@ describe('Long-Press-Copies: a touch or pen press held still copies once and nev
     expect(names()).toEqual(['copy', 'select'])
   })
 
-  it('movement past the slop cancels it, and the press becomes a look', () => {
+  it('movement past the slop cancels it, and the press becomes a drag', () => {
     attach({ longPressMs: 500, touchSlop: 10 })
     down({ type: 'touch', x: 100, y: 100 })
     vi.advanceTimersByTime(300)
     moveTo({ type: 'touch', x: 130, y: 100, buttons: 1 })
     vi.advanceTimersByTime(1000)
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
   })
 
   it('movement inside the slop does not cancel it', () => {
@@ -421,7 +514,7 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
     down({ x: 100, y: 100 })
     moveTo({ x: 200, y: 100, buttons: 1 })
     moveTo({ x: 300, y: 100, buttons: 1 })
-    expect(names()).toEqual(['hover', 'hoverEnd', 'look', 'look'])
+    expect(names()).toEqual(['hover', 'hoverEnd', 'orbit', 'orbit'])
     up({ x: 300, y: 100 })
     expect(calls[calls.length - 1]).toEqual(['hover', 300, 100])
   })
@@ -433,7 +526,7 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
     down({ x: 700, y: 100 })
     moveTo({ x: 900, y: 100, buttons: 1 })
     up({ x: 900, y: 100 })
-    expect(names()).toEqual(['hover', 'hoverEnd', 'look'])
+    expect(names()).toEqual(['hover', 'hoverEnd', 'orbit'])
   })
 
   it('ends the hover when the mouse leaves, once, and not again until it hovers again', () => {
@@ -459,15 +552,14 @@ describe('Hover-Is-For-A-Pointer-That-Hovers: mouse and pen hover over the eleme
     // A leave that ended the hover would show here, before the drag has begun.
     expect(names()).toEqual(['hover'])
     moveTo({ x: 200, y: 100, buttons: 1 })
-    expect(names()).toEqual(['hover', 'hoverEnd', 'look'])
+    expect(names()).toEqual(['hover', 'hoverEnd', 'orbit'])
   })
 })
 
 // As a browser reports them: the first finger of a touch is primary, the rest are not.
 const finger = (id: number, x: number, y: number, buttons = 1) => ({ id, type: 'touch' as const, x, y, buttons, primary: id === 1 })
-const sum = (name: string, col: number) => only(name).reduce((t, c) => t + c[col], 0)
 
-describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides, and a gesture never mixes with a look or a tap', () => {
+describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides, and a gesture never mixes with a one-finger drag or a tap', () => {
   it('spreading the fingers moves forward by the change in spread', () => {
     attach({ pinchSpeed: 0.5, slideSpeed: 0.3 })
     down(finger(1, 100, 200))
@@ -501,15 +593,15 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
     expect(names().every(n => n === 'move')).toBe(true)
   })
 
-  it('a second finger landing mid-drag stops the look, and the first move after it does not jump', () => {
-    attach({ lookSpeed: 0.01, pinchSpeed: 1, slideSpeed: 1, touchSlop: 10 })
+  it('a second finger landing mid-drag stops the turn, and the first move after it does not jump', () => {
+    attach({ orbitSpeed: 0.01, pinchSpeed: 1, slideSpeed: 1, touchSlop: 10 })
     down(finger(1, 100, 100))
     moveTo(finger(1, 150, 100))
-    expect(only('look')).toHaveLength(1)
+    expect(only('orbit')).toHaveLength(1)
     down(finger(2, 300, 300))
     moveTo(finger(2, 300, 310))
-    // One look before the second finger, none after. The move is the 10 px travelled, not the fingers' distance apart.
-    expect(only('look')).toHaveLength(1)
+    // One turn before the second finger, none after. The move is the 10 px travelled, not the fingers' distance apart.
+    expect(only('orbit')).toHaveLength(1)
     expect(Math.abs(sum('move', 1))).toBeLessThan(11)
     expect(Math.abs(sum('move', 3))).toBeLessThan(11)
     expect(only('move').length).toBeGreaterThan(0)
@@ -526,8 +618,8 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
     expect(calls).toEqual([])
   })
 
-  it('after one finger lifts, the one left looks again once it has moved a fresh slop from where the pinch ended, and never taps', () => {
-    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
+  it('after one finger lifts, the one left turns the graph again once it has moved a fresh slop from where the pinch ended, and never taps', () => {
+    attach({ orbitSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     moveTo(finger(1, 90, 100))
@@ -536,16 +628,16 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
     // Inside a fresh slop of the pinch's end: nothing yet.
     moveTo(finger(1, 95, 100))
     expect(calls).toEqual([])
-    // Past it: the look covers the distance since the pinch ended (30 px), not since the first press.
+    // Past it: the turn covers the distance since the pinch ended (30 px), not since the first press.
     moveTo(finger(1, 60, 100))
     expect(calls).toHaveLength(1)
-    expect(calls[0][0]).toBe('look')
-    expect(calls[0][1]).toBeCloseTo(0.3, 9)
+    expect(calls[0][0]).toBe('orbit')
+    expect(calls[0][1]).toBeCloseTo(-0.3, 9)
     moveTo(finger(1, 50, 100))
-    expect(calls[1][1]).toBeCloseTo(0.1, 9)
+    expect(calls[1][1]).toBeCloseTo(-0.1, 9)
     up({ id: 1, type: 'touch', x: 50, y: 100 })
     vi.advanceTimersByTime(1000)
-    expect(names()).toEqual(['look', 'look'])
+    expect(names()).toEqual(['orbit', 'orbit'])
   })
 
   it('the finger left after a pinch is never a tap or a long press, however still it is', () => {
@@ -560,7 +652,7 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
   })
 
   it('after every finger is up a new press works as usual', () => {
-    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
+    attach({ orbitSpeed: 0.01, touchSlop: 10, doubleTapMs: 300 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     up({ id: 2, type: 'touch', x: 200, y: 100 })
@@ -604,24 +696,24 @@ describe('Two-Fingers-Move: pinch moves forward and back, two-finger drag slides
     down(finger(2, 300, 100))
     moveTo(finger(2, 400, 100))
     moveTo({ id: 1, type: 'mouse', x: 120, y: 100, buttons: 1 })
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
   })
 })
 
 describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a blur ends the gesture without selecting', () => {
-  it('pointercancel mid-drag ends the look and selects nothing, and the next press works', () => {
+  it('pointercancel mid-drag ends the drag and selects nothing, and the next press works', () => {
     attach({ dragSlop: 4, doubleTapMs: 300 })
     down({ x: 100, y: 100 })
     moveTo({ x: 150, y: 100, buttons: 1 })
     cancel({ x: 150, y: 100 })
     moveTo({ x: 200, y: 100, buttons: 1 })
     vi.advanceTimersByTime(1000)
-    expect(only('look')).toHaveLength(1)
+    expect(only('orbit')).toHaveLength(1)
     expect(names()).not.toContain('select')
     calls = []
     down({ x: 100, y: 100 })
     moveTo({ x: 150, y: 100, buttons: 1 })
-    expect(only('look')).toHaveLength(1)
+    expect(only('orbit')).toHaveLength(1)
   })
 
   it('pointercancel on a still press is not a tap and not a copy', () => {
@@ -632,20 +724,20 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     expect(calls).toEqual([])
   })
 
-  it('pointercancel of one finger of a pinch leaves the other free to look, and a cancel of that one ends it', () => {
-    attach({ pinchSpeed: 1, lookSpeed: 0.01, touchSlop: 10 })
+  it('pointercancel of one finger of a pinch leaves the other free to drag, and a cancel of that one ends it', () => {
+    attach({ pinchSpeed: 1, orbitSpeed: 0.01, touchSlop: 10 })
     down(finger(1, 100, 100))
     down(finger(2, 200, 100))
     cancel({ id: 2, type: 'touch', x: 200, y: 100 })
     moveTo(finger(1, 150, 100))
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
     cancel({ id: 1, type: 'touch', x: 150, y: 100 })
     moveTo(finger(1, 250, 100))
     vi.advanceTimersByTime(1000)
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
   })
 
-  it('after a long press the finger stays spent: moving it does not look, and lifting it does nothing', () => {
+  it('after a long press the finger stays spent: moving it turns nothing, and lifting it does nothing', () => {
     attach({ longPressMs: 500, touchSlop: 10, doubleTapMs: 300 })
     down(finger(1, 100, 100))
     vi.advanceTimersByTime(500)
@@ -662,7 +754,7 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     up({ x: 900, y: 900 }, document.body)
     moveTo({ x: 200, y: 100, buttons: 1 })
     vi.advanceTimersByTime(1000)
-    expect(only('look')).toHaveLength(1)
+    expect(only('orbit')).toHaveLength(1)
     expect(names()).not.toContain('select')
   })
 
@@ -689,7 +781,7 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     moveTo({ x: 150, y: 100, buttons: 1 })
     el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, pointerType: 'mouse', bubbles: false }))
     moveTo({ x: 200, y: 100, buttons: 1 })
-    expect(only('look')).toHaveLength(1)
+    expect(only('orbit')).toHaveLength(1)
     calls = []
     tap(100, 100, 'touch')
     el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, pointerType: 'touch' }))
@@ -705,7 +797,7 @@ describe('Gesture-Always-Ends: a cancel, a lost capture, a release outside or a 
     moveTo({ x: 200, y: 100, buttons: 1 })
     up({ x: 200, y: 100 })
     vi.advanceTimersByTime(1000)
-    expect(only('look')).toHaveLength(1)
+    expect(only('orbit')).toHaveLength(1)
     expect(names()).not.toContain('select')
   })
 
@@ -804,7 +896,7 @@ describe('Wheel-Moves-Forward-And-Back: scrolling up moves forward, scrolling do
     moveTo({ x: 150, y: 100, buttons: 1 })
     wheel(-100)
     moveTo({ x: 160, y: 100, buttons: 1 })
-    expect(names()).toEqual(['look', 'move', 'look'])
+    expect(names()).toEqual(['orbit', 'move', 'orbit'])
   })
 })
 
@@ -1005,16 +1097,16 @@ describe('Keys-Move-While-Held: direction keys move the camera each tick while t
 describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is dropped by the next press, move or menu, and cannot hold the element hostage', () => {
   const touch = (id: number, x: number, y: number, primary = true) => ({ id, type: 'touch' as const, x, y, buttons: 1, primary })
 
-  it('a new primary finger with a new id drops a finger whose up was lost, so a one-finger drag looks instead of pinching', () => {
-    attach({ lookSpeed: 0.01, touchSlop: 10, doubleTapMs: 300, longPressMs: 500 })
+  it('a new primary finger with a new id drops a finger whose up was lost, so a one-finger drag turns the graph instead of pinching', () => {
+    attach({ orbitSpeed: 0.01, touchSlop: 10, doubleTapMs: 300, longPressMs: 500 })
     down(touch(2, 100, 100))
     // Chromium gives the next touch a new id, so the id was never reused and its up never came.
     down(touch(3, 200, 200))
     moveTo(touch(3, 260, 200))
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
     up({ id: 3, type: 'touch', x: 260, y: 200 })
     vi.advanceTimersByTime(1000)
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
     tap(300, 300, 'touch', 4)
     vi.advanceTimersByTime(300)
     expect(calls[calls.length - 1]).toEqual(['select', 300, 300])
@@ -1045,7 +1137,7 @@ describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is droppe
     moveTo({ x: 200, y: 100, buttons: 0 })
     moveTo({ x: 250, y: 100, buttons: 0 })
     vi.advanceTimersByTime(1000)
-    expect(names()).toEqual(['look', 'hover', 'hover'])
+    expect(names()).toEqual(['orbit', 'hover', 'hover'])
     expect(names()).not.toContain('select')
   })
 
@@ -1058,7 +1150,7 @@ describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is droppe
     // The element is free again.
     down({ type: 'pen', x: 100, y: 100, buttons: 1 })
     moveTo({ type: 'pen', x: 150, y: 100, buttons: 1 })
-    expect(names()).toEqual(['look'])
+    expect(names()).toEqual(['orbit'])
   })
 
   it('a finger moving with a zero buttons field does not end its gesture', () => {
@@ -1066,7 +1158,7 @@ describe('Lost-Up-Never-Blocks-Input: a pointer whose up never arrived is droppe
     down(touch(1, 100, 100))
     moveTo({ id: 1, type: 'touch', x: 150, y: 100, buttons: 0 })
     moveTo({ id: 1, type: 'touch', x: 170, y: 100, buttons: 0 })
-    expect(names()).toEqual(['look', 'look'])
+    expect(names()).toEqual(['orbit', 'orbit'])
   })
 
   it('a macOS ctrl-click gives the context intent only, and never a select after it', () => {
@@ -1266,8 +1358,10 @@ describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that dep
     const detach = attach()
     down({ x: 100, y: 100 })
     moveTo({ x: 200, y: 100, buttons: 1 })
-    expect(calls[0][1]).toBeCloseTo(-100 * 0.0018, 9)
-    up({ x: 200, y: 100 })
+    expect(calls[0]).toEqual(['orbit', expect.closeTo(100 * (2 * Math.PI) / 600, 9), expect.closeTo(0, 9)])
+    moveTo({ x: 300, y: 100, buttons: 1, shift: true })
+    expect(calls[1]).toEqual(['look', expect.closeTo(-100 * 0.0018, 9), expect.closeTo(0, 9)])
+    up({ x: 300, y: 100 })
     calls = []
     el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
     detach.tick(100)
@@ -1316,21 +1410,21 @@ describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that dep
   })
 
   it('setOptions changes the speeds for the next event, and leaves what it does not name', () => {
-    const detach = attach({ lookSpeed: 0.01, dragSlop: 4 })
-    detach.setOptions({ lookSpeed: 0.02, moveSpeed: 200 })
+    const detach = attach({ orbitSpeed: 0.01, dragSlop: 4 })
+    detach.setOptions({ orbitSpeed: 0.02, moveSpeed: 200 })
     down({ x: 100, y: 100 })
     moveTo({ x: 110, y: 100, buttons: 1 })
-    expect(calls[0][1]).toBeCloseTo(-0.2, 9)
+    expect(calls[0][1]).toBeCloseTo(0.2, 9)
     el.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', bubbles: true, cancelable: true }))
     detach.tick(100)
     expect(calls[1][1]).toBeCloseTo(20, 9)
     // dragSlop was not named, so it is still 4: the next press is a tap under 4 px.
-    detach.setOptions({ lookSpeed: undefined })
+    detach.setOptions({ orbitSpeed: undefined })
     calls = []
     up({ x: 110, y: 100 })
     down({ x: 100, y: 100 })
     moveTo({ x: 110, y: 100, buttons: 1 })
-    expect(calls[0][1]).toBeCloseTo(-0.2, 9)
+    expect(calls[0][1]).toBeCloseTo(0.2, 9)
   })
 
   it('speedsFor turns the camera into pixels-to-angle and pixels-to-distance', () => {
@@ -1339,11 +1433,13 @@ describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that dep
     const s = speedsFor(600, 60, 150)
     expect(s.lookSpeed).toBeCloseTo(1 / focal, 12)
     expect(s.slideSpeed).toBeCloseTo(150 / focal, 12)
+    // As the old orbit controls turned: a drag the height of the view is a full turn.
+    expect(s.orbitSpeed).toBeCloseTo((2 * Math.PI) / 600, 12)
   })
 
   it('speedsFor falls back to fixed speeds when the camera gives nothing usable', () => {
     for (const bad of [[0, 60, 150], [600, 0, 150], [600, 60, 0], [NaN, 60, 150], [600, 60, -3], [600, 180, 150]] as const) {
-      expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2 })
+      expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2, orbitSpeed: (2 * Math.PI) / 600 })
     }
   })
 })
