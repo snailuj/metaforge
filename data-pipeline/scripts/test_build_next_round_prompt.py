@@ -154,3 +154,38 @@ def test_main_runs_on_mixed_v1_v2_judgements(tmp_path, monkeypatch, capsys):
     assert [ae["notes"] for ae in out["anti_examples"]] == [
         "merge: the middle hop only works as a merged concept"
     ]
+
+
+# --- already-enriched topics are read from the current round-file names ---
+
+def _chain_line(topic):
+    return json.dumps({"schema_version": "chain.v1", "topic": topic, "vehicle": "x"})
+
+
+def _run_main(tmp_path, monkeypatch, capsys):
+    topics = tmp_path / "topics.json"
+    topics.write_text(json.dumps({"topics": [{"word": w} for w in
+                                             ("anchor", "tide", "verdict", "harbour")]}))
+    monkeypatch.setattr(sys, "argv", [
+        "build_next_round_prompt.py", "--judgements", str(tmp_path / "none.jsonl"),
+        "--topics-input", str(topics), "--rounds-dir", str(tmp_path),
+    ])
+    assert main() == 0
+    return set(json.loads(capsys.readouterr().out)["next_batch"])
+
+
+def test_main_excludes_topics_in_chain_topics_round_files(tmp_path, monkeypatch, capsys):
+    (tmp_path / "chain-topics_spike_r1.jsonl").write_text(_chain_line("anchor") + "\n")
+    (tmp_path / "chain-topics_curated.jsonl").write_text(_chain_line("tide") + "\n")
+    assert _run_main(tmp_path, monkeypatch, capsys) == {"verdict", "harbour"}
+
+
+def test_main_still_excludes_legacy_round_file_names(tmp_path, monkeypatch, capsys):
+    (tmp_path / "sonnet_chains_provisional_r1.jsonl").write_text(_chain_line("anchor") + "\n")
+    assert _run_main(tmp_path, monkeypatch, capsys) == {"tide", "verdict", "harbour"}
+
+
+def test_main_ignores_stock_cohort(tmp_path, monkeypatch, capsys):
+    (tmp_path / "stock").mkdir()
+    (tmp_path / "stock" / "chain-topics_stock.jsonl").write_text(_chain_line("anchor") + "\n")
+    assert "anchor" in _run_main(tmp_path, monkeypatch, capsys)
