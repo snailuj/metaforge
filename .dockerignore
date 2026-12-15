@@ -1,0 +1,8 @@
+# Only api/, web/, strings/ and deploy/cloudrun/ go into the image.
+*
+!api/
+!web/
+!strings/
+!deploy/cloudrun/
+web/node_modules/
+web/dist/
