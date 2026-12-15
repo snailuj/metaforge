@@ -1,0 +1,1 @@
+Firebase Hosting needs a public folder. It stays empty so every request goes to Cloud Run.
