@@ -346,9 +346,13 @@ describe('mf-app deep links: opening a link', () => {
       return dict[w] ?? word(w, [])
     })
     return {
+      /** Returns a function that releases just these words. */
       hold: (...ws: string[]) => {
-        const gate = new Promise<void>(r => releases.push(r))
+        let open!: () => void
+        const gate = new Promise<void>(r => { open = r })
+        releases.push(open)
         for (const w of ws) held.set(w, gate)
+        return open
       },
       release: () => { held.clear(); for (const r of releases.splice(0)) r() },
     }
@@ -399,17 +403,57 @@ describe('mf-app deep links: opening a link', () => {
     expect(location.hash).toBe('#/word/flame?from=fire&open=blaze')
   })
 
-  // A word the visitor opens between replay steps stops the replay: the rest of the link is not opened.
-  it('stops replaying when the visitor opens a word between steps', async () => {
-    const gate = holdLookups()
-    gate.hold('b9')
-    const el = await mountMidway('#/word/fire?open=blaze,flame')
-    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
-    await click(el, 'heat')
-    gate.release()
+  const LINK = '#/word/fire?open=blaze,flame'
+  const fireOn = (target: Element | null, type: string, detail: unknown) =>
+    target!.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }))
+  const node = (el: MfApp, id: string) => data(el).nodes.find(n => n.id === id)
+  /** A visitor on the water view with a filter ticked, then a link pasted into the bar: the replay of LINK is midway. */
+  const mountMidwayAfterWater = async () => {
+    const el = await open('#/word/water')
+    fireOn(el.shadowRoot!.querySelector('mf-results-panel'), 'mf-relations-change', { hidden: new Set(['hypernym', 'similar']) })
     await flush(el)
-    expect(expandedIds(el)).toEqual(['fire', 'blaze', 'heat'])
-    expect(location.hash).toBe('#/word/fire?open=blaze,heat')
+    const entry = { state: history.state, url: location.hash }
+    expect(entry.url).toBe('#/word/water?hide=broader,similar')
+    history.pushState(null, '', LINK)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await turns(el)
+    return Object.assign(el, { waterEntry: entry })
+  }
+  const visitorMoves: Array<[string, () => Promise<MfApp>, (el: MfApp) => void | Promise<void>, string]> = [
+    ['a click on a word', () => mountMidway(LINK), el => fireOn(graphEl(el), 'mf-node-select', node(el, 'heat')), '#/word/fire?open=blaze,heat'],
+    ['a home move', () => mountMidway(LINK), el => fireOn(graphEl(el), 'mf-node-home', { id: 'heat' }), '#/word/heat?from=fire&open=blaze'],
+    ['a search', () => mountMidway(LINK), el => fireOn(el.shadowRoot!.querySelector('mf-search-bar'), 'mf-search', { word: 'water' }), '#/word/water'],
+    ['a double-click on a word', () => mountMidway(LINK), el => fireOn(graphEl(el), 'mf-node-navigate', { id: 'heat', word: 'heat' }), '#/word/heat'],
+    ['a word chosen in the forest panel', () => mountMidway(LINK), el => fireOn(el.shadowRoot!.querySelector('mf-forest-panel'), 'mf-forest-lookup', { word: 'heat' }), '#/word/heat'],
+    ['Back to a view held in memory', mountMidwayAfterWater, async el => {
+      const { state, url } = (el as any).waterEntry
+      history.replaceState(state, '', url) // what the browser does before it fires popstate
+      window.dispatchEvent(new PopStateEvent('popstate', { state }))
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+      await turns(el)
+      // The restored view swaps the graph at once, but the stalled replay still holds the bar until it is stopped.
+      expect(location.hash).toBe('#/word/water')
+    }, '#/word/water'],
+  ]
+  // Every move the visitor makes while a link replays stops it: the rest of the link is not
+  // applied, even while the visitor's own lookup is still on its way, and the bar ends up
+  // holding the visitor's own view, not the incoming link. (A forge is the same, above.)
+  it.each(visitorMoves)('every visitor move stops the replay: %s', async (_name, start, move, expectedHash) => {
+    const gate = holdLookups()
+    const blazeGlimpse = gate.hold('b9') // owed once blaze opens: the replay waits here before flame
+    const el = await start()
+    expect(expandedIds(el)).toEqual(['fire', 'blaze']) // the replay is midway
+    expect(location.hash).toBe(LINK) // and the bar holds the whole incoming link
+    const visitorsWord = gate.hold('water', 'heat') // the visitor's own lookup is slower than the replay
+    await move(el)
+    await turns(el)
+    blazeGlimpse()
+    await turns(el)
+    expect(expandedIds(el)).not.toContain('flame') // the replay did not go on to the link's next word
+    visitorsWord()
+    await flush(el)
+    expect(expandedIds(el)).not.toContain('flame')
+    expect(location.hash).toBe(expectedHash)
   })
 
   // While a link replays, the address bar keeps the whole link, so a reload mid-replay loses nothing.
