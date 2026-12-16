@@ -12,7 +12,7 @@ import { holdGraphEnabled } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
-import { DEFAULT_HIDDEN_RELATIONS, buildLink, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
+import { DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, buildLink, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
 import type { ForestResponse, LookupResult } from '@/types/api'
@@ -613,13 +613,13 @@ export class MfApp extends LitElement {
   }
 
   private handleLinkButton = async (): Promise<void> => {
-    const { url } = this.shareableLink()
-    await this.copyLink(url)
+    const { url, truncated } = this.shareableLink()
+    await this.copyLink(url, truncated)
   }
 
-  private async copyLink(url: string): Promise<void> {
+  private async copyLink(url: string, truncated: boolean): Promise<void> {
     await navigator.clipboard.writeText(url)
-    this.showLinkToast(getString('link-copied'))
+    this.showLinkToast(truncated ? getString('link-copied-partial', { count: MAX_LINK_WORDS }) : getString('link-copied'))
   }
 
   /** Resolves once the nearby words have settled, the moment the graph would

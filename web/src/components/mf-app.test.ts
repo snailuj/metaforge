@@ -2074,4 +2074,45 @@ describe('MfApp copy link', () => {
     expect(shown).toHaveBeenCalledTimes(1)
     expect(shown).toHaveBeenCalledWith('link-copied', 5000)
   })
+
+  // Rule: when the link cannot hold every opened word, the visitor is told how many it brings back.
+  it('says the link brings back only the first 50 words when it had to leave some out', async () => {
+    const { getString } = await import('@/lib/strings')
+    await search(el, 'fire')
+    const opened = Array.from({ length: 51 }, (_, i) => `word${i}`)
+    ;(el as any).expanded = new Map([['fire', mockResult], ...opened.map(w => [w, { word: w, senses: [] }] as const)])
+    const url = el.currentLinkUrl()
+    expect(decodeURIComponent(url.split('open=')[1]).split(',')).toEqual(opened.slice(0, 50))
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledWith(url)
+    expect(getString).toHaveBeenCalledWith('link-copied-partial', { count: 50 })
+    expect(shown).toHaveBeenCalledWith('link-copied-partial', 5000)
+    expect(shown).not.toHaveBeenCalledWith('link-copied', 5000)
+  })
+})
+
+// Rule: everything the link control says is plain words a visitor knows, with
+// no technical terms, and the failure names a way to get the link by hand.
+describe('Link-Control-Speaks-Plainly', () => {
+  const bundle = new FluentBundle('en-GB', { useIsolating: false })
+  bundle.addResource(new FluentResource(ftl))
+  const say = (id: string) => bundle.formatPattern(bundle.getMessage(id)!.value!, { count: 50 })
+  const ids = ['link-copy', 'link-share', 'link-copied', 'link-copied-partial', 'link-shared-partial', 'link-copy-failed']
+
+  it('words each message as agreed', () => {
+    expect(say('link-copy')).toBe('Copy link')
+    expect(say('link-share')).toBe('Share link')
+    expect(say('link-copied')).toBe('Link copied.')
+    expect(say('link-copied-partial')).toBe('Link copied. It brings back the first 50 words you opened.')
+    expect(say('link-shared-partial')).toBe('This link brings back the first 50 words you opened.')
+    expect(say('link-copy-failed')).toBe('Couldn’t copy the link. Copy it from the address bar instead.')
+  })
+
+  it('uses no technical terms', () => {
+    for (const id of ids) {
+      expect(say(id), id).not.toMatch(/\b(url|uri|clipboard|hash|deep|node|graph|recipe|truncat|lexeme|synset|api)\w*/i)
+    }
+  })
 })

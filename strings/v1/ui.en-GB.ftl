@@ -55,6 +55,9 @@ deep-link-forest-missing = The forest from this link is no longer saved.
 link-copy = Copy link
 link-share = Share link
 link-copied = Link copied.
+link-copied-partial = Link copied. It brings back the first { $count } words you opened.
+link-shared-partial = This link brings back the first { $count } words you opened.
+link-copy-failed = Couldn’t copy the link. Copy it from the address bar instead.
 
 ## Graph navigation (the home star, and Undo)
 home-make = Make { $word } the home star
