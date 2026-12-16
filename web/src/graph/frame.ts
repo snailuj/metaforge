@@ -31,6 +31,8 @@
 //
 // Cost per frame: one pass over the words (a projection each), a sort of the
 // drawn words by depth, then one pass over the links. That is O(N log N + L) time.
+// A label's size follows its word's depth (DrawNode.labelScale), so near words
+// read larger and far ones smaller; the layer and label placement both read it.
 // Allocation per frame: one DrawNode per drawn word, one DrawEdge per drawn link
 // (and an anchor for the grounds of each lit one),
 // the array that holds and sorts the words, an Int32Array and a Uint8Array of the
@@ -45,6 +47,7 @@ import { ghostAlphas as computeGhostAlphas } from './ghost-fade'
 import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS, labelColour, readableOpacity } from './colours'
 import { flickerKey } from './flicker'
+import { LABEL_STYLES, labelScaleAt } from './labels'
 
 export type GlowMethod = 'full' | 'sprite' | 'off'
 
@@ -81,8 +84,16 @@ export interface DrawNode {
   fading: boolean
   /** A mark after the label, such as the live star on an endpoint. */
   mark?: string
-  /** Opacity of the label alone: ghosts and receded words fade it separately. Layers draw the label at this. */
+  /** Opacity of the label alone: ghosts and receded words fade it separately. Layers draw the label at this, times `labelFade`. */
   labelOpacity: number
+  /** The word the graph is built around: a layer draws the home crown over its label. */
+  home: boolean
+  /** The word's own words are being fetched (FrameInput.loadingIds): a layer draws the loading ring round it. */
+  loading: boolean
+  /** How large the label is drawn, as a share of its style's size: nearer is larger, between a floor and a ceiling (labels.ts, labelScaleAt). */
+  labelScale: number
+  /** How far the label has eased in, 0 to 1. buildFrame gives 1; label placement with a memory eases it (labels.ts). */
+  labelFade: number
   /**
    * Where the label is drawn, in CSS pixels from the viewport's top left, or
    * null when it is hidden. buildFrame leaves it null; label placement fills it,
@@ -158,6 +169,8 @@ export interface Frame {
   nodes: DrawNode[]
   edges: DrawEdge[]
   glow: GlowMethod
+  /** Draw nothing that moves by itself: the loading ring stands still. Absent means motion is fine. */
+  reducedMotion?: boolean
 }
 
 /** Draws a frame and nothing else: it never reads graph state, runs physics or answers clicks. */
@@ -212,6 +225,10 @@ export interface FrameInput {
   pressedId?: string | null
   /** The word under the pointer, which placeLabels is given too: a ghost's label shows in full while hovered. */
   hoverId?: string | null
+  /** Words whose own words are being fetched; null or absent for none. */
+  loadingIds?: ReadonlySet<string> | null
+  /** The depth at which a label is drawn at its style's own size. Absent, every label is. */
+  labelDepth?: number
 }
 
 /** The smallest radius a word is drawn at, in CSS pixels. Applied here, not in a
@@ -418,6 +435,10 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
     fading: info?.stream === 'fading',
     mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
     labelOpacity: labelOpacityOf(node, info, look, ghostAlpha?.label ?? 1, s),
+    home: central,
+    loading: s.input.loadingIds?.has(node.id) ?? false,
+    labelScale: labelScaleAt(at.depth, s.input.labelDepth, LABEL_STYLES[look.kind].pill),
+    labelFade: 1,
     labelBox: null,
   }
 }
@@ -590,5 +611,5 @@ export function buildFrame(input: FrameInput): Frame {
     const line = drawLine(links[li], li, c)
     if (line) edges.push(line)
   }
-  return { time, nodes: drawn, edges, glow: input.glow ?? 'full' }
+  return { time, nodes: drawn, edges, glow: input.glow ?? 'full', reducedMotion: s.reducedMotion }
 }

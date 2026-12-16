@@ -2,13 +2,16 @@
 // below, focusNode and five events. It replaced the 3d-force-graph element of the
 // same tag (docs/plans/2026-11-19-canvas-graph-switch.md).
 //
-// Each frame: the layout steps, the keys move the camera, the camera advances its
-// flight, then buildFrame, placeLabels with the viewport, and layer.draw. Clicks
+// Each frame: the layout steps, the keys move the camera, any turn still owed
+// from a drag is paid out (coast.ts), a framing in force re-aims the camera's
+// glide at where its words are now, the camera advances, then buildFrame,
+// placeLabels with the viewport and the label memory, and layer.draw. Clicks
 // and hovers are answered by pick and pickEdge against the last frame drawn.
 //
 // Rest when settled: an animation frame is asked for only while something moves
-// (the layout ticks, the camera flies, a direction key is held, a fade runs, or
-// forest motion runs). Otherwise a change asks for one frame and the canvas
+// (the layout ticks, the camera glides, a drag's turn is still being paid out, a
+// direction key is held, a fade runs, a label eases in or out, a word shows its
+// loading ring, or forest motion runs). Otherwise a change asks for one frame and the canvas
 // rests. An unjudged link's flicker changes only when a spell ends, so a timer
 // wakes the loop then, for one frame. A pointer move is picked against the last
 // frame and draws only on a change.
@@ -86,8 +89,51 @@
 //                                    canvas, so one more frame is drawn.
 //   RESTING + rung change         -> cannot happen: rungs change only inside a frame.
 //
+// Guided moves (Fly-By-Framing). Every guided move is a damped glide
+// (camera.ts, glideTo): the camera eases the point it looks at, its distance and
+// its facing, so no move starts or stops with a jolt.
+//   FREE     no framing: the camera is where the player left it.
+//   FRAMING  a set of words is being framed. Each frame the layout moves, the
+//            glide is re-aimed at where those words are now, so words that are
+//            still spreading are followed in one move, not a string of them.
+//            Presentation: the view swings and zooms toward the words.
+//   FREE + a new central word          -> FRAMING every shown word round it, with
+//                                         a swing (FLYBY_TURN). The first picture
+//                                         cuts to the framing, then swings.
+//   FREE + focusNode(id)               -> FRAMING every shown word round id, with a swing.
+//   FRAMING the same word + focusNode  -> FRAMING, unchanged: no second swing.
+//   any + frameWords(ids)              -> FRAMING those words alone (the words a
+//                                         click loaded, with the word clicked),
+//                                         with a swing. Fewer than two words that
+//                                         are in the graph: nothing, false.
+//   any + Return to word, forest framing -> FRAMING every shown word round the
+//                                         central word, no swing: pressed twice it
+//                                         ends in the same place.
+//   FRAMING + words not placed or all hidden -> FRAMING, the camera left alone
+//                                         until one has a place.
+//   FRAMING + layout at rest and glide arrived -> FREE.
+//   FRAMING + a drag, key, wheel or pinch -> FREE at once: the player's move wins.
+//   Reduced motion: each framing cuts, once when asked and once when the layout
+//   comes to rest.
+//
+// Turning (Drag-Coasts-To-Rest): a drag or held Shift+arrow owes its turn; each
+// frame pays out a share, so the view eases after the pointer and coasts to rest
+// when it stops. Reduced motion pays in full at once. A guided move forgets
+// what is owed.
+//
+// Home star (a button that follows a word)
+//   HIDDEN   no candidate (nothing clicked, or the central word clicked), or the
+//            candidate is not drawn (hidden by a filter, behind the viewer).
+//   OFFERED  the last word clicked wears an outlined crown beside it: a real
+//            button, so it takes focus and has a name. Presentation: the crown
+//            outline over or under the word, opposite its label.
+//   OFFERED + press -> mf-node-home goes to the app, which builds the graph round
+//            that word; the filled crown then sits on it. Undo: the app's toast
+//            and Back. Pressed again before the app answers: the app's own guard.
+//   any + candidate changes -> the button follows the new word, or hides.
+//
 // Return to word (a button)
-//   press    -> the camera flies back to the central word, framing the shown words.
+//   press    -> the camera glides back to the central word, framing the shown words.
 //   press again, mid-flight or after -> flies again from where it is to the same
 //               place: the end state is the same (idempotent). Undo: none needed,
 //               free flight moves away again. Reduced motion cuts instead of flying.
@@ -97,7 +143,8 @@
 //
 // Drag pivot (the word input's orbit turns the graph round)
 //   CENTRAL  the central word: after setup, a new central word, Return to word
-//            and a forest framing, which all fly to it.
+//            and a forest framing, which all fly to it. frameWords makes the
+//            first of its words (the word clicked) the pivot.
 //   WORD     the word focusNode last flew to. Presentation for both: the word a
 //            drag leaves at its screen point.
 //   any + a flight to a word        -> that word. Logged when it changes.
@@ -119,12 +166,13 @@ import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/gr
 import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
-import { createCamera, fitDistance, flyTo, look, move, orbit, resize, step, type Camera, type Vec3 } from '@/graph/camera'
+import { createCamera, fitDistance, glideTo, look, move, orbit, resize, setCover, step, type Camera, type Vec3 } from '@/graph/camera'
+import { createCoast } from '@/graph/coast'
 import {
   buildFrame, flickerKey, isVisible, motionRate, motionRun, MOTION_QUIET_MS, SPARK_MS,
   type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod,
 } from '@/graph/frame'
-import { placeLabels } from '@/graph/labels'
+import { createLabelMemory, placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
 import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/render/quality'
 import { pick, pickEdge } from '@/graph/pick'
@@ -178,9 +226,19 @@ const defaultDeps = (): CanvasGraphDeps => ({
 const sparkles = (e: DrawEdge) => (e.particles > 0 && e.particleSpeed > 0) || (e.sparks !== undefined && e.sparks.length > 0)
 
 const TAG = 'mf-force-graph'
-// Flight times: a re-centre and a fit to the whole graph.
-const FOCUS_FLY_MS = 900
-const FIT_FLY_MS = 800
+/** How far a fly-by swings the view round the words it frames, radians (about 30 degrees). */
+export const FLYBY_TURN = 0.52
+/** World units kept clear round a framed group of words, so their labels fit too. */
+const GROUP_MARGIN = 14
+/** A framing in force starts a fresh glide only when its goal has moved this share of the distance. */
+const REAIM_SHARE = 0.03
+/** The home button's size, and the space between it and its word, CSS pixels. */
+const HOME_BUTTON = { size: 44, gap: 2 } as const
+
+/** What a guided move keeps in view: every shown word round one word, or a named group. */
+type Framing = { kind: 'word'; id: string } | { kind: 'words'; ids: readonly string[] }
+const sameFraming = (a: Framing | null, b: Framing): boolean =>
+  !!a && a.kind === b.kind && (a.kind === 'word' ? a.id === (b as typeof a).id : a.ids.join('\n') === (b as typeof a).ids.join('\n'))
 /** CSS pixels a fingertip may miss a word by. */
 const TOUCH_SLOP = 22
 /** CSS pixels a pointer may miss a line by. */
@@ -255,9 +313,59 @@ export class MfForceGraph extends LitElement {
       outline: 2px solid var(--colour-accent-gold);
       outline-offset: 2px;
     }
+    .make-home {
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline-start: 0;
+      inline-size: 44px;
+      block-size: 44px;
+      padding: 0;
+      border: 0;
+      background: none;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      visibility: hidden;
+      /* Moved by the frame loop; the page's direction does not flip it. */
+      direction: ltr;
+    }
+    .make-home.shown {
+      visibility: visible;
+    }
+    .make-home span {
+      display: grid;
+      place-items: center;
+      inline-size: 30px;
+      block-size: 30px;
+      border: 1px solid var(--colour-accent-gold-dim);
+      border-radius: 50%;
+      background: var(--colour-panel-deep);
+      color: var(--colour-accent-gold);
+    }
+    .make-home svg {
+      display: block;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.6;
+      stroke-linejoin: round;
+    }
+    .make-home:hover span,
+    .make-home:focus-visible span {
+      border-color: var(--colour-accent-gold);
+      background: var(--colour-accent-gold);
+      color: var(--colour-bg-primary);
+    }
+    .make-home:focus-visible {
+      outline: 2px solid var(--colour-accent-gold);
+      outline-offset: -4px;
+      border-radius: 50%;
+    }
     @media (prefers-reduced-motion: no-preference) {
       .return {
         transition: border-color 160ms ease;
+      }
+      .make-home span {
+        transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
       }
     }
   `
@@ -276,6 +384,12 @@ export class MfForceGraph extends LitElement {
   @property({ attribute: false }) loading = false
   /** Hold words already on screen still while newcomers settle ('mf-hold-graph'). */
   @property({ attribute: false }) holdOnArrival = false
+  /** Words whose own words are being fetched: each shows the loading ring. */
+  @property({ attribute: false }) loadingIds: ReadonlySet<string> | null = null
+  /** CSS pixels of the graph's top and bottom that other panels cover (a phone's search bar and sheet): framing keeps clear of them. */
+  @property({ attribute: false }) cover: { top: number; bottom: number } | null = null
+  /** The word offered as the next home (the last one clicked): it wears the home button. */
+  @property({ attribute: false }) homeCandidateId: string | null = null
 
   /** Set before the element connects; read once, when it first renders. */
   deps: Partial<CanvasGraphDeps> = {}
@@ -307,6 +421,20 @@ export class MfForceGraph extends LitElement {
   /** A drag found no word to turn round and said so; quiet until one turns. */
   private orbitStalled = false
   private pendingFocus: string | null = null
+  private pendingGroup: readonly string[] | null = null
+  /** The guided move in force (see Guided moves in the header); null when the camera is free. */
+  private framing: Framing | null = null
+  /** Where the framing last aimed the camera, to tell when its words have moved on. */
+  private readonly aimed = { x: 0, y: 0, z: 0, distance: 0 }
+  // Turns a drag or a held key still owes (see Turning in the header).
+  private readonly orbitOwed = createCoast()
+  private readonly lookOwed = createCoast()
+  private readonly paid = { a: 0, b: 0 }
+  private labelMemory = createLabelMemory()
+  /** The player has moved the camera since the last guided move. */
+  private playerMoved = false
+  private homeButton: HTMLButtonElement | null = null
+  private homeShownAt = ''
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
   /** The first framing distance: where ghosts are faintest (ghost-fade.ts). */
@@ -361,6 +489,11 @@ export class MfForceGraph extends LitElement {
   /** Test hook: the last frame drawn. */
   get __test_frame(): Frame | null {
     return this.frame
+  }
+
+  /** Test hook: a guided move is still gliding. */
+  get __test_gliding(): boolean {
+    return this.camera.glide !== null
   }
 
   /** Test hook: the layout the element holds, if any. */
@@ -418,6 +551,10 @@ export class MfForceGraph extends LitElement {
     this.centralId = null
     this.pivotId = null
     this.pivotStandIn = null
+    this.framing = null
+    this.orbitOwed.clear()
+    this.lookOwed.clear()
+    this.labelMemory = createLabelMemory()
     this.d = { ...defaultDeps(), ...this.deps }
     this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
     try {
@@ -436,7 +573,7 @@ export class MfForceGraph extends LitElement {
     this.stage = stage
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
     const { width, height } = this.measure()
-    this.camera = createCamera({ width, height, reducedMotion: this.reducedMotion })
+    this.camera = createCamera({ width, height, reducedMotion: this.reducedMotion, coverTop: this.cover?.top, coverBottom: this.cover?.bottom })
     this.layer = createCanvasLayer({
       context: this.d.context,
       makeCanvas: this.d.makeCanvas,
@@ -448,9 +585,13 @@ export class MfForceGraph extends LitElement {
     stage.addEventListener('pointerdown', this.notePointer, { capture: true })
     stage.addEventListener('pointermove', this.notePointer, { capture: true })
     this.input = attachInput(stage, {
-      look: (dYaw, dPitch) => this.setCamera(look(this.camera, dYaw, dPitch)),
-      orbit: (dYaw, dPitch) => this.orbitBy(dYaw, dPitch),
-      move: (forward, right, up) => this.setCamera(move(this.camera, forward, right, up)),
+      look: (dYaw, dPitch) => this.turnBy('look', dYaw, dPitch),
+      orbit: (dYaw, dPitch) => this.turnBy('orbit', dYaw, dPitch),
+      move: (forward, right, up) => {
+        this.framing = null
+        this.playerMoved = true
+        this.setCamera(move(this.camera, forward, right, up))
+      },
       hover: (x, y) => this.hoverAt({ x, y }),
       hoverEnd: () => this.hoverAt(null),
       select: (x, y) => this.onSelect(x, y),
@@ -495,6 +636,11 @@ export class MfForceGraph extends LitElement {
     this.keysHeld = false
     this.pressedId = null
     this.hoverPoint = null
+    this.framing = null
+    this.orbitOwed.clear()
+    this.lookOwed.clear()
+    this.homeButton = null
+    this.homeShownAt = ''
   }
 
   /** The graph cannot run. The caller shows why; only a reload can help. */
@@ -523,8 +669,12 @@ export class MfForceGraph extends LitElement {
       console.debug(`[${TAG}] layout ready`)
       this.feed()
       if (this.pendingFocus !== null) {
-        this.flyToWord(this.pendingFocus, FOCUS_FLY_MS)
+        this.frameOn({ kind: 'word', id: this.pendingFocus }, { turn: FLYBY_TURN })
         this.pendingFocus = null
+      }
+      if (this.pendingGroup !== null) {
+        this.frameWords(this.pendingGroup)
+        this.pendingGroup = null
       }
     } catch (err) {
       // Logged even after removal, so a failed load is never silent.
@@ -544,6 +694,7 @@ export class MfForceGraph extends LitElement {
   updated(changed: PropertyValues<this>): void {
     if (!this.live) return
     if (changed.has('holdOnArrival') && this.layout) this.layout.holdOnArrival = this.holdOnArrival
+    if (changed.has('cover')) this.onCover()
     if (changed.has('graphData') || changed.has('forest') || changed.has('forestVisible')) this.streamAt = -Infinity
     if (changed.has('graphData')) this.feed()
     if (changed.has('forest') && forestLanded(changed.get('forest') as ForestOverlay | null | undefined, this.forest)) {
@@ -551,6 +702,11 @@ export class MfForceGraph extends LitElement {
     }
     // After the feed above, so the last arrival's warm-up still ran held.
     if (changed.has('loading') && !this.loading) this.layout?.releaseHeld('loading finished')
+    const button = this.renderRoot.querySelector<HTMLButtonElement>('.make-home')
+    if (button !== this.homeButton) {
+      this.homeButton = button
+      this.homeShownAt = ''
+    }
     this.hoverDirty = true
     this.requestDraw()
   }
@@ -574,7 +730,9 @@ export class MfForceGraph extends LitElement {
       const first = this.centralId === null
       this.centralId = central.id
       console.debug(`[${TAG}] central word`, { id: central.id, first })
-      this.flyHome(first ? 0 : FOCUS_FLY_MS)
+      // The first picture cuts to the framing, so nothing flies in from nowhere, then swings.
+      if (first) this.frameOn({ kind: 'word', id: central.id }, { cut: true })
+      this.frameOn({ kind: 'word', id: central.id }, { turn: FLYBY_TURN, again: true })
     }
     this.requestDraw()
   }
@@ -603,27 +761,123 @@ export class MfForceGraph extends LitElement {
     return r
   }
 
-  private flyHome(durationMs: number): void {
-    if (this.centralId !== null) this.flyToWord(this.centralId, durationMs)
-  }
-
-  /** Fly to a word, far enough back to frame every shown word round it. A word
-   *  not placed yet is aimed at the origin, where a fresh layout centres. */
-  private flyToWord(id: string, durationMs: number): void {
-    if (!this.layout) return
-    this.setPivot(id)
-    const at: Vec3 = { x: 0, y: 0, z: 0 }
-    if (!this.positionOf({ id }, at)) at.x = at.y = at.z = 0
-    const distance = fitDistance(this.camera, this.reachFrom(at), forestFramePadding(this.viewportWidth))
-    this.focusDepth = distance
-    if (this.ghostRef === null) this.ghostRef = distance
-    this.input?.setOptions(speedsFor(this.camera.height, this.camera.fov, distance))
-    this.setCamera(flyTo(this.camera, at, this.d.now(), durationMs, distance))
+  private flyHome(): void {
+    if (this.centralId !== null) this.frameOn({ kind: 'word', id: this.centralId }, { again: true })
   }
 
   /**
-   * Fly the camera to a node. Returns false when the graph does not hold it. While
-   * the layout is still loading the flight waits for it.
+   * Where a framing aims the camera now: the point to look at and how far back
+   * to stand. False when none of its words has a place yet. O(words).
+   */
+  private aimOf(framing: Framing, out: { x: number; y: number; z: number; distance: number }): boolean {
+    const padding = forestFramePadding(this.viewportWidth)
+    const at: Vec3 = { x: 0, y: 0, z: 0 }
+    if (framing.kind === 'word') {
+      // A word not placed yet is aimed at the origin, where a fresh layout centres.
+      if (!this.positionOf({ id: framing.id }, at)) at.x = at.y = at.z = 0
+      out.x = at.x
+      out.y = at.y
+      out.z = at.z
+      out.distance = fitDistance(this.camera, this.reachFrom(at), padding)
+      return true
+    }
+    // A named group: the middle of the words that are shown and placed, and far enough back for all of them.
+    const forest = this.activeForest
+    const filters = this.filters
+    const shown: Vec3[] = []
+    for (const id of framing.ids) {
+      const node = this.nodeById(id)
+      if (!node || !isVisible(node, forest?.byNodeId.get(id), forest !== null, filters) || !this.positionOf(node, at)) continue
+      shown.push({ ...at })
+    }
+    if (shown.length === 0) return false
+    let x = 0, y = 0, z = 0
+    for (const p of shown) {
+      x += p.x / shown.length
+      y += p.y / shown.length
+      z += p.z / shown.length
+    }
+    let r = 0
+    for (const p of shown) r = Math.max(r, Math.hypot(p.x - x, p.y - y, p.z - z))
+    out.x = x
+    out.y = y
+    out.z = z
+    out.distance = fitDistance(this.camera, r + GROUP_MARGIN, padding)
+    return true
+  }
+
+  /**
+   * Start a guided move that frames `framing` (see Guided moves in the header).
+   * `turn` swings the view round the words as it goes. `cut` goes there at
+   * once. A framing already in force is left to run, with no second swing,
+   * unless `again` asks for the move afresh.
+   */
+  private frameOn(framing: Framing, { turn, cut = false, again = false }: { turn?: number; cut?: boolean; again?: boolean } = {}): void {
+    if (!this.layout) return
+    if (!again && !cut && sameFraming(this.framing, framing)) return
+    this.framing = framing
+    this.playerMoved = false
+    this.setPivot(framing.kind === 'word' ? framing.id : framing.ids[0])
+    this.orbitOwed.clear()
+    this.lookOwed.clear()
+    this.aim(cut, turn)
+  }
+
+  /** Aim the camera at the framing in force: start, re-aim or cut its glide. */
+  private aim(cut: boolean, turn?: number): void {
+    const framing = this.framing
+    const aimed = this.aimed
+    if (!framing || !this.aimOf(framing, aimed)) {
+      this.requestDraw()
+      return
+    }
+    this.focusDepth = aimed.distance
+    if (this.ghostRef === null) this.ghostRef = aimed.distance
+    this.input?.setOptions(speedsFor(this.camera.height, this.camera.fov, aimed.distance))
+    const now = this.d.now()
+    if (cut) {
+      const still = glideTo({ ...this.camera, glide: null, reducedMotion: true }, aimed, aimed.distance, now, { turn: turn ?? 0 })
+      this.setCamera({ ...still, reducedMotion: this.camera.reducedMotion })
+    } else {
+      this.setCamera(glideTo(this.camera, aimed, aimed.distance, now, { turn }))
+    }
+  }
+
+  /** Whether the framing's words have moved far enough from where the camera was last aimed to be worth a new glide. */
+  private aimDrifted(framing: Framing): boolean {
+    const was = { ...this.aimed }
+    const probe = { x: 0, y: 0, z: 0, distance: 0 }
+    if (!this.aimOf(framing, probe)) return false
+    const slack = REAIM_SHARE * was.distance
+    return !(was.distance > 0) || Math.hypot(probe.x - was.x, probe.y - was.y, probe.z - was.z) > slack || Math.abs(probe.distance - was.distance) > slack
+  }
+
+  /**
+   * Keep a framing on its words while the layout moves them, and end it once
+   * all is still. A glide in flight is re-aimed and keeps its speed; one that
+   * has arrived starts again only when the words have drifted. Reduced motion
+   * cuts once, when the layout comes to rest.
+   */
+  private trackFraming(layoutStepped: boolean): void {
+    const framing = this.framing
+    if (!framing) return
+    if (layoutStepped) {
+      if (this.reducedMotion) {
+        if (!this.layoutRunning) this.aim(true, 0)
+      } else if (this.camera.glide || this.aimDrifted(framing)) {
+        this.aim(false)
+      }
+    }
+    if (!this.layoutRunning && !this.camera.glide) {
+      this.framing = null
+      console.debug(`[${TAG}] framing done`, framing.kind === 'word' ? { id: framing.id } : { words: framing.ids.length })
+    }
+  }
+
+  /**
+   * Fly the camera to a node, framing every shown word round it. Returns false
+   * when the graph does not hold it. While the layout is still loading the
+   * flight waits for it.
    */
   focusNode(id: string): boolean {
     if (!this.nodeById(id)) {
@@ -638,18 +892,48 @@ export class MfForceGraph extends LitElement {
       this.pendingFocus = id
       return true
     }
-    this.flyToWord(id, FOCUS_FLY_MS)
+    this.frameOn({ kind: 'word', id }, { turn: FLYBY_TURN })
+    return true
+  }
+
+  /**
+   * Fly the camera to frame a group of words: the words a click loaded, with
+   * the word clicked first, which becomes the word a drag turns round. Ids the
+   * graph does not hold are dropped. Returns false, and moves nothing, when
+   * fewer than two are left (a click that loaded no new word has nowhere new to
+   * show) or the graph failed. While the layout is still loading the flight
+   * waits for it.
+   */
+  frameWords(ids: readonly string[]): boolean {
+    const known = [...new Set(ids)].filter(id => this.nodeById(id))
+    if (known.length < 2 || this.phase === 'failed') {
+      console.debug(`[${TAG}] frameWords: nothing to frame`, { asked: ids.length, known: known.length, phase: this.phase })
+      return false
+    }
+    if (!this.layout) {
+      this.pendingGroup = known
+      return true
+    }
+    console.debug(`[${TAG}] framing new words`, { round: known[0], words: known.length - 1 })
+    this.frameOn({ kind: 'words', ids: known }, { turn: FLYBY_TURN, again: true })
     return true
   }
 
   private onReturn = (): void => {
     console.debug(`[${TAG}] return to word`, { id: this.centralId })
-    this.flyHome(FOCUS_FLY_MS)
+    this.flyHome()
+  }
+
+  private onMakeHome = (): void => {
+    const node = this.homeCandidateId ? this.nodeById(this.homeCandidateId) : undefined
+    if (!node) return
+    console.debug(`[${TAG}] home star asked for`, { id: node.id })
+    emit(this, 'mf-node-home', node)
   }
 
   private scheduleForestFraming(): void {
     this.forestFrameTimers.forEach(clearTimeout)
-    this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => this.flyHome(FIT_FLY_MS), ms))
+    this.forestFrameTimers = FOREST_FRAME_AT_MS.map(ms => setTimeout(() => this.flyHome(), ms))
   }
 
   private setPivot(id: string): void {
@@ -693,6 +977,40 @@ export class MfForceGraph extends LitElement {
     return true
   }
 
+  /** A turn the player asked for: owed and paid out over frames, or applied at once under reduced motion. It ends any framing. */
+  private turnBy(kind: 'look' | 'orbit', dYaw: number, dPitch: number): void {
+    this.framing = null
+    this.playerMoved = true
+    // With nothing to turn round, or no smoothing wanted, the turn is not owed: it happens (or stalls) now.
+    if (this.reducedMotion || (kind === 'orbit' && !this.layout)) {
+      if (kind === 'orbit') this.orbitBy(dYaw, dPitch)
+      else this.setCamera(look(this.camera, dYaw, dPitch))
+      return
+    }
+    ;(kind === 'orbit' ? this.orbitOwed : this.lookOwed).push(dYaw, dPitch)
+    this.requestDraw()
+  }
+
+  /** Pay out this frame's share of the turns owed. True while more is owed. */
+  private payTurns(dt: number): boolean {
+    const paid = this.paid
+    let more = false
+    if (this.orbitOwed.owed) {
+      more = this.orbitOwed.take(dt, paid)
+      this.orbitBy(paid.a, paid.b)
+      // Nothing to turn round: what is owed would wait for ever.
+      if (this.orbitStalled) {
+        this.orbitOwed.clear()
+        more = false
+      }
+    }
+    if (this.lookOwed.owed) {
+      more = this.lookOwed.take(dt, paid) || more
+      this.camera = look(this.camera, paid.a, paid.b)
+    }
+    return more
+  }
+
   /** Turn the graph round the pivot word, read where it is now: physics may have moved it. */
   private orbitBy(dYaw: number, dPitch: number): void {
     const at: Vec3 = { x: 0, y: 0, z: 0 }
@@ -718,6 +1036,16 @@ export class MfForceGraph extends LitElement {
 
   private pixelRatio(): number {
     return Math.min(this.d.pixelRatio(), this.quality.pixelRatioCap)
+  }
+
+  /** The covered top or bottom changed: the view's centre moves with it, and a still camera glides to frame the central word again. */
+  private onCover(): void {
+    const next = setCover(this.camera, this.cover?.top ?? 0, this.cover?.bottom ?? 0)
+    if (next === this.camera) return
+    console.debug(`[${TAG}] cover`, { top: next.coverTop, bottom: next.coverBottom })
+    this.camera = next
+    // Only where the camera sits at a framing of the central word: a view the player chose is left alone.
+    if (this.layout && this.pivotId !== null && this.pivotId === this.centralId && !this.playerMoved) this.flyHome()
   }
 
   private onResize(): void {
@@ -870,13 +1198,7 @@ export class MfForceGraph extends LitElement {
       if (this.report) physicsMs = this.d.now() - t0
       moving = this.layoutRunning
     }
-    if (this.keysHeld && this.input) {
-      this.keysHeld = this.input.tick(dt)
-      moving ||= this.keysHeld
-    }
-    const flight = step(this.camera, now)
-    this.camera = flight.camera
-    moving ||= flight.moving
+    moving = this.stepCamera(dt, now, layoutStepped) || moving
     this.updateGhostFades(layoutStepped)
     if (this.hoverDirty) this.resolveHover()
     // Before the flicker step, so a spark a change allows is thrown in the same frame.
@@ -887,11 +1209,13 @@ export class MfForceGraph extends LitElement {
     // picture is drawn once, so it can afford sprite glow.
     const glow = !moving && this.quality.glow === 'off' ? 'sprite' : this.quality.glow
     const frame = this.layout ? buildFrame(this.frameInputAt(this.layout, now, glow)) : { time: now, nodes: [], edges: [], glow }
-    placeLabels(frame, layer.measure, this.hoverId, { viewport: { width: this.camera.width, height: this.camera.height } })
+    moving = this.placeFrameLabels(frame, layer, now) || moving
     const t1 = this.d.now()
     layer.draw(frame)
     const drawMs = this.d.now() - t1
     this.frame = frame
+    this.placeHomeButton(frame)
+    moving = this.ringTurns(frame) || moving
     // A frame drawn above its rung would mislead the quality steps.
     this.recordTimes(physicsMs, drawMs, glow === this.quality.glow)
 
@@ -902,6 +1226,35 @@ export class MfForceGraph extends LitElement {
       this.lastFrameAt = null
       this.wakeForFlicker(now)
     }
+  }
+
+  /** Everything that moves the camera this frame: held keys, turns still owed, a framing's re-aim, and the glide itself. True while any goes on. */
+  private stepCamera(dt: number, now: number, layoutStepped: boolean): boolean {
+    let moving = false
+    if (this.keysHeld && this.input) {
+      this.keysHeld = this.input.tick(dt)
+      moving = this.keysHeld
+    }
+    moving = this.payTurns(dt) || moving
+    this.trackFraming(layoutStepped)
+    const flight = step(this.camera, now)
+    this.camera = flight.camera
+    return flight.moving || moving
+  }
+
+  /** Place the frame's labels with the memory, so they hold their place and ease. True while one eases. */
+  private placeFrameLabels(frame: Frame, layer: CanvasLayer, now: number): boolean {
+    return placeLabels(frame, layer.measure, this.hoverId, {
+      viewport: { width: this.camera.width, height: this.camera.height },
+      memory: this.labelMemory,
+      now,
+      fadeMs: this.reducedMotion ? 0 : undefined,
+    })
+  }
+
+  /** A loading ring turns, so the picture changes every frame while one is drawn. */
+  private ringTurns(frame: Frame): boolean {
+    return !this.reducedMotion && !!this.loadingIds && this.loadingIds.size > 0 && frame.nodes.some(n => n.loading)
   }
 
   /** Steps the flicker no more often than the old renderer did. True while a
@@ -1038,7 +1391,36 @@ export class MfForceGraph extends LitElement {
     input.reducedMotion = this.reducedMotion
     input.pressedId = this.pressedId
     input.hoverId = this.hoverId
+    input.loadingIds = this.loadingIds
+    input.labelDepth = this.focusDepth
     return input
+  }
+
+  /**
+   * Put the home button by the candidate word as this frame drew it: over the
+   * word, or under it when its label sits over it. Hidden when the word is not
+   * drawn. Writes a style only when the place changed, so a still graph writes none.
+   */
+  private placeHomeButton(frame: Frame): void {
+    const button = this.homeButton
+    if (!button) return
+    const id = this.homeCandidateId
+    let at = ''
+    if (id !== null) {
+      const n = frame.nodes.find(d => d.id === id)
+      if (n && n.opacity > 0 && n.x >= 0 && n.x <= this.camera.width && n.y >= 0 && n.y <= this.camera.height) {
+        const box = n.labelBox
+        const labelOver = !!box && box.y + box.h <= n.y
+        const off = n.radius + HOME_BUTTON.gap
+        const x = Math.round(Math.min(this.camera.width - HOME_BUTTON.size, Math.max(0, n.x - HOME_BUTTON.size / 2)))
+        const y = Math.round(labelOver ? n.y + off : n.y - off - HOME_BUTTON.size)
+        at = `translate(${x}px, ${y}px)`
+      }
+    }
+    if (at === this.homeShownAt) return
+    this.homeShownAt = at
+    button.classList.toggle('shown', at !== '')
+    if (at) button.style.transform = at
   }
 
   /** Re-read the ghosts' fades only when the camera or the layout moved. */
@@ -1096,11 +1478,18 @@ export class MfForceGraph extends LitElement {
 
   render() {
     const central = this.phase === 'ready' ? this.central() : undefined
+    const candidate = this.phase === 'ready' && this.homeCandidateId ? this.nodeById(this.homeCandidateId) : undefined
+    const offer = candidate && candidate.relationType !== 'central' ? getString('home-make', { word: candidate.word }) : null
     return html`
       <div class="stage" tabindex="0" role="application" aria-label=${getString('graph-label')} aria-describedby="graph-keys"></div>
       <span id="graph-keys" class="hidden-text">${getString('graph-keys')}</span>
       ${central
         ? html`<button class="return" type="button" @click=${this.onReturn}>${getString('graph-return', { word: central.word })}</button>`
+        : nothing}
+      ${offer
+        ? html`<button class="make-home" type="button" title=${offer} aria-label=${offer} @click=${this.onMakeHome}>
+            <span><svg aria-hidden="true" viewBox="0 0 20 14" width="18" height="13"><path d="M2 12.5V3.5l4 4 4-6 4 6 4-4v9z" /></svg></span>
+          </button>`
         : nothing}
     `
   }

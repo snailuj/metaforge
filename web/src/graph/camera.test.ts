@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance } from './camera'
+import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance, glideTo, setCover } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -438,14 +438,24 @@ describe('Camera-Projects-Once: a camera is never built at a place or facing tha
 // Rule: a ball of words fitted by fitDistance sits inside the view, clear of
 // the padding, on the view's narrower side.
 describe('fitDistance', () => {
-  it('puts the edge of the ball the padding inside the narrower side of the view', () => {
+  it('keeps every point of the ball inside the padding on the narrower side, and its outline touches it', () => {
+    const rand = mulberry32(0xf17)
     for (const [width, height] of [[1200, 800], [390, 844]]) {
       const cam = createCamera({ x: 0, y: 0, z: 0, width, height })
       const d = fitDistance(cam, 50, 30)
-      // The ball sits ahead of the camera; its edge across the view is 50 to the right.
-      const edge = project(cam, 50, 0, -d, 0)!
+      const room = Math.min(width, height) / 2 - 30
       const centre = project(cam, 0, 0, -d, 0)!
-      expect(edge.x - centre.x).toBeCloseTo(Math.min(width, height) / 2 - 30, 6)
+      let widest = 0
+      // Points all over the ball's surface: the near side looms larger than the middle slice.
+      for (let k = 0; k < 4000; k++) {
+        const u = rand() * 2 - 1, a = rand() * Math.PI * 2, s = Math.sqrt(1 - u * u)
+        const p = project(cam, 50 * s * Math.cos(a), 50 * s * Math.sin(a), -d + 50 * u, 0)!
+        widest = Math.max(widest, Math.hypot(p.x - centre.x, p.y - centre.y))
+      }
+      expect(widest).toBeLessThanOrEqual(room + 1e-6)
+      expect(widest).toBeGreaterThan(room - 2)
+      // The middle slice alone sits a little inside: fitting only that would let the near side past the padding.
+      expect(project(cam, 50, 0, -d, 0)!.x - centre.x).toBeLessThan(room)
     }
   })
 
@@ -458,7 +468,7 @@ describe('fitDistance', () => {
     const cam = createCamera({ width: 200, height: 200 })
     const d = fitDistance(cam, 100, 500)
     const focal = 100 / Math.tan((cam.fov * Math.PI) / 360)
-    expect(d).toBeCloseTo((100 * focal) / 25, 6)
+    expect(d).toBeCloseTo((100 * Math.hypot(25, focal)) / 25, 6)
   })
 })
 
@@ -678,5 +688,135 @@ describe('Orbit-Stops-Over-The-Pivot: a tilt never takes the camera over the top
     expect(Math.asin(v.y / Math.hypot(v.x, v.y, v.z))).toBeCloseTo(MAX_PITCH, 9)
     expect(top.pitch).toBeGreaterThan(-MAX_PITCH + 0.2)
     expect(behind(top, p)).toBeGreaterThan(0)
+  })
+})
+
+describe('glideTo: a damped move that can be re-aimed', () => {
+  const run = (cam: Camera, from: number, ms: number, each = 16) => {
+    let c = cam
+    const seen: Camera[] = []
+    let moving = true
+    for (let t = from; t <= from + ms && moving; t += each) {
+      const r = step(c, t)
+      c = r.camera
+      moving = r.moving
+      seen.push(c)
+    }
+    return { camera: c, seen, moving }
+  }
+  const forward = (c: Camera) => ({ x: Math.cos(c.pitch) * Math.sin(c.yaw), y: Math.sin(c.pitch), z: -Math.cos(c.pitch) * Math.cos(c.yaw) })
+
+  it('starts where the camera is and ends the distance back from the point, facing it', () => {
+    const cam = createCamera({ x: 30, y: 10, z: 200, yaw: 0.2, pitch: 0.1 })
+    const target = { x: 5, y: -4, z: 12 }
+    const started = glideTo(cam, target, 80, 0, { turn: 0.5 })
+    const first = step(started, 0).camera
+    expect(first.x).toBeCloseTo(cam.x, 6)
+    expect(first.y).toBeCloseTo(cam.y, 6)
+    expect(first.z).toBeCloseTo(cam.z, 6)
+    const end = run(started, 0, 10000)
+    expect(end.moving).toBe(false)
+    expect(end.camera.glide).toBeNull()
+    expect(end.camera.yaw).toBeCloseTo(0.7, 6)
+    const f = forward(end.camera)
+    expect(end.camera.x + f.x * 80).toBeCloseTo(target.x, 6)
+    expect(end.camera.y + f.y * 80).toBeCloseTo(target.y, 6)
+    expect(end.camera.z + f.z * 80).toBeCloseTo(target.z, 6)
+  })
+
+  it('never jumps: no frame moves the camera farther than the one before it could have', () => {
+    const cam = createCamera({ z: 300 })
+    const { seen } = run(glideTo(cam, { x: 40, y: 0, z: 0 }, 60, 0, { turn: 0.6 }), 0, 10000)
+    let last = cam as Camera
+    let lastStep = 0
+    for (const c of seen) {
+      const moved = Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z)
+      // Speed builds and fades gradually: a step is never more than a little longer than the last.
+      expect(moved).toBeLessThan(lastStep + 2)
+      lastStep = moved
+      last = c
+    }
+  })
+
+  it('re-aimed mid-move, keeps its place and speed and arrives at the new goal', () => {
+    const cam = createCamera({ z: 300 })
+    let c = glideTo(cam, { x: 0, y: 0, z: 0 }, 60, 0, { turn: 0.4 })
+    for (let t = 0; t <= 480; t += 16) c = step(c, t).camera
+    const before = c
+    const re = glideTo(c, { x: 50, y: 20, z: 0 }, 120, 480)
+    expect(re.x).toBe(before.x)
+    expect(re.glide!.speed).toEqual(before.glide!.speed)
+    expect(re.glide!.goal.yaw).toBeCloseTo(0.4, 9)
+    const end = run(re, 496, 10000).camera
+    const f = forward(end)
+    expect(end.x + f.x * 120).toBeCloseTo(50, 5)
+    expect(end.y + f.y * 120).toBeCloseTo(20, 5)
+  })
+
+  it('reduced motion cuts to the goal', () => {
+    const cam = createCamera({ z: 300, reducedMotion: true })
+    const c = glideTo(cam, { x: 0, y: 0, z: 0 }, 60, 0, { turn: 0.4 })
+    expect(c.glide).toBeNull()
+    expect(c.z).toBeCloseTo(60 * Math.cos(0.4), 9)
+    expect(step(c, 0).moving).toBe(false)
+  })
+
+  it('a turn, look or move by the player takes over', () => {
+    const g = glideTo(createCamera(), { x: 0, y: 0, z: 0 }, 60, 0, { turn: 0.4 })
+    expect(look(g, 0.1, 0).glide).toBeNull()
+    expect(move(g, 1, 0, 0).glide).toBeNull()
+    expect(orbit(g, { x: 0, y: 0, z: 0 }, 0.1, 0).glide).toBeNull()
+  })
+
+  it('a point or distance that is not usable leaves the camera alone', () => {
+    const cam = createCamera()
+    expect(glideTo(cam, { x: NaN, y: 0, z: 0 }, 60, 0)).toBe(cam)
+    expect(glideTo(cam, { x: 0, y: 0, z: 0 }, 0, 0)).toBe(cam)
+    expect(glideTo(cam, { x: 0, y: 0, z: 0 }, Infinity, 0)).toBe(cam)
+  })
+
+  it('a tab that slept wakes without a leap', () => {
+    const g = glideTo(createCamera({ z: 300 }), { x: 0, y: 0, z: 0 }, 60, 0)
+    const a = step(g, 16).camera
+    const b = step(a, 60000).camera
+    expect(Math.abs(b.z - a.z)).toBeLessThan(40)
+    expect(b.glide).not.toBeNull()
+  })
+})
+
+describe('setCover: panels over the top and bottom of the view', () => {
+  it('a point straight ahead lands in the middle of what is left uncovered, and lines agree', () => {
+    const cam = setCover(createCamera({ z: 100, width: 400, height: 800 }), 100, 300)
+    const p = project(cam, 0, 0, 0, 1)!
+    expect(p.x).toBe(200)
+    expect(p.y).toBe((100 + 800 - 300) / 2)
+    const seg: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
+    segmentProjector(cam)(0, 0, 0, 10, 0, 0, seg)
+    expect(seg.y1).toBe(p.y)
+    // The size of things does not change: only where the centre is.
+    expect(p.radius).toBe(project(createCamera({ z: 100, width: 400, height: 800 }), 0, 0, 0, 1)!.radius)
+  })
+
+  it('fitDistance fits the ball into what is left, so every point of it is clear of both covers', () => {
+    const rand = mulberry32(0xc0)
+    const cam = setCover(createCamera({ x: 0, y: 0, z: 0, width: 400, height: 800 }), 100, 300)
+    const d = fitDistance(cam, 50, 20)
+    expect(d).toBeGreaterThan(fitDistance(createCamera({ x: 0, y: 0, z: 0, width: 800, height: 800 }), 50, 20))
+    for (let k = 0; k < 3000; k++) {
+      const u = rand() * 2 - 1, a = rand() * Math.PI * 2, s = Math.sqrt(1 - u * u)
+      const p = project(cam, 50 * s * Math.cos(a), 50 * s * Math.sin(a), -d + 50 * u, 0)!
+      expect(p.y).toBeGreaterThanOrEqual(100 + 20 - 1e-6)
+      expect(p.y).toBeLessThanOrEqual(800 - 300 - 20 + 1e-6)
+      expect(p.x).toBeGreaterThanOrEqual(0)
+      expect(p.x).toBeLessThanOrEqual(400)
+    }
+  })
+
+  it('no cover is the plain view; a cover that is not a usable number counts as none; an unchanged cover returns the same camera', () => {
+    const cam = createCamera({ z: 100 })
+    expect(project(cam, 0, 0, 0, 1)!.y).toBe(300)
+    expect(setCover(cam, NaN, -5)).toBe(cam)
+    const covered = setCover(cam, 10, 20)
+    expect(setCover(covered, 10, 20)).toBe(covered)
   })
 })

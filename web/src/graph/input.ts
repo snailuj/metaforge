@@ -11,9 +11,10 @@
 // The element must have `tabindex` (keys act only while it has focus) and
 // `touch-action: none` (or the browser takes touch drags for scrolling). A press
 // on the element focuses it. Reduced motion needs nothing here: every intent
-// is the player's own continuous input (a drag follows the pointer, with no
-// inertia after it), and the guided move a double click
-// starts is the camera's to cut short. So there is no reducedMotion option.
+// is the player's own continuous input (a drag follows the pointer; the
+// component, not this module, eases a turn after the pointer and lets it coast
+// to rest, and skips that under reduced motion), and the guided move a double
+// click starts is the camera's to cut short. So there is no reducedMotion option.
 //
 // CONTROLS
 // Approved: the rows of the table in docs/plans/2026-11-19-canvas-graph-switch.md,
