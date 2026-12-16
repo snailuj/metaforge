@@ -240,7 +240,7 @@ func (h *ForestHandler) HandleForest(w http.ResponseWriter, r *http.Request) {
 
 	if h.Cache != nil {
 		w.Header().Set("X-Forest-Cache", cacheState)
-		h.store(r.Context(), word, maxHops, result)
+		result.ID = h.store(r.Context(), word, maxHops, result)
 	}
 	if costKnown {
 		w.Header().Set("X-Forest-Cost-USD", strconv.FormatFloat(cost, 'f', 6, 64))
@@ -409,7 +409,7 @@ func (h *ForestHandler) streamForest(ctx context.Context, w http.ResponseWriter,
 		sse.event("error", map[string]string{"error": "metaphor forest generation failed", "kind": kind})
 	default:
 		if h.Cache != nil {
-			h.store(ctx, word, maxHops, result)
+			result.ID = h.store(ctx, word, maxHops, result)
 		}
 		sse.event("done", result)
 	}
@@ -480,20 +480,23 @@ func (s *sseWriter) flush() {
 	}
 }
 
-// store adds a forest worth serving again. Failures are logged, never
-// returned: the caller already has its forest.
-func (h *ForestHandler) store(ctx context.Context, word string, maxHops int, f forest.Forest) {
+// store adds a forest worth serving again and returns its saved id, or 0
+// when it skipped or failed: an unsaved forest has no id for a link to name.
+// Failures are logged, never returned: the caller already has its forest.
+func (h *ForestHandler) store(ctx context.Context, word string, maxHops int, f forest.Forest) int64 {
 	if len(f.Endpoints) == 0 {
 		slog.Info("forest: empty forest not cached", "word", word, "max_hops", maxHops)
-		return
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forestCacheWriteTimeout)
 	defer cancel()
-	if _, err := h.Cache.Add(ctx, word, maxHops, f); err != nil {
+	id, err := h.Cache.Add(ctx, word, maxHops, f)
+	if err != nil {
 		slog.Error("forest: cache write failed", "word", word, "max_hops", maxHops, "err", err)
-		return
+		return 0
 	}
-	slog.Info("forest: cached", "word", word, "max_hops", maxHops, "endpoints", len(f.Endpoints))
+	slog.Info("forest: cached", "word", word, "max_hops", maxHops, "forest_id", id, "endpoints", len(f.Endpoints))
+	return id
 }
 
 // HandleSaved handles GET /forge/forest/saved?word=<word>&max_hops=<1..5>:

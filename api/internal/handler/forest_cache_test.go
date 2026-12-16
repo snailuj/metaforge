@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -21,6 +22,19 @@ type fakeForestCache struct {
 	full              bool
 	fullErr           error
 	listErr           error
+	addID             int64                   // id Add reports; the add count when 0
+	byID              map[int64]forest.Forest // forests ByID can open, live or retired
+	byIDErr           error
+	byIDCalls         int
+}
+
+func (c *fakeForestCache) ByID(_ context.Context, id int64) (forest.Forest, bool, error) {
+	c.byIDCalls++
+	if c.byIDErr != nil {
+		return forest.Forest{}, false, c.byIDErr
+	}
+	f, ok := c.byID[id]
+	return f, ok, nil
 }
 
 func (c *fakeForestCache) List(_ context.Context, word string, maxHops int) ([]forest.Forest, error) {
@@ -48,7 +62,16 @@ func (c *fakeForestCache) Add(_ context.Context, word string, maxHops int, f for
 		return 0, c.writeErr
 	}
 	c.added = append(c.added, f)
+	if c.addID != 0 {
+		return c.addID, nil
+	}
 	return int64(len(c.added)), nil
+}
+
+func forestWithID(id int64, line string) forest.Forest {
+	f := forestWithLine(line)
+	f.ID = id
+	return f
 }
 
 func forestWithLine(line string) forest.Forest {
@@ -173,5 +196,86 @@ func TestForestUnconfiguredServesCacheHits(t *testing.T) {
 	cache.pool = nil
 	if w := getForest(h, "word=patience"); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("miss without a key: status %d, want 503", w.Code)
+	}
+}
+
+// Property: every answer that carries a forest names it by the id of the saved
+// row it came from, whichever path served it; a forest that was not saved has
+// no id at all.
+func TestForestAnswersCarryTheSavedRowID(t *testing.T) {
+	type answer struct {
+		name string
+		get  func(h *ForestHandler) forest.Forest
+	}
+	jsonAnswer := func(query string) func(h *ForestHandler) forest.Forest {
+		return func(h *ForestHandler) forest.Forest {
+			return decodeForest(t, getForest(h, query).Body.Bytes())
+		}
+	}
+	doneAnswer := func(query string) func(h *ForestHandler) forest.Forest {
+		return func(h *ForestHandler) forest.Forest {
+			evs, _ := parseSSE(t, getForestStream(h, query).Body.String())
+			last := evs[len(evs)-1]
+			if last.name != "done" {
+				t.Fatalf("last event %q, want done", last.name)
+			}
+			return decodeForest(t, []byte(last.data))
+		}
+	}
+	enrichmentAnswer := func(h *ForestHandler) forest.Forest {
+		r := httptest.NewRequest("GET", "/forge/forest?word=patience&fresh=1", nil)
+		r.Header.Set("X-Metaforge-Origin", enrichmentOrigin)
+		w := httptest.NewRecorder()
+		h.HandleForest(w, r)
+		if w.Header().Get("X-Forest-Pool") != "full" {
+			t.Fatalf("X-Forest-Pool = %q: the case did not take the pool path", w.Header().Get("X-Forest-Pool"))
+		}
+		return decodeForest(t, w.Body.Bytes())
+	}
+	newGen := func() *fakeStreamGen {
+		return &fakeStreamGen{events: streamEvents(), fakeForestGen: fakeForestGen{forest: forestWithLine("fresh")}}
+	}
+	cases := []struct {
+		name   string
+		cache  *fakeForestCache
+		get    func(h *ForestHandler) forest.Forest
+		wantID int64
+	}{
+		{"JSON cache hit", &fakeForestCache{pool: []forest.Forest{forestWithID(7, "cached")}}, jsonAnswer("word=patience"), 7},
+		{"stream cache hit", &fakeForestCache{pool: []forest.Forest{forestWithID(8, "cached")}}, doneAnswer("word=patience"), 8},
+		{"JSON generated", &fakeForestCache{addID: 42}, jsonAnswer("word=patience"), 42},
+		{"stream generated", &fakeForestCache{addID: 43}, doneAnswer("word=patience"), 43},
+		{"JSON pool answer when the pool is full", &fakeForestCache{pool: []forest.Forest{forestWithID(9, "cached")}, full: true}, enrichmentAnswer, 9},
+		{"JSON write failed", &fakeForestCache{writeErr: errors.New("disk full")}, jsonAnswer("word=patience"), 0},
+		{"stream write failed", &fakeForestCache{writeErr: errors.New("disk full")}, doneAnswer("word=patience"), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newForestTestHandler(newGen(), 4, 30)
+			h.Cache = tc.cache
+			if got := tc.get(h); got.ID != tc.wantID {
+				t.Errorf("id = %d, want %d", got.ID, tc.wantID)
+			}
+			for _, f := range tc.cache.added {
+				if f.ID != 0 {
+					t.Errorf("forest handed to Add already carries id %d", f.ID)
+				}
+			}
+		})
+	}
+}
+
+// Property: a forest too empty to save has no id, so a link never names it.
+func TestForestEmptyForestHasNoID(t *testing.T) {
+	empty := forest.Forest{Source: "patience", MaxHops: 3, Nodes: []forest.Node{{ID: "patience", Word: "patience", Role: forest.RoleSource}}}
+	h := newForestTestHandler(&fakeForestGen{forest: empty}, 4, 30)
+	h.Cache = &fakeForestCache{addID: 42}
+	w := getForest(h, "word=patience")
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &top); err != nil {
+		t.Fatalf("body is not a JSON object: %v", err)
+	}
+	if id, has := top["id"]; has {
+		t.Errorf("body names id %s for an unsaved forest", id)
 	}
 }
