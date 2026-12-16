@@ -2203,6 +2203,23 @@ describe('MfApp copy link', () => {
     expect(share).toHaveBeenCalledWith({ url: el.currentLinkUrl() })
     expect(shown).toHaveBeenCalledWith('link-shared-partial', 5000, 'status')
   })
+
+  // Rule: the control can be reached and seen by keyboard, is big enough to tap,
+  // moves only for visitors who allow motion, and takes its colours from the tokens.
+  it('has a visible focus ring, a 44px target, guarded motion and token colours', () => {
+    const css = (MfApp.styles as { cssText: string }).cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+    const rules = [...css.matchAll(/([^{}]*\.link-button[^{}]*)\{([^}]*)\}/g)].map(m => ({ sel: m[1].trim(), body: m[2] }))
+    const rule = (sel: string) => rules.find(r => r.sel === sel)?.body ?? ''
+    expect(rule('.link-button:focus-visible')).toMatch(/outline:\s*2px solid var\(--colour-accent-gold\)/)
+    expect(rule('.link-button')).toMatch(/min-inline-size:\s*2\.75rem/)
+    expect(rule('.link-button')).toMatch(/block-size:\s*2\.75rem/)
+    for (const r of rules) expect(r.body, r.sel).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i)
+    const guard = css.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.link-button\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(guard).toMatch(/transition:/)
+    const moving = rules.filter(r => /transition|animation/.test(r.body))
+    expect(moving).toHaveLength(1)
+    expect(guard).toContain(moving[0].body.trim())
+  })
 })
 
 // Rule: everything the link control says is plain words a visitor knows, with

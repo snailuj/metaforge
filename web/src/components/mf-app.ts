@@ -106,6 +106,93 @@ export class MfApp extends LitElement {
       z-index: 30;
     }
 
+    /* Copy link sits just past the search box's end edge, so the box stays
+       centred over the filters. Below 1024px it shows only its icon (the word
+       stays as its name); on phones it joins the search row. */
+    .link-button {
+      position: absolute;
+      inset-block-start: 50%;
+      inset-inline-start: calc(100% + var(--space-sm, 0.5rem));
+      transform: translateY(-50%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-sm, 0.5rem);
+      min-inline-size: 2.75rem;
+      block-size: 2.75rem;
+      padding-block: 0;
+      padding-inline: var(--space-sm, 0.5rem) var(--space-md, 1rem);
+      background: var(--colour-panel-deep);
+      border: var(--hud-border);
+      border-radius: var(--hud-radius, 4px);
+      backdrop-filter: blur(8px);
+      color: var(--colour-text-secondary);
+      font-family: var(--font-body, serif);
+      font-size: 1rem;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .link-button:hover {
+      color: var(--colour-text-primary);
+      border-color: var(--colour-accent-gold-dim);
+    }
+
+    .link-button:focus-visible {
+      color: var(--colour-text-primary);
+      outline: 2px solid var(--colour-accent-gold);
+      outline-offset: 2px;
+    }
+
+    .link-button[aria-disabled='true'] {
+      cursor: progress;
+      opacity: 0.6;
+    }
+
+    .link-button .icon {
+      inline-size: 1.25rem;
+      block-size: 1.25rem;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.6;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .link-button { transition: color 0.15s ease, border-color 0.15s ease; }
+    }
+
+    @media (max-width: 1023px) {
+      .link-button { padding-inline: 0; }
+      .link-label {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+    }
+
+    @media (max-width: 768px) {
+      .search-container.has-link {
+        display: flex;
+        align-items: center;
+        gap: var(--space-sm, 0.5rem);
+      }
+      .search-container.has-link mf-search-bar {
+        flex: 1;
+        min-inline-size: 0;
+      }
+      .link-button {
+        position: static;
+        flex: none;
+        transform: none;
+      }
+    }
+
     mf-force-graph {
       position: absolute;
       top: 0;
