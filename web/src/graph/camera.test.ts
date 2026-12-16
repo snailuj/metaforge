@@ -438,14 +438,24 @@ describe('Camera-Projects-Once: a camera is never built at a place or facing tha
 // Rule: a ball of words fitted by fitDistance sits inside the view, clear of
 // the padding, on the view's narrower side.
 describe('fitDistance', () => {
-  it('puts the edge of the ball the padding inside the narrower side of the view', () => {
+  it('keeps every point of the ball inside the padding on the narrower side, and its outline touches it', () => {
+    const rand = mulberry32(0xf17)
     for (const [width, height] of [[1200, 800], [390, 844]]) {
       const cam = createCamera({ x: 0, y: 0, z: 0, width, height })
       const d = fitDistance(cam, 50, 30)
-      // The ball sits ahead of the camera; its edge across the view is 50 to the right.
-      const edge = project(cam, 50, 0, -d, 0)!
+      const room = Math.min(width, height) / 2 - 30
       const centre = project(cam, 0, 0, -d, 0)!
-      expect(edge.x - centre.x).toBeCloseTo(Math.min(width, height) / 2 - 30, 6)
+      let widest = 0
+      // Points all over the ball's surface: the near side looms larger than the middle slice.
+      for (let k = 0; k < 4000; k++) {
+        const u = rand() * 2 - 1, a = rand() * Math.PI * 2, s = Math.sqrt(1 - u * u)
+        const p = project(cam, 50 * s * Math.cos(a), 50 * s * Math.sin(a), -d + 50 * u, 0)!
+        widest = Math.max(widest, Math.hypot(p.x - centre.x, p.y - centre.y))
+      }
+      expect(widest).toBeLessThanOrEqual(room + 1e-6)
+      expect(widest).toBeGreaterThan(room - 2)
+      // The middle slice alone sits a little inside: fitting only that would let the near side past the padding.
+      expect(project(cam, 50, 0, -d, 0)!.x - centre.x).toBeLessThan(room)
     }
   })
 
@@ -458,7 +468,7 @@ describe('fitDistance', () => {
     const cam = createCamera({ width: 200, height: 200 })
     const d = fitDistance(cam, 100, 500)
     const focal = 100 / Math.tan((cam.fov * Math.PI) / 360)
-    expect(d).toBeCloseTo((100 * focal) / 25, 6)
+    expect(d).toBeCloseTo((100 * Math.hypot(25, focal)) / 25, 6)
   })
 })
 

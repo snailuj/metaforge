@@ -4,6 +4,7 @@ import { FOREST_FADE_MS, FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
 import { MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS } from '@/graph/frame'
+import { FLYBY_TURN } from './mf-force-graph'
 import { mulberry32 } from '@/lib/random'
 
 vi.mock('@/lib/strings', () => ({
@@ -44,6 +45,11 @@ const fire: GraphData = {
 }
 
 let m: Mounted | null = null
+
+/** The opening fly-by, and any later one, has landed well within this, ms. */
+const FLYBY_LANDS_MS = 4000
+/** A drag's turn has coasted to rest well within this, ms. */
+const COAST_RESTS_MS = 1500
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -88,11 +94,18 @@ describe('Rest-When-Settled', () => {
     expect(m.frames.requested).toBe(asked)
   })
 
-  it('runs one frame per layout step, draws once after the last, then rests', async () => {
+  it('runs a frame per layout step, draws on while the opening fly-by glides, then rests', async () => {
     m = await mountCanvasGraph({ graphData: fire }, { ticks: 6, settle: false })
+    m.frames.run(6)
+    expect(m.layout.ticks).toBe(6)
+    // The layout is still; only the fly-by keeps the loop going.
+    expect(m.el.__test_gliding).toBe(true)
+    expect(m.frames.pending).toBe(1)
     const ran = m.frames.runUntilIdle()
     expect(m.layout.ticks).toBe(6)
-    expect(ran).toBe(6)
+    expect(m.el.__test_gliding).toBe(false)
+    // A glide is over in a few seconds, not left running.
+    expect(ran * 16).toBeLessThan(FLYBY_LANDS_MS)
     expect(m.frames.pending).toBe(0)
   })
 
@@ -893,7 +906,9 @@ describe('Rest-Draws-Only-On-Change', () => {
     const clock = { t: 5000 }
     // Every roll 0.5: spells of 160 ms, and no spark (thrown below 0.35).
     m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { deps: { now: () => clock.t, random: () => 0.5 } })
-    screen(m, clock, 500)
+    // Past the opening fly-by, which draws every frame.
+    screen(m, clock, FLYBY_LANDS_MS)
+    expect(m.el.__test_gliding).toBe(false)
     const draws = m.drawn.draws
     screen(m, clock, 1000)
     const flickers = m.drawn.draws - draws
@@ -1136,6 +1151,11 @@ describe('Dropped-Words-Fade', () => {
     expect(new Set(seen).size).toBeGreaterThan(20)
     for (let k = 1; k < seen.length; k++) expect(seen[k]).toBeLessThanOrEqual(seen[k - 1])
     expect(seen[seen.length - 1]).toBe(0)
+    // The fade is over; once the opening fly-by has landed too, the canvas rests.
+    for (let t = 0; t < FLYBY_LANDS_MS && m.frames.pending; t += 16) {
+      clock.t += 16
+      m.frames.run(1)
+    }
     expect(m.frames.pending).toBe(0)
   })
 })
@@ -1178,6 +1198,8 @@ describe('Forest-Motion-Settles', () => {
 
   it('runs the dots for the quiet window and the ease, then asks for no frame, with the dots held where they stopped', async () => {
     m = await mountCanvasGraph({ graphData: judging('kept'), forest: streamOnly() as never }, { settle: false })
+    // The camera wakes forest motion, so the quiet window starts when the opening fly-by lands.
+    while (m.el.__test_gliding || m.clock.t === 1000) m.frames.run(1)
     const start = m.clock.t
     m.frames.run(2)
     const early = dots(m)
@@ -1314,7 +1336,8 @@ describe('Forest-Motion-Settles', () => {
     expect(dots(m).particleAt).not.toBe(before)
     m.frames.runUntilIdle()
     expect(m.clock.t - woke).toBeGreaterThanOrEqual(SETTLE_MS - 64)
-    expect(m.clock.t - woke).toBeLessThan(SETTLE_MS + 100)
+    // The turn coasts to rest after the drag, and the quiet window runs from its last frame.
+    expect(m.clock.t - woke).toBeLessThan(SETTLE_MS + COAST_RESTS_MS)
     expect(dots(m).particleSpeed).toBe(0)
     expect(m.frames.pending).toBe(0)
   })
@@ -1353,7 +1376,7 @@ describe('Forest-Motion-Settles', () => {
     const data: GraphData = { nodes: grown().nodes, links: [...fire.links, judging('pending').links[3], grown().links[4]] }
     // Every roll 0.5: spells of 160 ms, and no spark.
     m = await mountCanvasGraph({ graphData: data, forest: streamOnly() as never }, { settle: false, deps: { now: () => clock.t, random: () => 0.5 } })
-    screen(m, clock, SETTLE_MS + 500)
+    screen(m, clock, FLYBY_LANDS_MS + SETTLE_MS + 500)
     const at = dots(m).particleAt
     expect(dots(m).particleSpeed).toBe(0)
     const ran = screen(m, clock, 1000)
@@ -1366,6 +1389,9 @@ describe('Forest-Motion-Settles', () => {
     const clock = { t: 5000 }
     // Every roll 0.1: every new spell throws a spark.
     m = await mountCanvasGraph({ graphData: judging('pending'), forest: streamOnly() as never }, { settle: false, deps: { now: () => clock.t, random: () => 0.1 } })
+    // The quiet window runs from the camera's last move: the landing of the opening fly-by.
+    screen(m, clock, 16)
+    while (m.el.__test_gliding) screen(m, clock, 16)
     const woke = clock.t
     const record = (m.el as unknown as { sparks: Map<string, number[]> }).sparks
     let lastThrow = -Infinity
@@ -1383,5 +1409,315 @@ describe('Forest-Motion-Settles', () => {
     const sparksNow = m.el.__test_frame!.edges.find(e => e.flicker !== undefined)?.sparks ?? []
     expect(sparksNow).toEqual([])
     expect(screen(m, clock, 1000)).toBeLessThanOrEqual(Math.ceil(1000 / 90) + 1)
+  })
+})
+
+describe('Fly-By-Framing', () => {
+  const cameraOf = () => (built[built.length - 1].input as { camera: { x: number; y: number; z: number; yaw: number; pitch: number } }).camera
+  const onScreen = (mm: Mounted, ids: string[], pad = 0) => ids.every(id => {
+    const p = screenOf(mm.el, id)
+    return p.x >= pad && p.x <= VIEW.width - pad && p.y >= pad && p.y <= VIEW.height - pad
+  })
+  const ALL = ['fire', 'blaze', 'flame', 'ember']
+  /** Runs frames one at a time until the canvas rests, and returns the farthest the camera moved in one frame. */
+  const longestStep = (mm: Mounted) => {
+    let last = { ...cameraOf() }
+    let longest = 0
+    for (let k = 0; k < 2000 && mm.frames.pending; k++) {
+      mm.frames.run(1)
+      const c = cameraOf()
+      longest = Math.max(longest, Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z))
+      last = { ...c }
+    }
+    return longest
+  }
+
+  it('the opening search swings round the constellation and ends with every word in view, the central word in the middle', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { settle: false })
+    m.frames.run(1)
+    const start = { ...cameraOf() }
+    const longest = longestStep(m)
+    const end = cameraOf()
+    // Less the sliver turned in the first frame.
+    expect(end.yaw - start.yaw).toBeCloseTo(FLYBY_TURN, 2)
+    expect(onScreen(m, ALL, 20)).toBe(true)
+    expect(atCentre(m.el, 'fire')).toBe(true)
+    // It moved, and in many small steps: no frame carries the camera far.
+    const whole = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z)
+    expect(whole).toBeGreaterThan(20)
+    expect(longest).toBeLessThan(whole / 20)
+  })
+
+  it('follows words that are still spreading, in one move, and ends with all of them in view', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { ticks: 120, settle: false })
+    const pos = m.layout.positions()
+    const home = Array.from(pos)
+    // The layout starts bunched and spreads over its ticks, as the real one does.
+    const spread = (share: number) => home.forEach((v, i) => { pos[i] = v * share })
+    spread(0.05)
+    let tick = 0
+    let last = { ...cameraOf() }
+    let longest = 0
+    while (m.frames.pending && tick < 3000) {
+      spread(Math.min(1, 0.05 + 0.95 * (++tick / 120)))
+      m.frames.run(1)
+      const c = cameraOf()
+      if (tick > 1) longest = Math.max(longest, Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z))
+      last = { ...c }
+    }
+    expect(m.frames.pending).toBe(0)
+    expect(onScreen(m, ALL, 20)).toBe(true)
+    // Words 60 units out at full spread: the camera pulled well back, and never leapt.
+    expect(longest).toBeLessThan(10)
+  })
+
+  it('focusNode on the word already being framed adds no second swing', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { settle: false })
+    m.frames.run(3)
+    const start = cameraOf().yaw
+    expect(m.el.focusNode('fire')).toBe(true)
+    m.frames.runUntilIdle()
+    // One swing in all, less the little turned in the first three frames.
+    expect(cameraOf().yaw - start).toBeLessThan(FLYBY_TURN)
+    expect(cameraOf().yaw - start).toBeGreaterThan(FLYBY_TURN * 0.9)
+  })
+
+  it('Return to word pressed twice ends in the same place', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const button = m.el.shadowRoot!.querySelector<HTMLButtonElement>('.return')!
+    button.click()
+    m.frames.runUntilIdle()
+    const once = { ...cameraOf() }
+    button.click()
+    m.frames.runUntilIdle()
+    const twice = cameraOf()
+    for (const k of ['x', 'y', 'z', 'yaw', 'pitch'] as const) expect(twice[k]).toBeCloseTo(once[k], 4)
+  })
+
+  it('frameWords flies to the new words: all of them in view and larger on screen, and a drag then turns round the word clicked', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const middle = () => {
+      const p = m!.layout.positions(), a = 3 * m!.layout.indexOf('blaze'), b = 3 * m!.layout.indexOf('flame')
+      const c = cameraOf()
+      return Math.hypot((p[a] + p[b]) / 2 - c.x, (p[a + 1] + p[b + 1]) / 2 - c.y, (p[a + 2] + p[b + 2]) / 2 - c.z)
+    }
+    const farBefore = middle()
+    expect(m.el.frameWords(['blaze', 'flame'])).toBe(true)
+    const longest = longestStep(m)
+    expect(longest).toBeLessThan(8)
+    expect(onScreen(m, ['blaze', 'flame'], 20)).toBe(true)
+    // Nearer the pair than the whole graph's framing stood.
+    expect(middle()).toBeLessThan(farBefore * 0.9)
+    expectPivot(m, 'blaze', 'fire', 0x51)
+  })
+
+  it('frameWords with one new word frames the pair; with no new word, or words the graph lacks, it moves nothing', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const before = { ...cameraOf() }
+    const asked = m.frames.requested
+    expect(m.el.frameWords(['blaze'])).toBe(false)
+    expect(m.el.frameWords(['blaze', 'blaze'])).toBe(false)
+    expect(m.el.frameWords(['blaze', 'nowhere'])).toBe(false)
+    expect(m.el.frameWords([])).toBe(false)
+    expect(m.frames.requested).toBe(asked)
+    expect(cameraOf()).toEqual(before)
+    // The twin: one new word beside the word clicked is enough to fly.
+    expect(m.el.frameWords(['blaze', 'ember'])).toBe(true)
+    m.frames.runUntilIdle()
+    expect(onScreen(m, ['blaze', 'ember'], 20)).toBe(true)
+    expect(cameraOf()).not.toEqual(before)
+  })
+
+  it('frameWords leaves out a word a filter hides, and still frames the rest', async () => {
+    m = await mountCanvasGraph({ graphData: fire, hiddenRarities: new Set(['rare']) as never })
+    expect(m.el.frameWords(['blaze', 'flame', 'ember'])).toBe(true)
+    m.frames.runUntilIdle()
+    expect(onScreen(m, ['blaze', 'ember'], 20)).toBe(true)
+  })
+
+  it('a drag takes over from a fly-by at once', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.frameWords(['blaze', 'flame'])
+    m.frames.run(5)
+    expect(m.el.__test_gliding).toBe(true)
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 340, 300, 'mouse', { buttons: 1 })
+    m.frames.run(1)
+    expect(m.el.__test_gliding).toBe(false)
+    pointer(m.stage, 'pointerup', 340, 300)
+    m.frames.runUntilIdle()
+    expect(m.el.__test_gliding).toBe(false)
+  })
+
+  it('reduced motion cuts: the first picture already frames every word and nothing glides', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    m = await mountCanvasGraph({ graphData: fire }, { settle: false })
+    m.frames.run(1)
+    expect(m.el.__test_gliding).toBe(false)
+    m.frames.runUntilIdle()
+    expect(onScreen(m, ALL, 20)).toBe(true)
+    m.el.frameWords(['blaze', 'flame'])
+    expect(m.el.__test_gliding).toBe(false)
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('Drag-Coasts-To-Rest', () => {
+  it('after the pointer lifts the graph keeps turning, less each frame, until it rests', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 420, 300, 'mouse', { buttons: 1 })
+    m.frames.run(1)
+    pointer(m.stage, 'pointerup', 420, 300)
+    const steps: number[] = []
+    let last = screenOf(m.el, 'blaze').x
+    for (let k = 0; k < 400 && m.frames.pending; k++) {
+      m.frames.run(1)
+      const x = screenOf(m.el, 'blaze').x
+      steps.push(Math.abs(x - last))
+      last = x
+    }
+    expect(m.frames.pending).toBe(0)
+    const moving = steps.filter(s => s > 1e-3)
+    expect(moving.length).toBeGreaterThan(10)
+    expect(moving[moving.length - 1]).toBeLessThan(moving[0] / 10)
+    // The central word, the pivot, never left its place.
+    expect(atCentre(m.el, 'fire')).toBe(true)
+  })
+
+  it('turns as far in all as the same drag does with reduced motion, which turns at once', async () => {
+    const turnOf = async (reduced: boolean) => {
+      if (reduced) vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+      const mm = await mountCanvasGraph({ graphData: fire })
+      const before = (built[built.length - 1].input as { camera: { yaw: number } }).camera.yaw
+      pointer(mm.stage, 'pointerdown', 300, 300)
+      pointer(mm.stage, 'pointermove', 420, 300, 'mouse', { buttons: 1 })
+      pointer(mm.stage, 'pointerup', 420, 300)
+      const framesRun = mm.frames.runUntilIdle()
+      const turned = (built[built.length - 1].input as { camera: { yaw: number } }).camera.yaw - before
+      mm.el.remove()
+      vi.unstubAllGlobals()
+      return { turned, framesRun }
+    }
+    const smooth = await turnOf(false)
+    const cut = await turnOf(true)
+    expect(Math.abs(cut.turned)).toBeGreaterThan(0.5)
+    expect(smooth.turned).toBeCloseTo(cut.turned, 6)
+    expect(cut.framesRun).toBeLessThanOrEqual(2)
+    expect(smooth.framesRun).toBeGreaterThan(10)
+  })
+})
+
+describe('Loading-Shows-At-The-Word', () => {
+  it('marks the loading word in the frame and keeps drawing while it loads, then rests', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.el.__test_frame!.nodes.some(n => n.loading)).toBe(false)
+    m.el.loadingIds = new Set(['blaze'])
+    await m.el.updateComplete
+    m.frames.run(30)
+    expect(m.el.__test_frame!.nodes.filter(n => n.loading).map(n => n.id)).toEqual(['blaze'])
+    expect(m.frames.pending).toBe(1)
+    m.el.loadingIds = new Set()
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame!.nodes.some(n => n.loading)).toBe(false)
+    expect(m.frames.pending).toBe(0)
+  })
+
+  it('a loading word that is not drawn does not keep the canvas awake', async () => {
+    m = await mountCanvasGraph({ graphData: fire, hiddenRarities: new Set(['rare']) as never })
+    m.el.loadingIds = new Set(['flame'])
+    await m.el.updateComplete
+    expect(m.frames.settle(200)).toBeLessThan(200)
+    expect(m.frames.pending).toBe(0)
+  })
+})
+
+describe('Home-Star-Is-Set-At-The-Word', () => {
+  const button = (mm: Mounted) => mm.el.shadowRoot!.querySelector<HTMLButtonElement>('.make-home')
+  const placeOf = (b: HTMLButtonElement) => {
+    const [x, y] = b.style.transform.match(/-?\d+(\.\d+)?/g)!.map(Number)
+    return { x: x + 22, y: y + 22 }
+  }
+
+  it('the frame marks the central word, and only it, as home', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(m.el.__test_frame!.nodes.filter(n => n.home).map(n => n.id)).toEqual(['fire'])
+  })
+
+  it('offers the button beside the candidate word, named for it, and a press asks for that word as home', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(button(m)).toBeNull()
+    const asked = events(m.el, 'mf-node-home')
+    m.el.homeCandidateId = 'blaze'
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    const b = button(m)!
+    expect(b.classList.contains('shown')).toBe(true)
+    expect(b.getAttribute('aria-label')).toBe('home-make')
+    const at = placeOf(b)
+    const word = screenOf(m.el, 'blaze')
+    // Beside the word, not on it: the word itself stays free to click.
+    expect(Math.abs(at.x - word.x)).toBeLessThan(2)
+    expect(Math.abs(at.y - word.y)).toBeGreaterThan(22)
+    expect(Math.abs(at.y - word.y)).toBeLessThan(40)
+    b.click()
+    expect(asked.map(e => (e[1] as { id: string }).id)).toEqual(['blaze'])
+  })
+
+  it('follows the word as the view turns', async () => {
+    m = await mountCanvasGraph({ graphData: fire, homeCandidateId: 'blaze' })
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    const before = placeOf(button(m)!)
+    pointer(m.stage, 'pointerdown', 300, 300)
+    pointer(m.stage, 'pointermove', 380, 300, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 380, 300)
+    m.frames.runUntilIdle()
+    const after = placeOf(button(m)!)
+    expect(Math.abs(after.x - before.x)).toBeGreaterThan(5)
+    expect(Math.abs(after.x - screenOf(m.el, 'blaze').x)).toBeLessThan(2)
+  })
+
+  it('offers nothing for the central word, for no word, or for a word that is not drawn', async () => {
+    m = await mountCanvasGraph({ graphData: fire, homeCandidateId: 'fire' })
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(button(m)).toBeNull()
+    m.el.homeCandidateId = 'nowhere'
+    await m.el.updateComplete
+    expect(button(m)).toBeNull()
+    m.el.homeCandidateId = 'flame'
+    m.el.hiddenRarities = new Set(['rare']) as never
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(button(m)!.classList.contains('shown')).toBe(false)
+  })
+})
+
+describe('Labels-Hold-Their-Place, in the element', () => {
+  it('sizes labels by depth once the view is off the flat face-on one', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.frameWords(['blaze', 'flame'])
+    m.frames.runUntilIdle()
+    const scales = m.el.__test_frame!.nodes.map(n => n.labelScale)
+    expect(new Set(scales).size).toBeGreaterThan(1)
+  })
+
+  it('eases a new word\'s label in over several frames', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    const grown: GraphData = {
+      nodes: [...fire.nodes, { id: 'spark', word: 'spark', relationType: 'synonym', val: 4, rarity: 'common', order: 1 }],
+      links: [...fire.links, { source: 'fire', target: 'spark', relationType: 'synonym', order: 1 }],
+    }
+    m.el.graphData = grown
+    await m.el.updateComplete
+    m.frames.run(2)
+    const spark = m.el.__test_frame!.nodes.find(n => n.id === 'spark')!
+    expect(spark.labelBox).not.toBeNull()
+    expect(spark.labelFade).toBeGreaterThan(0)
+    expect(spark.labelFade).toBeLessThan(1)
+    m.frames.runUntilIdle()
+    expect(m.el.__test_frame!.nodes.find(n => n.id === 'spark')!.labelFade).toBe(1)
   })
 })

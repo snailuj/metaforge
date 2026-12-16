@@ -6,7 +6,7 @@ import type { GraphLink, GraphNode } from './types'
 import type { ForestNodeInfo, ForestOverlay, ForestTarget } from './forest'
 
 export type GraphEventName =
-  | 'mf-node-select' | 'mf-node-navigate' | 'mf-node-copy'
+  | 'mf-node-select' | 'mf-node-navigate' | 'mf-node-copy' | 'mf-node-home'
   | 'mf-forest-hover' | 'mf-forest-select' | 'chain-selected'
 
 /** Every event leaves the element's shadow root. */
