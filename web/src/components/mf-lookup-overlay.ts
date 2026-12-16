@@ -14,7 +14,8 @@ const PAGES = 4
 type Phase = 'hidden' | 'waiting' | 'shown' | 'docking'
 
 /**
- * The card over a locked graph while nearby words load: a book leafing through
+ * The card over a locked graph while nearby words load: see-through, so the
+ * words arriving and the camera's fly-by show behind it. A book leafing through
  * its pages, what is still coming (the activity panel's summary) and how far the
  * nearby words have got. When the work ends it flies into the activity button,
  * so the user learns where the log lives, then emits `mf-lookup-docked`.
@@ -46,11 +47,11 @@ export class MfLookupOverlay extends LitElement {
       align-items: center;
       gap: var(--space-sm, 0.5rem);
       text-align: center;
-      background: var(--colour-panel-deep);
+      /* A veil, not a plate, and no blur: the graph building behind stays in view. */
+      background: var(--colour-panel-veil, rgba(14, 22, 42, 0.3));
       border: 1px solid var(--colour-forest-branch-faint);
       border-radius: var(--hud-radius, 4px);
-      box-shadow: 0 0 2.5rem var(--colour-forest-root-glow);
-      backdrop-filter: blur(10px);
+      box-shadow: 0 0 2.5rem var(--colour-forest-root-glow-faint, rgba(212, 175, 55, 0.12));
       transform-origin: center;
     }
 
@@ -63,6 +64,16 @@ export class MfLookupOverlay extends LitElement {
     }
 
     p { margin: 0; }
+
+    /* Each line of text carries its own dark strip, so it reads over whatever
+       passes behind while the rest of the card stays see-through. */
+    .ink {
+      padding: 0.08em 0.4em;
+      border-radius: 3px;
+      background: var(--colour-panel-deep);
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }
 
     .summary { color: var(--colour-text-secondary); }
 
@@ -97,6 +108,8 @@ export class MfLookupOverlay extends LitElement {
       perspective: 30rem;
       transform: rotateX(18deg);
       transform-style: preserve-3d;
+      /* The book is see-through too: it says what is happening without hiding it. */
+      opacity: 0.62;
     }
 
     .book::before {
@@ -277,8 +290,8 @@ export class MfLookupOverlay extends LitElement {
           <div class="leaf right"></div>
           ${Array.from({ length: PAGES }, (_, i) => html`<div class="page" style="--i: ${i}"></div>`)}
         </div>
-        <h2 id="lookup-heading">${getString('lookup-overlay-heading')}</h2>
-        <p class="summary" data-testid="lookup-summary">${summaryText(this.state)}</p>
+        <h2 id="lookup-heading"><span class="ink">${getString('lookup-overlay-heading')}</span></h2>
+        <p class="summary" data-testid="lookup-summary"><span class="ink">${summaryText(this.state)}</span></p>
         <div
           class="bar"
           role="progressbar"
@@ -287,7 +300,7 @@ export class MfLookupOverlay extends LitElement {
           aria-valuemax=${total}
           aria-valuenow=${done}
         ><span style="inline-size: ${pct}%"></span></div>
-        <p class="count" data-testid="lookup-count">${lineText({ key: 'nearby', kind: 'nearby', done, total })}</p>
+        <p class="count" data-testid="lookup-count"><span class="ink">${lineText({ key: 'nearby', kind: 'nearby', done, total })}</span></p>
       </section>
       <div class="vh" role="status">${this.phase === 'shown' ? getString('lookup-overlay-paused') : nothing}</div>
     `

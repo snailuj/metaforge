@@ -1549,6 +1549,35 @@ describe('Fly-By-Framing', () => {
     expect(m.el.__test_gliding).toBe(false)
   })
 
+  it('frames clear of the covered top and bottom: every word sits in the band between them, the central word in its middle', async () => {
+    m = await mountCanvasGraph({ graphData: fire, cover: { top: 100, bottom: 220 } })
+    for (const id of ALL) {
+      const p = screenOf(m.el, id)
+      expect(p.y, id).toBeGreaterThan(100)
+      expect(p.y, id).toBeLessThan(VIEW.height - 220)
+    }
+    expect(screenOf(m.el, 'fire').y).toBeCloseTo((100 + VIEW.height - 220) / 2, 3)
+    // The twin: with nothing covered the same graph spreads past that band.
+    m.el.remove()
+    m = await mountCanvasGraph({ graphData: fire })
+    expect(ALL.some(id => screenOf(m!.el, id).y < 100 || screenOf(m!.el, id).y > VIEW.height - 220)).toBe(true)
+  })
+
+  it('a cover that changes re-frames a camera the player has not moved, and leaves one they have', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.cover = { top: 0, bottom: 300 }
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    for (const id of ALL) expect(screenOf(m.el, id).y, id).toBeLessThan(VIEW.height - 300)
+    pointer(m.stage, 'pointerdown', 300, 100)
+    pointer(m.stage, 'pointermove', 340, 100, 'mouse', { buttons: 1 })
+    pointer(m.stage, 'pointerup', 340, 100)
+    m.frames.runUntilIdle()
+    m.el.cover = { top: 0, bottom: 0 }
+    await m.el.updateComplete
+    expect(m.el.__test_gliding).toBe(false)
+  })
+
   it('reduced motion cuts: the first picture already frames every word and nothing glides', async () => {
     vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
     m = await mountCanvasGraph({ graphData: fire }, { settle: false })

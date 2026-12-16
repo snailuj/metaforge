@@ -60,6 +60,14 @@ export interface Camera extends Pose {
   /** Viewport in CSS pixels. */
   width: number
   height: number
+  /**
+   * CSS pixels of the viewport's top and bottom that other panels cover (a
+   * phone's search bar and bottom sheet). The view's centre, where a point
+   * straight ahead lands, is the middle of what is left, and `fitDistance`
+   * fits into what is left.
+   */
+  coverTop: number
+  coverBottom: number
   /** A guided move cuts to its end pose instead of flying. */
   reducedMotion: boolean
   flight: Flight | null
@@ -82,6 +90,8 @@ export interface CameraOptions extends Partial<Pose> {
   near?: number
   width?: number
   height?: number
+  coverTop?: number
+  coverBottom?: number
   reducedMotion?: boolean
 }
 
@@ -109,6 +119,8 @@ export function createCamera(options: CameraOptions = {}): Camera {
     near: positive(options.near, 1),
     width: positive(options.width, 800),
     height: positive(options.height, 600),
+    coverTop: positive(options.coverTop, 0),
+    coverBottom: positive(options.coverBottom, 0),
     reducedMotion: options.reducedMotion ?? false,
     flight: null,
     glide: null,
@@ -126,6 +138,8 @@ function viewOf(cam: Camera) {
     rx: cy, rz: sy,
     ux: -sp * sy, uy: cp, uz: sp * cy,
     focal: cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360),
+    // The middle of the part of the view nothing covers.
+    cy: (cam.coverTop + cam.height - cam.coverBottom) / 2,
   }
 }
 
@@ -136,8 +150,8 @@ function viewOf(cam: Camera) {
  * the near plane (behind the viewer included).
  */
 export function projector(cam: Camera): (x: number, y: number, z: number, worldRadius: number, out: Projected) => boolean {
-  const { fx, fy, fz, rx, rz, ux, uy, uz, focal } = viewOf(cam)
-  const { x: px, y: py, z: pz, near, width, height } = cam
+  const { fx, fy, fz, rx, rz, ux, uy, uz, focal, cy: midY } = viewOf(cam)
+  const { x: px, y: py, z: pz, near, width } = cam
   return (x, y, z, worldRadius, out) => {
     const dx = x - px, dy = y - py, dz = z - pz
     const depth = dx * fx + dy * fy + dz * fz
@@ -145,7 +159,7 @@ export function projector(cam: Camera): (x: number, y: number, z: number, worldR
     if (!(depth >= near && depth < Infinity)) return false
     const k = focal / depth
     out.x = width / 2 + (dx * rx + dz * rz) * k
-    out.y = height / 2 - (dx * ux + dy * uy + dz * uz) * k
+    out.y = midY - (dx * ux + dy * uy + dz * uz) * k
     out.depth = depth
     out.radius = worldRadius * k
     return true
@@ -167,8 +181,8 @@ export interface Segment {
  * leaving `out` untouched, only when both ends are behind.
  */
 export function segmentProjector(cam: Camera): (ax: number, ay: number, az: number, bx: number, by: number, bz: number, out: Segment) => boolean {
-  const { fx, fy, fz, rx, rz, ux, uy, uz, focal } = viewOf(cam)
-  const { x: px, y: py, z: pz, near, width, height } = cam
+  const { fx, fy, fz, rx, rz, ux, uy, uz, focal, cy: midY } = viewOf(cam)
+  const { x: px, y: py, z: pz, near, width } = cam
   return (ax, ay, az, bx, by, bz, out) => {
     let adx = ax - px, ady = ay - py, adz = az - pz
     let bdx = bx - px, bdy = by - py, bdz = bz - pz
@@ -189,9 +203,9 @@ export function segmentProjector(cam: Camera): (ax: number, ay: number, az: numb
     const ka = focal / da
     const kb = focal / db
     out.x1 = width / 2 + (adx * rx + adz * rz) * ka
-    out.y1 = height / 2 - (adx * ux + ady * uy + adz * uz) * ka
+    out.y1 = midY - (adx * ux + ady * uy + adz * uz) * ka
     out.x2 = width / 2 + (bdx * rx + bdz * rz) * kb
-    out.y2 = height / 2 - (bdx * ux + bdy * uy + bdz * uz) * kb
+    out.y2 = midY - (bdx * ux + bdy * uy + bdz * uz) * kb
     return true
   }
 }
@@ -268,6 +282,12 @@ export function move(cam: Camera, forward: number, right: number, up: number): C
     flight: null,
     glide: null,
   }
+}
+
+/** How much of the viewport's top and bottom other panels cover, CSS pixels. Values that are not usable count as 0. */
+export function setCover(cam: Camera, top: number, bottom: number): Camera {
+  const coverTop = positive(top, 0), coverBottom = positive(bottom, 0)
+  return coverTop === cam.coverTop && coverBottom === cam.coverBottom ? cam : { ...cam, coverTop, coverBottom }
 }
 
 /** A new viewport size. The vertical field of view stays, so the view scales with the height. */
@@ -356,7 +376,9 @@ export function step(cam: Camera, now: number): { camera: Camera; moving: boolea
  */
 export function fitDistance(cam: Camera, radius: number, paddingPx: number): number {
   const focal = cam.height / 2 / Math.tan((cam.fov * Math.PI) / 360)
-  const half = Math.min(cam.width, cam.height) / 2
+  // What panels cover is not room; a view covered almost whole still keeps a quarter of its height.
+  const clear = Math.max(cam.height - cam.coverTop - cam.coverBottom, cam.height / 4)
+  const half = Math.min(cam.width, clear) / 2
   const room = Math.max(half - paddingPx, half / 4)
   // The outline of a ball at distance d reaches the angle asin(radius / d) off the axis.
   const d = (radius * Math.hypot(room, focal)) / room

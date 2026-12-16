@@ -142,7 +142,10 @@ const FADE_OUT_SLOWER = 1.6
 const APPEAR_MARGIN = 5
 
 /** How a label's size follows depth: the share of its style's size it may shrink or grow to. A pill keeps nearer to its own size, so the home word always reads. */
-export const LABEL_SCALE = { floor: 0.45, ceiling: 1.45, pillFloor: 0.75, pillCeiling: 1.25 } as const
+export const LABEL_SCALE = { floor: 0.4375, ceiling: 1.4375, pillFloor: 0.75, pillCeiling: 1.25 } as const
+
+/** A label's size moves in steps of one part in this many of its style's size: about a pixel of a 15px font. */
+export const LABEL_SCALE_STEPS = 16
 
 /**
  * The size of a label at `depth`, as a share of its style's size: 1 at
@@ -153,7 +156,8 @@ export function labelScaleAt(depth: number, refDepth: number | undefined, pill: 
   if (!(refDepth !== undefined && refDepth > 0 && refDepth < Infinity) || !(depth > 0)) return 1
   const lo = pill ? LABEL_SCALE.pillFloor : LABEL_SCALE.floor
   const hi = pill ? LABEL_SCALE.pillCeiling : LABEL_SCALE.ceiling
-  return Math.min(hi, Math.max(lo, refDepth / depth))
+  // In steps, so a turning view draws each font at a handful of sizes the browser can keep ready, not a new size per label per frame.
+  return Math.min(hi, Math.max(lo, Math.round((refDepth / depth) * LABEL_SCALE_STEPS) / LABEL_SCALE_STEPS))
 }
 
 /** What placement remembers about one word's label between frames. */

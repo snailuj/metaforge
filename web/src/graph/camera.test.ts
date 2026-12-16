@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance, glideTo } from './camera'
+import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance, glideTo, setCover } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -781,5 +781,42 @@ describe('glideTo: a damped move that can be re-aimed', () => {
     const b = step(a, 60000).camera
     expect(Math.abs(b.z - a.z)).toBeLessThan(40)
     expect(b.glide).not.toBeNull()
+  })
+})
+
+describe('setCover: panels over the top and bottom of the view', () => {
+  it('a point straight ahead lands in the middle of what is left uncovered, and lines agree', () => {
+    const cam = setCover(createCamera({ z: 100, width: 400, height: 800 }), 100, 300)
+    const p = project(cam, 0, 0, 0, 1)!
+    expect(p.x).toBe(200)
+    expect(p.y).toBe((100 + 800 - 300) / 2)
+    const seg: Segment = { x1: 0, y1: 0, x2: 0, y2: 0 }
+    segmentProjector(cam)(0, 0, 0, 10, 0, 0, seg)
+    expect(seg.y1).toBe(p.y)
+    // The size of things does not change: only where the centre is.
+    expect(p.radius).toBe(project(createCamera({ z: 100, width: 400, height: 800 }), 0, 0, 0, 1)!.radius)
+  })
+
+  it('fitDistance fits the ball into what is left, so every point of it is clear of both covers', () => {
+    const rand = mulberry32(0xc0)
+    const cam = setCover(createCamera({ x: 0, y: 0, z: 0, width: 400, height: 800 }), 100, 300)
+    const d = fitDistance(cam, 50, 20)
+    expect(d).toBeGreaterThan(fitDistance(createCamera({ x: 0, y: 0, z: 0, width: 800, height: 800 }), 50, 20))
+    for (let k = 0; k < 3000; k++) {
+      const u = rand() * 2 - 1, a = rand() * Math.PI * 2, s = Math.sqrt(1 - u * u)
+      const p = project(cam, 50 * s * Math.cos(a), 50 * s * Math.sin(a), -d + 50 * u, 0)!
+      expect(p.y).toBeGreaterThanOrEqual(100 + 20 - 1e-6)
+      expect(p.y).toBeLessThanOrEqual(800 - 300 - 20 + 1e-6)
+      expect(p.x).toBeGreaterThanOrEqual(0)
+      expect(p.x).toBeLessThanOrEqual(400)
+    }
+  })
+
+  it('no cover is the plain view; a cover that is not a usable number counts as none; an unchanged cover returns the same camera', () => {
+    const cam = createCamera({ z: 100 })
+    expect(project(cam, 0, 0, 0, 1)!.y).toBe(300)
+    expect(setCover(cam, NaN, -5)).toBe(cam)
+    const covered = setCover(cam, 10, 20)
+    expect(setCover(covered, 10, 20)).toBe(covered)
   })
 })

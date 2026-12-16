@@ -321,6 +321,7 @@ export class MfApp extends LitElement {
   private hiddenRarities: Set<Rarity> = new Set()
   // The forest sheet's height on a phone, published as --forest-sheet-height so
   // the bottom-corner controls sit above it.
+  @state() private graphCover: { top: number; bottom: number } = { top: 0, bottom: 0 }
   private forestSheetObserver: ResizeObserver | null = null
   private observedSheet: Element | null = null
   private handleResize = () => { this.viewportWidth = window.innerWidth }
@@ -336,15 +337,21 @@ export class MfApp extends LitElement {
         this.forestSheetObserver.observe(sheet)
       }
       this.syncForestSheetHeight()
-    } else if (changed.has('viewportWidth')) {
+    } else if (changed.has('viewportWidth') || changed.has('appState')) {
+      // appState: the filters appear once a word is ready, which moves the covered top.
       this.syncForestSheetHeight()
     }
   }
 
   private syncForestSheetHeight = (): void => {
     const sheet = this.observedSheet ?? this.shadowRoot?.querySelector('mf-forest-panel')
-    const height = sheet && this.viewportWidth <= PHONE_MAX_WIDTH ? Math.round(sheet.getBoundingClientRect().height) : 0
+    const phone = this.viewportWidth <= PHONE_MAX_WIDTH
+    const height = sheet && phone ? Math.round(sheet.getBoundingClientRect().height) : 0
     this.style.setProperty('--forest-sheet-height', `${height}px`)
+    // On a phone the search bar and filters cover the graph's top and the sheet its bottom: the graph frames clear of both.
+    const bar = this.shadowRoot?.querySelector('.rarity-filters') ?? this.shadowRoot?.querySelector('.search-container')
+    const top = bar && phone ? Math.max(0, Math.round(bar.getBoundingClientRect().bottom - this.getBoundingClientRect().top)) : 0
+    if (top !== this.graphCover.top || height !== this.graphCover.bottom) this.graphCover = { top, bottom: height }
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -1019,6 +1026,7 @@ export class MfApp extends LitElement {
         .loading=${isBusy(this.progress)}
         .holdOnArrival=${this.holdGraph}
         .loadingIds=${this.loadingIds}
+        .cover=${this.graphCover}
         .homeCandidateId=${this.appState === 'ready' ? this.lastClickedId : null}
         ?inert=${locked}
         @mf-node-select=${this.handleNodeSelect}

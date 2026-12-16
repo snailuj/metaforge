@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { DrawEdge, DrawNode, Frame, LabelBox, NodeKind } from './frame'
-import { createLabelMemory, GROUND, LABEL_FADE_MS, LABEL_GAP, LABEL_SCALE, labelScaleAt, placeLabels, SELECT_RING, type MeasureText } from './labels'
+import { createLabelMemory, GROUND, LABEL_FADE_MS, LABEL_GAP, LABEL_SCALE, LABEL_SCALE_STEPS, labelScaleAt, placeLabels, SELECT_RING, type MeasureText } from './labels'
 
 const KINDS: NodeKind[] = ['common', 'unusual', 'rare', 'forest-endpoint', 'forest-hop']
 const PILLS = new Set<NodeKind>(['central', 'forest-source', 'forest-endpoint'])
@@ -548,6 +548,16 @@ describe('Labels-Scale-With-Depth', () => {
     expect(labelScaleAt(1e6, 100, false)).toBe(LABEL_SCALE.floor)
     // Still drawn at the floor: small, never gone.
     expect(LABEL_SCALE.floor).toBeGreaterThan(0)
+  })
+
+  it('moves in steps, so a turning view draws each font at only a handful of sizes', () => {
+    const sizes = new Set<number>()
+    for (let depth = 1; depth < 5000; depth += 0.37) {
+      const s = labelScaleAt(depth, 100, false)
+      expect(Number.isInteger(s * LABEL_SCALE_STEPS)).toBe(true)
+      sizes.add(s)
+    }
+    expect(sizes.size).toBe((LABEL_SCALE.ceiling - LABEL_SCALE.floor) * LABEL_SCALE_STEPS + 1)
   })
 
   it('a pill keeps nearer to its own size', () => {

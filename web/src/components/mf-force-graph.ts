@@ -166,7 +166,7 @@ import type { GraphData, GraphLink, GraphNode, Rarity, RelationType } from '@/gr
 import { relationReach } from '@/graph/transform'
 import { FOREST_RING, type ForestNodeInfo, type ForestOverlay, type ForestTarget } from '@/graph/forest'
 import { createLayout, type Layout, type LayoutOptions } from '@/graph/layout'
-import { createCamera, fitDistance, glideTo, look, move, orbit, resize, step, type Camera, type Vec3 } from '@/graph/camera'
+import { createCamera, fitDistance, glideTo, look, move, orbit, resize, setCover, step, type Camera, type Vec3 } from '@/graph/camera'
 import { createCoast } from '@/graph/coast'
 import {
   buildFrame, flickerKey, isVisible, motionRate, motionRun, MOTION_QUIET_MS, SPARK_MS,
@@ -386,6 +386,8 @@ export class MfForceGraph extends LitElement {
   @property({ attribute: false }) holdOnArrival = false
   /** Words whose own words are being fetched: each shows the loading ring. */
   @property({ attribute: false }) loadingIds: ReadonlySet<string> | null = null
+  /** CSS pixels of the graph's top and bottom that other panels cover (a phone's search bar and sheet): framing keeps clear of them. */
+  @property({ attribute: false }) cover: { top: number; bottom: number } | null = null
   /** The word offered as the next home (the last one clicked): it wears the home button. */
   @property({ attribute: false }) homeCandidateId: string | null = null
 
@@ -429,6 +431,8 @@ export class MfForceGraph extends LitElement {
   private readonly lookOwed = createCoast()
   private readonly paid = { a: 0, b: 0 }
   private labelMemory = createLabelMemory()
+  /** The player has moved the camera since the last guided move. */
+  private playerMoved = false
   private homeButton: HTMLButtonElement | null = null
   private homeShownAt = ''
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
@@ -569,7 +573,7 @@ export class MfForceGraph extends LitElement {
     this.stage = stage
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
     const { width, height } = this.measure()
-    this.camera = createCamera({ width, height, reducedMotion: this.reducedMotion })
+    this.camera = createCamera({ width, height, reducedMotion: this.reducedMotion, coverTop: this.cover?.top, coverBottom: this.cover?.bottom })
     this.layer = createCanvasLayer({
       context: this.d.context,
       makeCanvas: this.d.makeCanvas,
@@ -585,6 +589,7 @@ export class MfForceGraph extends LitElement {
       orbit: (dYaw, dPitch) => this.turnBy('orbit', dYaw, dPitch),
       move: (forward, right, up) => {
         this.framing = null
+        this.playerMoved = true
         this.setCamera(move(this.camera, forward, right, up))
       },
       hover: (x, y) => this.hoverAt({ x, y }),
@@ -689,6 +694,7 @@ export class MfForceGraph extends LitElement {
   updated(changed: PropertyValues<this>): void {
     if (!this.live) return
     if (changed.has('holdOnArrival') && this.layout) this.layout.holdOnArrival = this.holdOnArrival
+    if (changed.has('cover')) this.onCover()
     if (changed.has('graphData') || changed.has('forest') || changed.has('forestVisible')) this.streamAt = -Infinity
     if (changed.has('graphData')) this.feed()
     if (changed.has('forest') && forestLanded(changed.get('forest') as ForestOverlay | null | undefined, this.forest)) {
@@ -810,6 +816,7 @@ export class MfForceGraph extends LitElement {
     if (!this.layout) return
     if (!again && !cut && sameFraming(this.framing, framing)) return
     this.framing = framing
+    this.playerMoved = false
     this.setPivot(framing.kind === 'word' ? framing.id : framing.ids[0])
     this.orbitOwed.clear()
     this.lookOwed.clear()
@@ -973,6 +980,7 @@ export class MfForceGraph extends LitElement {
   /** A turn the player asked for: owed and paid out over frames, or applied at once under reduced motion. It ends any framing. */
   private turnBy(kind: 'look' | 'orbit', dYaw: number, dPitch: number): void {
     this.framing = null
+    this.playerMoved = true
     // With nothing to turn round, or no smoothing wanted, the turn is not owed: it happens (or stalls) now.
     if (this.reducedMotion || (kind === 'orbit' && !this.layout)) {
       if (kind === 'orbit') this.orbitBy(dYaw, dPitch)
@@ -1028,6 +1036,16 @@ export class MfForceGraph extends LitElement {
 
   private pixelRatio(): number {
     return Math.min(this.d.pixelRatio(), this.quality.pixelRatioCap)
+  }
+
+  /** The covered top or bottom changed: the view's centre moves with it, and a still camera glides to frame the central word again. */
+  private onCover(): void {
+    const next = setCover(this.camera, this.cover?.top ?? 0, this.cover?.bottom ?? 0)
+    if (next === this.camera) return
+    console.debug(`[${TAG}] cover`, { top: next.coverTop, bottom: next.coverBottom })
+    this.camera = next
+    // Only where the camera sits at a framing of the central word: a view the player chose is left alone.
+    if (this.layout && this.pivotId !== null && this.pivotId === this.centralId && !this.playerMoved) this.flyHome()
   }
 
   private onResize(): void {
