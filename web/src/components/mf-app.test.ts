@@ -42,6 +42,11 @@ vi.mock('./mf-force-graph', () => {
     get graphData() { return this.held }
     set graphData(v: unknown) { this.held = v }
     focusNode(id: string) { this.focused.push(id); return true }
+    framed: string[][] = []
+    frameWords(ids: string[]) { this.framed.push([...ids]); return ids.length > 1 }
+    // Set by the app as properties; tests read them back.
+    homeCandidateId: string | null = null
+    loadingIds: ReadonlySet<string> = new Set()
   }
   if (!customElements.get('mf-force-graph')) customElements.define('mf-force-graph', StubGraph)
   return { MfForceGraph: StubGraph }
@@ -740,11 +745,14 @@ describe('MfApp re-centre and navigation history', () => {
 
   const central = () => (el as any).graphData.nodes.find((n: any) => n.relationType === 'central')?.id
   const nodeIds = () => (el as any).graphData.nodes.map((n: any) => n.id).sort()
-  const recentreButton = () => el.shadowRoot!.querySelector('.recentre') as HTMLButtonElement | null
+  const graphStub = () => el.shadowRoot!.querySelector('mf-force-graph') as unknown as HTMLElement & { homeCandidateId: string | null; loadingIds: ReadonlySet<string>; framed: string[][] }
+  /** The word the graph offers the home button for, or null: what the Build around button once showed. */
+  const recentreButton = () => graphStub().homeCandidateId
   const undoToast = () => el.shadowRoot!.querySelector('mf-undo-toast') as any
 
+  /** Press the home button beside the offered word. */
   async function recentre(): Promise<void> {
-    recentreButton()!.click()
+    graphStub().dispatchEvent(new CustomEvent('mf-node-home', { detail: { id: recentreButton()! }, bubbles: true, composed: true }))
     await settle(el)
     await settle(el)
   }
@@ -874,10 +882,55 @@ describe('MfApp re-centre and navigation history', () => {
     expect(recentreButton()).not.toBeNull()
   })
 
-  it('places the toast in the Re-Centre slot', () => {
+  it('places the toast in the slot under the filters, and no Build around button is left up there', () => {
     const css = (MfApp.styles as { cssText: string }).cssText
-    const slot = /\.recentre,\s*mf-undo-toast\s*\{[^}]*top:\s*var\(--recentre-slot-top\)/
+    const slot = /mf-undo-toast\s*\{[^}]*top:\s*var\(--recentre-slot-top\)/
     expect(css).toMatch(slot)
+    expect(el.shadowRoot!.querySelector('.recentre')).toBeNull()
+  })
+
+  it('shows the loading ring at a word while it is being opened, and clears it after', async () => {
+    let finish: (r: LookupResult) => void = () => {}
+    vi.mocked(lookupWord).mockImplementationOnce(() => new Promise<LookupResult>(resolve => { finish = resolve }))
+    // inferno has not been glimpsed, so opening it has to fetch.
+    const opening = select(el, 'inferno')
+    await el.updateComplete
+    expect([...graphStub().loadingIds]).toEqual(['inferno'])
+    finish(infernoLookup)
+    await opening
+    await settle(el)
+    expect([...graphStub().loadingIds]).toEqual([])
+  })
+
+  it('clears the loading ring when opening a word fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(lookupWord).mockImplementationOnce(() => Promise.reject(new Error('offline')))
+    await select(el, 'inferno')
+    await settle(el)
+    expect([...graphStub().loadingIds]).toEqual([])
+    expect(graphStub().framed).toEqual([])
+  })
+
+  it('flies the camera to the words a click loaded, the clicked word first', async () => {
+    // Before the click blaze shows two of its words in full (its glimpse) and five faintly; b9 is not there at all.
+    const solidBefore = new Set((el as any).graphData.nodes.filter((n: any) => !n.ghost).map((n: any) => n.id))
+    expect(solidBefore.has('b2')).toBe(true)
+    expect(solidBefore.has('b4')).toBe(false)
+    await select(el, 'blaze')
+    await settle(el)
+    const framed = graphStub().framed
+    expect(framed).toHaveLength(1)
+    expect(framed[0][0]).toBe('blaze')
+    // The words the click brought out in full, and none that were already there.
+    expect([...framed[0].slice(1)].sort()).toEqual(['b4', 'b5', 'b6', 'b7', 'b8', 'b9'])
+  })
+
+  it('leaves the camera alone when a click loads no new word', async () => {
+    // flame's one word, spark, is already on the graph in full from its glimpse.
+    vi.spyOn(console, 'debug').mockImplementation(() => {})
+    await select(el, 'flame')
+    await settle(el)
+    expect(graphStub().framed).toEqual([])
   })
 
   it('Forward after Back redoes the re-centre', async () => {
@@ -1908,11 +1961,12 @@ describe('MfApp browse graph', () => {
     expect(graph.graphData.nodes.map(n => n.word)).toContain('blaze')
     expect(graph.focused).toContain(graph.graphData.nodes.find(n => n.relationType === 'central')!.id)
     // A select makes the word the one Re-Centre offers.
-    expect(el.shadowRoot!.querySelector('.recentre')).toBeNull()
+    const offered = () => (graph as unknown as { homeCandidateId: string | null }).homeCandidateId
+    expect(offered()).toBeNull()
     const blaze = graph.graphData.nodes.find(n => n.word === 'blaze')!
     graph.dispatchEvent(new CustomEvent('mf-node-select', { detail: blaze, bubbles: true, composed: true }))
     await settle(el)
-    expect(el.shadowRoot!.querySelector('.recentre')?.textContent).toContain('recentre-button')
+    expect(offered()).toBe(blaze.id)
   })
 
   it('shows the error banner, naming the way out, when the graph cannot start', async () => {
@@ -1927,24 +1981,28 @@ describe('MfApp browse graph', () => {
   })
 })
 
-// Rule: the button that rebuilds the graph around a word reads as building,
+// Rule: the button that makes a word the home star reads as choosing a home,
 // never as moving the view back. Its label avoids "centre" and shares no word
-// with the Return button, and its failure and undo messages name the same action.
-describe('Rebuild-Reads-Apart-From-Return', () => {
+// with the Return button, and its failure and undo messages name the same thing.
+describe('Home-Star-Reads-Apart-From-Return', () => {
   const bundle = new FluentBundle('en-GB', { useIsolating: false })
   bundle.addResource(new FluentResource(ftl))
   const say = (id: string) => bundle.formatPattern(bundle.getMessage(id)!.value!, { word: 'blaze' })
   const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z]+/).filter(w => w && w !== 'blaze'))
 
-  it('names the rebuild in plain words, apart from Return, in the button and both of its messages', () => {
-    expect(say('recentre-button')).toBe('Build around blaze')
-    expect(say('recentre-failed')).toBe('Couldn’t build around “blaze”. Try again in a moment.')
-    expect(say('undo-recentred')).toBe('Built around blaze')
+  it('names the home star in plain words, apart from Return, in the button and both of its messages', () => {
+    expect(say('home-make')).toBe('Make blaze the home star')
+    expect(say('recentre-failed')).toBe('Couldn’t make “blaze” the home star. Try again in a moment.')
+    expect(say('undo-recentred')).toBe('blaze is now the home star')
     const back = words(say('graph-return'))
-    expect([...words(say('recentre-button'))].filter(w => back.has(w))).toEqual([])
-    for (const id of ['recentre-button', 'recentre-failed', 'undo-recentred']) {
+    expect([...words(say('home-make'))].filter(w => back.has(w))).toEqual([])
+    for (const id of ['home-make', 'recentre-failed', 'undo-recentred']) {
       expect(say(id), id).not.toMatch(/cent(re|er)|return|back/i)
-      expect(say(id), id).toMatch(/\bbuil[dt] around\b/i)
+      expect(say(id), id).toMatch(/\bhome star\b/i)
     }
+  })
+
+  it('the old Build around button has no string left behind', () => {
+    expect(bundle.getMessage('recentre-button')).toBeUndefined()
   })
 })

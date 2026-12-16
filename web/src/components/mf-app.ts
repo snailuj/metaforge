@@ -209,58 +209,17 @@ export class MfApp extends LitElement {
       z-index: 15;
     }
 
-    /* Re-Centre and the Undo toast share one slot under the filters: the toast
-       takes it as Re-Centre is used, and gives it back on the next node click. */
+    /* The Undo toast sits in the slot under the filters. */
     :host {
       --recentre-slot-top: calc(var(--space-md, 1rem) + 84px);
     }
 
-    .recentre,
     mf-undo-toast {
       position: absolute;
       top: var(--recentre-slot-top);
       left: 50%;
       transform: translateX(-50%);
-    }
-
-    mf-undo-toast {
       bottom: auto;
-    }
-
-    .recentre {
-      z-index: 15;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.4rem;
-      max-width: calc(100% - 2rem);
-      padding: 0.3rem 0.9rem 0.3rem 0.7rem;
-      border: 1px solid var(--colour-accent-gold-dim, rgba(212, 175, 55, 0.5));
-      border-radius: 999px;
-      background: var(--colour-panel-deep, rgba(14, 22, 42, 0.88));
-      box-shadow: 0 0 18px var(--colour-forest-root-glow, rgba(212, 175, 55, 0.25));
-      color: var(--colour-accent-gold, #d4af37);
-      font-family: var(--font-heading, serif);
-      font-size: 0.8rem;
-      font-variant: small-caps;
-      letter-spacing: 0.06em;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      cursor: pointer;
-      transition: color 0.2s ease, text-shadow 0.2s ease, background 0.2s ease;
-    }
-
-    .recentre:hover,
-    .recentre:focus-visible {
-      color: #f3d77a;
-      text-shadow: 0 0 10px rgba(212, 175, 55, 0.6);
-      background: rgba(26, 22, 10, 0.92);
-      outline: none;
-    }
-
-    .recentre-glyph {
-      font-size: 0.95rem;
-      line-height: 1;
     }
 
     .rarity-toggle {
@@ -333,6 +292,8 @@ export class MfApp extends LitElement {
   // re-click never refetches and Re-Centre can show its results at once.
   private expanded: ReadonlyMap<string, LookupResult> = new Map()
   private expanding = new Set<string>()
+  /** Words showing the loading ring on the graph: being opened, or being looked up to become the home. */
+  @state() private loadingIds: ReadonlySet<string> = new Set()
   // Two levels per word: every word a search or click adds is owed a glimpse
   // of its own synonyms (fillTargets). glimpsed holds each word's lookup once
   // drawn, reused if the word is clicked. Only visible words are glimpsed.
@@ -530,14 +491,18 @@ export class MfApp extends LitElement {
     if (!node || node.relationType === 'central') return
     const gen = this.graphGen
     let result = this.expanded.get(node.id)
+    // A word not opened yet is looked up first: it shows the loading ring meanwhile.
+    this.markLoading(node.id, !result)
     try {
       result ??= await lookupWord(node.word)
     } catch (err) {
+      this.markLoading(node.id, false)
       console.warn('[mf-app] re-centre lookup failed', { nodeId: node.id, word: node.word }, err)
       const toast = this.shadowRoot?.querySelector('mf-toast') as MfToast | null
       toast?.show(getString('recentre-failed', { word: node.word }), 4000)
       return
     }
+    this.markLoading(node.id, false)
     if (gen !== this.graphGen) return // the graph was replaced meanwhile
 
     this.saveView()
@@ -578,13 +543,19 @@ export class MfApp extends LitElement {
     }
   }
 
+  /** The home button beside a word: build the graph round that word. */
+  private handleNodeHome = (e: CustomEvent<{ id?: string }>): void => {
+    if (e.detail?.id) this.lastClickedId = e.detail.id
+    void this.recentre()
+  }
+
   /** Single click: open the node's own relations onto the graph, keeping the
    *  source and every earlier expansion where they are. */
   private async handleNodeSelect(e: CustomEvent<GraphNode>) {
     const node = e.detail
     this.lastClickedId = node.relationType === 'central' ? null : node.id
     if (node.relationType === 'central') return
-    this.undoToast?.hide() // Re-Centre is back in the slot the toast shares
+    this.undoToast?.hide() // its offer was about the last home; this click offers a new one
     if (this.expanded.has(node.id) || this.expanding.has(node.id)) {
       console.debug('[mf-app] node already expanded', { nodeId: node.id })
       return
@@ -592,10 +563,13 @@ export class MfApp extends LitElement {
 
     const gen = this.graphGen
     this.expanding.add(node.id)
+    this.markLoading(node.id, true)
     this.reportProgress({ type: 'expansion-started', word: node.word })
     try {
       const result = this.glimpsed.get(node.id) ?? await lookupWord(node.word)
       if (gen !== this.graphGen) return // stale — the graph was replaced meanwhile
+      // Words on the graph in full before this click; anything else the click leads to is new to the eye.
+      const before = new Set(this.thesaurusGraph.nodes.filter(n => !n.ghost).map(n => n.id))
       const merged = mergeExpansion(this.thesaurusGraph, node.id, result)
       // Everything the node now leads to is a word this click added: it turns
       // solid, and each is owed its own glimpse.
@@ -607,12 +581,36 @@ export class MfApp extends LitElement {
       this.reportProgress({ type: 'expansion-done', word: node.word, words: children.length })
       this.recomposeGraph()
       this.pumpGlimpses()
+      void this.frameNewWords(node.id, children.filter(id => !before.has(id)))
     } catch (err) {
       console.warn('[mf-app] second-order expansion failed', { nodeId: node.id, word: node.word }, err)
       if (gen === this.graphGen) this.reportProgress({ type: 'expansion-failed', word: node.word })
     } finally {
       this.expanding.delete(node.id)
+      this.markLoading(node.id, false)
     }
+  }
+
+  /** Show or clear the loading ring at a word. A new set each time, so the graph sees the change. */
+  private markLoading(id: string, on: boolean): void {
+    if (this.loadingIds.has(id) === on) return
+    const next = new Set(this.loadingIds)
+    if (on) next.add(id)
+    else next.delete(id)
+    this.loadingIds = next
+  }
+
+  /** Fly the camera to the words a click just loaded, once the graph has them. With none, the camera stays. */
+  private async frameNewWords(clickedId: string, added: readonly string[]): Promise<void> {
+    if (added.length === 0) {
+      console.debug('[mf-app] the opened word added no new words; the camera stays', { nodeId: clickedId })
+      return
+    }
+    await this.updateComplete
+    const graph = this.shadowRoot?.querySelector('mf-force-graph') as Pick<MfForceGraph, 'frameWords' | 'updateComplete'> | null
+    if (!graph || typeof graph.frameWords !== 'function') return
+    await graph.updateComplete // it takes the new nodes in its own update
+    graph.frameWords([clickedId, ...added])
   }
 
   /** Start glimpses for owed words the graph shows, up to the lookup limit, and
@@ -907,16 +905,6 @@ export class MfApp extends LitElement {
     }
   }
 
-  private renderRecentre() {
-    const node = this.lastClickedId ? this.thesaurusGraph.nodes.find(n => n.id === this.lastClickedId) : undefined
-    if (!node || node.relationType === 'central') return ''
-    return html`
-      <button class="recentre" type="button" @click=${() => void this.recentre()}>
-        <span class="recentre-glyph" aria-hidden="true">◎</span>${getString('recentre-button', { word: node.word })}
-      </button>
-    `
-  }
-
   private progressPanel(): MfProgressPanel | null {
     return this.shadowRoot?.querySelector('mf-progress-panel') ?? null
   }
@@ -979,8 +967,6 @@ export class MfApp extends LitElement {
           `
         : ''}
 
-      ${this.appState === 'ready' ? this.renderRecentre() : ''}
-
       ${this.renderGraph(locked)}
 
       <mf-results-panel
@@ -1032,9 +1018,12 @@ export class MfApp extends LitElement {
         .forestSelectedId=${this.forestSelectedId}
         .loading=${isBusy(this.progress)}
         .holdOnArrival=${this.holdGraph}
+        .loadingIds=${this.loadingIds}
+        .homeCandidateId=${this.appState === 'ready' ? this.lastClickedId : null}
         ?inert=${locked}
         @mf-node-select=${this.handleNodeSelect}
         @mf-node-navigate=${this.handleNodeNavigate}
+        @mf-node-home=${this.handleNodeHome}
         @mf-node-copy=${this.handleCopy}
         @mf-forest-hover=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('hover', e)}
         @mf-forest-select=${(e: CustomEvent<{ target: ForestTarget | null }>) => this.handleForestTarget('select', e)}

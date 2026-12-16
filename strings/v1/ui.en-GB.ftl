@@ -47,16 +47,16 @@ graph-relation-hyponym = Hyponyms
 graph-relation-hypernym = Hypernyms
 graph-relation-similar = Similar
 
-## Graph navigation (Build around a word, and Undo)
-recentre-button = Build around { $word }
-recentre-failed = Couldn’t build around “{ $word }”. Try again in a moment.
+## Graph navigation (the home star, and Undo)
+home-make = Make { $word } the home star
+recentre-failed = Couldn’t make “{ $word }” the home star. Try again in a moment.
 undo-action = Undo
-undo-recentred = Built around { $word }
+undo-recentred = { $word } is now the home star
 undo-started-over = Started afresh at { $word }
 
 ## Canvas graph (the mf-canvas-graph renderer)
 graph-label = Word graph
-graph-keys = Drag to turn the graph around the current word. Move with W, A, S and D or the arrow keys. Hold Shift and drag, or hold Shift and press an arrow key, to look around. Every word is also listed in the panel.
+graph-keys = Drag to turn the graph around the current word. Move with W, A, S and D or the arrow keys. Hold Shift and drag, or hold Shift and press an arrow key, to look around. The home star, the word the graph is built around, wears a crown. Open a word and a crown button appears beside it, which makes that word the home star. Every word is also listed in the panel.
 graph-return = Return to { $word }
 graph-load-failed = The graph could not load. Reload the page to try again.
 
