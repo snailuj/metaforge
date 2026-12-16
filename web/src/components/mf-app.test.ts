@@ -2131,6 +2131,78 @@ describe('MfApp copy link', () => {
     expect(writeText).toHaveBeenCalledTimes(2)
     expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
   })
+
+  // Rule: on a touch phone that can share, the link goes to the share sheet and
+  // never the clipboard; any other device copies it, whether or not it can share.
+  it.each([
+    { coarse: true, canShare: true, shares: true },
+    { coarse: false, canShare: true, shares: false },
+    { coarse: true, canShare: false, shares: false },
+  ])('coarse pointer $coarse, share sheet $canShare: shares $shares', async ({ coarse, canShare, shares }) => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    device({ coarse, share: canShare ? share : undefined })
+    await search(el, 'fire')
+    await select(el, 'blaze')
+    const url = el.currentLinkUrl()
+    expect(url).toContain('open=blaze')
+    expect(button()!.textContent!.trim()).toBe(shares ? 'link-share' : 'link-copy')
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    if (shares) {
+      expect(share).toHaveBeenCalledWith({ url })
+      expect(writeText).not.toHaveBeenCalled()
+      // The share sheet is the confirmation; a full link needs no note.
+      expect(shown).not.toHaveBeenCalled()
+    } else {
+      expect(share).not.toHaveBeenCalled()
+      expect(writeText).toHaveBeenCalledWith(url)
+    }
+  })
+
+  // Rule: closing the share sheet is the visitor's choice, so the page says nothing and copies nothing.
+  it('shows nothing when the visitor closes the share sheet', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Share canceled', 'AbortError'))
+    device({ coarse: true, share })
+    await search(el, 'fire')
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(share).toHaveBeenCalledTimes(1)
+    expect(debug).toHaveBeenCalled()
+    expect(shown).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    expect(button()!.getAttribute('aria-disabled')).toBe('false')
+  })
+
+  // Rule: if the share sheet cannot open, the visitor still gets the link, copied.
+  it('copies the link instead when the share sheet fails to open', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('no gesture', 'NotAllowedError'))
+    device({ coarse: true, share })
+    await search(el, 'fire')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(share).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalled()
+    expect(writeText).toHaveBeenCalledWith(el.currentLinkUrl())
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
+
+  // Rule: a shared link that leaves out opened words says how many it brings back, as a copied one does.
+  it('notes the 50-word limit after sharing a link that had to leave words out', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    device({ coarse: true, share })
+    await search(el, 'fire')
+    ;(el as any).expanded = new Map([['fire', mockResult], ...Array.from({ length: 51 }, (_, i) => [`w${i}`, { word: `w${i}`, senses: [] }] as const)])
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(share).toHaveBeenCalledWith({ url: el.currentLinkUrl() })
+    expect(shown).toHaveBeenCalledWith('link-shared-partial', 5000, 'status')
+  })
 })
 
 // Rule: everything the link control says is plain words a visitor knows, with

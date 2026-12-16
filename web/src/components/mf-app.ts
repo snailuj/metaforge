@@ -617,10 +617,28 @@ export class MfApp extends LitElement {
     this.linkBusy = true
     const { url, truncated } = this.shareableLink()
     try {
-      await this.copyLink(url, truncated)
+      const shared = this.shareSheet() && await this.shareLink(url, truncated)
+      if (!shared) await this.copyLink(url, truncated)
     } finally {
       this.linkBusy = false
     }
+  }
+
+  /** Resolves true once the share sheet has closed, sent or cancelled; false
+   *  when it could not open, so the caller copies the link instead. */
+  private async shareLink(url: string, truncated: boolean): Promise<boolean> {
+    try {
+      await navigator.share({ url })
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') {
+        console.debug('[mf-app] share sheet closed without sharing')
+        return true
+      }
+      console.warn('[mf-app] the share sheet failed; copying the link instead', err)
+      return false
+    }
+    if (truncated) this.showLinkToast(getString('link-shared-partial', { count: MAX_LINK_WORDS }))
+    return true
   }
 
   /** Never throws: a refused copy, or a page with no clipboard (plain http), ends in the failure alert. */
