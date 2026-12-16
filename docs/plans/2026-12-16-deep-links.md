@@ -20,7 +20,7 @@ Examples:
 | Searched "run" | `#/word/run` (as today) |
 | Searched "run", opened "sprint" then "dash" | `#/word/run?open=sprint,dash` |
 | Same, then crowned "dash" as home | `#/word/dash?from=run&open=sprint,dash` |
-| Same, with "more general words" ticked on | `...&show=hypernym` |
+| Same, with "more general words" ticked on (narrower and similar words stay hidden, as by default) | `...&hide=narrower,similar` |
 
 Opening a link searches for the first word, opens each listed word in order, then moves home. The address bar keeps up as you click, so a reload rebuilds the graph too. Back and Forward behave as today: a search or a move home makes a new entry, a click does not.
 
