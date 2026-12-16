@@ -61,8 +61,6 @@ const UNDO_TOAST_MS = 6000
 // Second-level glimpses are one lookup each; a few at a time keeps the API and
 // the layout calm while they stream in.
 const MAX_GLIMPSE_LOOKUPS = 4
-// Opening a link looks its words up ahead of the replay, a few at a time.
-const MAX_LINK_LOOKUPS = 4
 const LINK_TOAST_MS = 5000
 
 /** How one step of opening a link ended: it came back, it could not, or the visitor started something else. */
@@ -756,28 +754,6 @@ export class MfApp extends LitElement {
     })
   }
 
-  /** Look the words up ahead of the replay, at most MAX_LINK_LOOKUPS in flight.
-   *  A failed lookup resolves null, so it only skips its own word. */
-  private prefetchWords(words: readonly string[]): Map<string, Promise<LookupResult | null>> {
-    const queue: Array<() => void> = []
-    let active = 0
-    const pump = () => {
-      while (active < MAX_LINK_LOOKUPS && queue.length > 0) { active++; queue.shift()!() }
-    }
-    const out = new Map<string, Promise<LookupResult | null>>()
-    for (const word of words) {
-      if (out.has(word)) continue
-      out.set(word, new Promise(resolve => queue.push(() => {
-        lookupWord(word)
-          .catch(err => { console.warn('[mf-app] link word lookup failed', { word }, err); return null })
-          .then(resolve)
-          .finally(() => { active--; pump() })
-      })))
-    }
-    pump()
-    return out
-  }
-
   private applyLinkFilters(hidden: ParsedLink['hidden']): void {
     this.hiddenRelations = hidden?.relations ?? DEFAULT_HIDDEN_RELATIONS
     this.showCommon = !hidden?.rarities.has('common')
@@ -799,14 +775,13 @@ export class MfApp extends LitElement {
     const open = link.open.filter(w => w !== root)
     console.info('[mf-app] opening link', { root, home: link.home, open: open.length, forest: link.forest })
     this.applyLinkFilters(link.hidden)
-    const prefetched = this.prefetchWords(open)
     this.replaying = true
     try {
       if (!(await this.doLookup(root, { history: 'replace' }))) return
       const gen = this.graphGen
       const steps: ReplayStep[] = []
       for (const word of open) {
-        steps.push(await this.replayOpen(word, gen, prefetched.get(word)!))
+        steps.push(await this.replayOpen(word, gen))
         if (steps.at(-1) === 'stopped') return
       }
       if (link.home !== root) steps.push(await this.replayHome(link.home, gen))
@@ -821,7 +796,7 @@ export class MfApp extends LitElement {
     }
   }
 
-  private async replayOpen(word: string, gen: number, lookup: Promise<LookupResult | null>): Promise<ReplayStep> {
+  private async replayOpen(word: string, gen: number): Promise<ReplayStep> {
     await this.settled(gen)
     if (gen !== this.graphGen) return 'stopped'
     const node = this.thesaurusGraph.nodes.find(n => n.id === word)
@@ -831,7 +806,8 @@ export class MfApp extends LitElement {
     }
     if (this.expanded.has(node.id)) return 'done'
     console.debug('[mf-app] replaying open', { word })
-    const opened = await this.openNode(node, async () => this.glimpsed.get(node.id) ?? (await lookup) ?? Promise.reject(new Error('lookup failed')))
+    // As a click does: the replay waited for the nearby words to settle, so this word's glimpse is usually held.
+    const opened = await this.openNode(node, () => this.glimpsed.get(node.id) ?? lookupWord(node.word))
     if (gen !== this.graphGen) return 'stopped'
     return opened ? 'done' : 'missed'
   }

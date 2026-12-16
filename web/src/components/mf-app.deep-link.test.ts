@@ -300,6 +300,43 @@ describe('mf-app deep links: opening a link', () => {
     expect(location.hash).toBe('#/word/fire')
   })
 
+  const tally = () => {
+    const n: Record<string, number> = {}
+    for (const [w] of vi.mocked(lookupWord).mock.calls) n[w] = (n[w] ?? 0) + 1
+    return n
+  }
+
+  // Replaying a link looks each word up no more often than a person making the same clicks.
+  it('makes no more lookups per word than the clicks it replays', async () => {
+    slowLookups()
+    const person = await open()
+    await search(person, 'fire')
+    await click(person, 'b1')
+    await click(person, 'flame')
+    const link = location.hash
+    expect(link).toBe('#/word/fire?open=b1,flame')
+    const byHand = tally()
+    person.remove()
+
+    vi.mocked(lookupWord).mockClear()
+    const replayed = await open(link)
+    expect(ids(replayed)).toEqual(expect.arrayContaining(['b1a', 'f1', 'f2'])) // both words really opened
+    const byLink = tally()
+    expect(byLink.b1).toBeGreaterThanOrEqual(1)
+    expect(byLink.flame).toBeGreaterThanOrEqual(1)
+    for (const [w, n] of Object.entries(byLink)) expect({ w, n }).toEqual({ w, n: Math.min(n, byHand[w] ?? 0) })
+  })
+
+  // A link whose first word cannot be looked up starts no lookups for the words it would open.
+  it('looks up nothing more when the first word fails', async () => {
+    vi.mocked(lookupWord).mockImplementation(async w => {
+      if (w === 'nosuch') throw new Error('offline')
+      return dict[w] ?? word(w, [])
+    })
+    await open('#/word/nosuch?open=blaze,flame')
+    expect(Object.keys(tally())).toEqual(['nosuch'])
+  })
+
   // A recipe pasted into the address bar of a page already open rebuilds that recipe's graph.
   it('replays a recipe pasted into the bar of an open page', async () => {
     const el = await open('#/word/water')
