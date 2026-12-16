@@ -13,7 +13,7 @@ function node(over: Partial<DrawNode> & { id: string }): DrawNode {
   return {
     index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: '#8bb89a',
     opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
-    labelOpacity: 1, loading: false, labelScale: 1, labelFade: 1, labelBox: null, ...over,
+    labelOpacity: 1, home: false, loading: false, labelScale: 1, labelFade: 1, labelBox: null, ...over,
   }
 }
 

@@ -73,7 +73,7 @@ function node(over: Partial<DrawNode> & { id: string }): DrawNode {
   return {
     index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: RARITY_COLOURS.common,
     opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
-    labelOpacity: 1, labelBox: null, ...over,
+    labelOpacity: 1, home: false, loading: false, labelScale: 1, labelFade: 1, labelBox: null, ...over,
   }
 }
 
@@ -907,5 +907,98 @@ describe('Forest-Looks-The-Same: a spark thrown along an unjudged line is painte
     expect(dim.every(d => d.fill === FOREST_COLOURS.spark)).toBe(true)
     expect(dim.map(d => d.alpha)).toEqual(bright.map(d => d.alpha))
     expect(dim[0].alpha).toBeGreaterThan(0.6)
+  })
+})
+
+describe('Polish: label scale and fade, the home crown and the loading ring', () => {
+  const view = { viewport: { width: 800, height: 600 } }
+  const placed = (layer: CanvasLayer, n: DrawNode, over: Partial<Frame> = {}): Frame => {
+    const frame: Frame = { time: 0, nodes: [n], edges: [], glow: 'off', ...over }
+    placeLabels(frame, layer.measure, null, view)
+    return frame
+  }
+  const alphasAt = (log: unknown[][], call: string) => {
+    let alpha = 1
+    const seen: number[] = []
+    for (const e of log) {
+      if (e[0] === '=' && e[1] === 'globalAlpha') alpha = e[2] as number
+      if (e[0] === call) seen.push(alpha)
+    }
+    return seen
+  }
+
+  it('draws a label at its scale by scaling the canvas about the placed box, and puts the transform back', () => {
+    const { layer, main } = mounted(800, 600, 2)
+    const n = node({ id: 'word', x: 300, y: 300, labelScale: 0.5 })
+    const frame = placed(layer, n)
+    const log = drawLog(layer, main, frame)
+    const box = n.labelBox!
+    const transforms = log.filter(e => e[0] === 'setTransform')
+    // The frame's own, the label's, then back to the frame's.
+    expect(transforms).toEqual([
+      ['setTransform', 2, 0, 0, 2, 0, 0],
+      ['setTransform', 1, 0, 0, 1, 2 * box.x, 2 * box.y],
+      ['setTransform', 2, 0, 0, 2, 0, 0],
+    ])
+    // Inside the scaled space the text sits in a box of the style's own size.
+    const text = log.find(e => e[0] === 'fillText' && e[1] === 'word')!
+    expect(text[2]).toBeCloseTo(box.w / 0.5 - LABEL_STYLES.common.padX, 9)
+    expect(text[3]).toBeCloseTo(LABEL_STYLES.common.height / 2, 9)
+  })
+
+  it('a label at scale 1 is drawn with no transform of its own', () => {
+    const { layer, main } = mounted()
+    const log = drawLog(layer, main, placed(layer, node({ id: 'word', x: 300, y: 300, labelScale: 1 })))
+    expect(log.filter(e => e[0] === 'setTransform').length).toBe(1)
+  })
+
+  it('a label is drawn at its opacity times its fade, and not at all at a fade of 0', () => {
+    const { layer, main } = mounted()
+    const half = node({ id: 'word', x: 300, y: 300, labelOpacity: 0.8, labelFade: 0.5 })
+    expect(alphasAt(drawLog(layer, main, placed(layer, half)), 'fillText')).toEqual([0.4])
+    const gone = node({ id: 'word', x: 300, y: 300, labelFade: 0 })
+    expect(drawLog(layer, main, placed(layer, gone)).some(e => e[0] === 'fillText')).toBe(false)
+  })
+
+  it('the home word wears a crown over its pill, and no other word does', () => {
+    const { layer, main } = mounted()
+    const pathsAbove = (n: DrawNode) => {
+      const frame = placed(layer, n)
+      const top = n.labelBox!.y
+      const log = drawLog(layer, main, frame)
+      return log.filter(e => e[0] === 'lineTo' && (e[2] as number) < top).length
+    }
+    const home = node({ id: 'home', x: 400, y: 300, kind: 'central', colour: NODE_COLOURS.central, home: true })
+    expect(pathsAbove(home)).toBeGreaterThan(3)
+    const twin = node({ id: 'home', x: 400, y: 300, kind: 'central', colour: NODE_COLOURS.central, home: false })
+    expect(pathsAbove(twin)).toBe(0)
+  })
+
+  it('a loading word gets a ring outside its mark that turns with time; a word that is not loading gets none', () => {
+    const { layer, main } = mounted()
+    const arcsOutside = (n: DrawNode, time: number, reducedMotion = false) =>
+      drawLog(layer, main, placed(layer, n, { time, reducedMotion }))
+        .filter(e => e[0] === 'arc' && (e[3] as number) > n.radius)
+        .map(e => e.slice(1))
+    const loading = node({ id: 'word', x: 300, y: 300, radius: 4, loading: true })
+    const early = arcsOutside(loading, 100)
+    const later = arcsOutside(loading, 400)
+    expect(early.length).toBeGreaterThanOrEqual(3)
+    expect(later).not.toEqual(early)
+    expect(arcsOutside(node({ id: 'word', x: 300, y: 300, radius: 4, loading: false }), 100)).toEqual([])
+    // Reduced motion: a ring that says the same thing and does not move.
+    const still = arcsOutside(loading, 100, true)
+    expect(still.length).toBe(1)
+    expect(arcsOutside(loading, 400, true)).toEqual(still)
+  })
+
+  it('a loading pill word runs a dashed outline round its pill, since the pill covers its mark', () => {
+    const { layer, main } = mounted()
+    const n = node({ id: 'end', x: 300, y: 300, kind: 'forest-endpoint', colour: FOREST_COLOURS.endpoint, loading: true })
+    const log = drawLog(layer, main, placed(layer, n, { time: 500 }))
+    const dashes = log.filter(e => e[0] === 'setLineDash').map(e => (e[1] as number[]).length)
+    expect(dashes).toContain(2)
+    // Dashes are switched off again, so nothing drawn later is dashed.
+    expect(dashes[dashes.length - 1]).toBe(0)
   })
 })

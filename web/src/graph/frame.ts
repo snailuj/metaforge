@@ -86,6 +86,8 @@ export interface DrawNode {
   mark?: string
   /** Opacity of the label alone: ghosts and receded words fade it separately. Layers draw the label at this, times `labelFade`. */
   labelOpacity: number
+  /** The word the graph is built around: a layer draws the home crown over its label. */
+  home: boolean
   /** The word's own words are being fetched (FrameInput.loadingIds): a layer draws the loading ring round it. */
   loading: boolean
   /** How large the label is drawn, as a share of its style's size: nearer is larger, between a floor and a ceiling (labels.ts, labelScaleAt). */
@@ -433,6 +435,7 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
     fading: info?.stream === 'fading',
     mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
     labelOpacity: labelOpacityOf(node, info, look, ghostAlpha?.label ?? 1, s),
+    home: central,
     loading: s.input.loadingIds?.has(node.id) ?? false,
     labelScale: labelScaleAt(at.depth, s.input.labelDepth, LABEL_STYLES[look.kind].pill),
     labelFade: 1,

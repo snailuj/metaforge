@@ -1,3 +1,4 @@
+import { LABEL_STYLES, labelScaleAt } from './labels'
 import { describe, it, expect, vi } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { GraphLink, GraphNode, Rarity, RelationType } from './types'
@@ -883,5 +884,36 @@ describe('Forest-Motion-Settles: the dots run on the motion clock', () => {
   it('keeps an unjudged line\'s still dots evenly spaced under reduced motion, whatever the clock says', () => {
     const e = toward(build({ reducedMotion: true, motionTime: 1234, motionRate: 1 }), 'a')
     expect([e.particles, e.particleSpeed, e.particleAt]).toEqual([6, 0, 0])
+  })
+})
+
+describe('Polish: home, loading and label size reach the frame', () => {
+  it('marks only the central word as home, only the named words as loading, and sizes each label by its depth', () => {
+    const { nodes, links } = randomGraph(60)
+    const layout = fakeLayout(nodes)
+    const camera = facingAll()
+    const loadingIds = new Set([nodes[3].id, nodes[7].id])
+    const frame = buildFrame({ nodes, links, layout, filters: noFilters, camera, time: 0, loadingIds, labelDepth: 2000 })
+    expect(frame.nodes.length).toBeGreaterThan(10)
+    const byId = new Map(nodes.map(n => [n.id, n]))
+    for (const n of frame.nodes) {
+      expect(n.home).toBe(byId.get(n.id)!.relationType === 'central')
+      expect(n.loading).toBe(loadingIds.has(n.id))
+      expect(n.labelScale).toBe(labelScaleAt(n.depth, 2000, LABEL_STYLES[n.kind].pill))
+      expect(n.labelFade).toBe(1)
+    }
+    expect(frame.nodes.filter(n => n.home).length).toBe(1)
+    expect(frame.nodes.filter(n => n.loading).length).toBe(2)
+    // Depths differ, so sizes do: the scale is not a constant.
+    expect(new Set(frame.nodes.map(n => n.labelScale)).size).toBeGreaterThan(5)
+  })
+
+  it('with no label depth or loading words given, every label is its own size and nothing is loading', () => {
+    const { nodes, links } = randomGraph(30)
+    const frame = buildFrame({ nodes, links, layout: fakeLayout(nodes), filters: noFilters, camera: facingAll(), time: 0 })
+    for (const n of frame.nodes) {
+      expect(n.labelScale).toBe(1)
+      expect(n.loading).toBe(false)
+    }
   })
 })

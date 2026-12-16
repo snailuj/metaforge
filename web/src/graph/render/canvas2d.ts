@@ -12,6 +12,20 @@
 // and pressed rings sit at the edge and the mark shrinks inside them. The frame
 // sets the least radius (MIN_MARK_RADIUS), so pick sees it too.
 //
+// Labels: a label is drawn at its word's labelScale (near words larger, far
+// ones smaller) by scaling the canvas about the box's corner, so one font per
+// kind serves every size, and at labelOpacity times labelFade, so a label eases
+// in and out (labels.ts, Labels-Hold-Their-Place).
+//
+// Home: the central word wears a small crown over its pill, the sign of the
+// word the graph is built around.
+//
+// Loading: a word whose own words are being fetched (DrawNode.loading) gets a
+// ring that turns round its mark, with a pulse spreading from it; under reduced
+// motion a still dashed ring. It is drawn under the labels and outside the
+// word's radius: decoration, not part of what a click hits. A pill word gets a
+// running dashed outline round its pill instead.
+//
 // Depth: far marks and lines fade toward DEPTH_FADE of their opacity, measured
 // across the frame's own nearest and farthest words. Labels do not fade with
 // depth, so text keeps its contrast; lit and central words do not either.
@@ -76,6 +90,10 @@ const SPARK_RADIUS = 1.5
 /** Sparks are brighter than the line they run along. */
 const SPARK_BOOST = 1.6
 const HALO_WIDTH = 4
+/** The loading ring: how far outside the mark it sits, its least radius, width and one turn's time, CSS pixels and ms. */
+const LOADING = { gap: 5, minRadius: 10, width: 2, turnMs: 1100, pulseMs: 1300, pulseReach: 14, arc: Math.PI * 0.6 } as const
+/** The home crown: width and height over the pill, and the space between them, CSS pixels. */
+const CROWN = { width: 17, height: 9, gap: 3 } as const
 
 // Glow, as the speed test drew it (perf/draw.ts): 'full' is the canvas's live
 // blur, 'sprite' a halo painted once per pill size and stamped, 'off' none.
@@ -206,6 +224,64 @@ function drawText(c: CanvasRenderingContext2D, n: DrawNode, x: number, y: number
   if (halo) c.strokeText(n.label, x + w - style.padX, mid)
   c.fillStyle = colour
   c.fillText(n.label, x + w - style.padX, mid)
+}
+
+/** The home crown, centred on `cx` with its base at `baseY`: three points on a band. */
+function drawCrown(c: CanvasRenderingContext2D, cx: number, baseY: number, colour: string): void {
+  const half = CROWN.width / 2
+  const top = baseY - CROWN.height
+  c.beginPath()
+  c.moveTo(cx - half, baseY)
+  c.lineTo(cx - half, top + 2)
+  c.lineTo(cx - half / 2, top + 5.5)
+  c.lineTo(cx, top)
+  c.lineTo(cx + half / 2, top + 5.5)
+  c.lineTo(cx + half, top + 2)
+  c.lineTo(cx + half, baseY)
+  c.closePath()
+  // A dark edge keeps the crown's shape against a bright word passing behind it.
+  c.lineJoin = 'round'
+  c.lineWidth = 2.5
+  c.strokeStyle = INK.onGold
+  c.stroke()
+  c.fillStyle = colour
+  c.fill()
+}
+
+/** The loading ring round a word's mark: two arcs that turn and a pulse that spreads, or a still dashed ring. */
+function drawLoadingRing(c: CanvasRenderingContext2D, n: DrawNode, time: number, still: boolean): void {
+  const r = Math.max(n.radius + LOADING.gap, LOADING.minRadius)
+  c.strokeStyle = NODE_COLOURS.central
+  c.lineWidth = LOADING.width
+  c.lineCap = 'round'
+  if (still) {
+    c.globalAlpha = 0.95
+    c.setLineDash([4, 4])
+    c.beginPath()
+    c.arc(n.x, n.y, r, 0, TAU)
+    c.stroke()
+    c.setLineDash([])
+    c.lineCap = 'butt'
+    return
+  }
+  c.globalAlpha = 0.28
+  c.beginPath()
+  c.arc(n.x, n.y, r, 0, TAU)
+  c.stroke()
+  const turn = ((time % LOADING.turnMs) / LOADING.turnMs) * TAU
+  c.globalAlpha = 0.95
+  for (let k = 0; k < 2; k++) {
+    c.beginPath()
+    c.arc(n.x, n.y, r, turn + k * Math.PI, turn + k * Math.PI + LOADING.arc)
+    c.stroke()
+  }
+  const pulse = (time % LOADING.pulseMs) / LOADING.pulseMs
+  c.globalAlpha = 0.5 * (1 - pulse)
+  c.lineWidth = 1.5
+  c.beginPath()
+  c.arc(n.x, n.y, r + LOADING.pulseReach * pulse, 0, TAU)
+  c.stroke()
+  c.lineCap = 'butt'
 }
 
 /** The sparks the flicker threw, each a dot at the share of the line it has run. */
@@ -406,12 +482,21 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     }
   }
 
-  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, method: GlowMethod): void {
-    const box = n.labelBox!
+  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, frame: Frame): void {
+    const method = frame.glow
+    const placed = n.labelBox!
+    // Hand-built frames in older tests carry no scale or fade.
+    const scale = n.labelScale > 0 ? n.labelScale : 1
+    const alpha = n.labelOpacity * (n.labelFade ?? 1)
+    if (!(alpha > 0)) return
+    // Scaled about the box's corner: inside, the label is drawn at its style's own size.
+    const scaled = scale !== 1
+    if (scaled) c.setTransform(pixelRatio * scale, 0, 0, pixelRatio * scale, pixelRatio * placed.x, pixelRatio * placed.y)
+    const bx = scaled ? 0 : placed.x, by = scaled ? 0 : placed.y, bw = placed.w / scale, bh = placed.h / scale
     const inset = n.selected ? SELECT_RING : 0
-    const x = box.x + inset, y = box.y + inset, w = box.w - 2 * inset, h = box.h - 2 * inset
+    const x = bx + inset, y = by + inset, w = bw - 2 * inset, h = bh - 2 * inset
     // The frame gives a hovered ghost's label 1 and a lit ghost its own fade, as the old renderer did.
-    c.globalAlpha = n.labelOpacity
+    c.globalAlpha = alpha
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
       c.fillStyle = n.colour
@@ -428,20 +513,35 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     } else {
       drawText(c, n, x, y, w, h, labelColour(n.kind, n.colour, n.lit), true)
     }
-    if (n.pressed && LABEL_STYLES[n.kind].pill) {
+    const pill = LABEL_STYLES[n.kind].pill
+    if (n.pressed && pill) {
       // Dark on the gold pill, light on the dark plate: either way unlike the gold selection ring.
       c.lineWidth = PRESS_WIDTH
       c.strokeStyle = isCentre(n.kind) ? INK.onGold : INK.text
       roundedBox(c, x + PRESS_INSET, y + PRESS_INSET, w - 2 * PRESS_INSET, h - 2 * PRESS_INSET)
       c.stroke()
     }
+    if (n.loading && pill) {
+      // The pill covers the mark and its ring, so the pill's own outline runs instead.
+      c.lineWidth = LOADING.width
+      c.strokeStyle = NODE_COLOURS.central
+      c.setLineDash([9, 7])
+      c.lineDashOffset = frame.reducedMotion ? 0 : -(frame.time % 1600) / 100
+      roundedBox(c, x - 4, y - 4, w + 8, h + 8)
+      c.stroke()
+      c.setLineDash([])
+      c.lineDashOffset = 0
+    }
+    // Over the box, clear of the selection ring.
+    if (n.home) drawCrown(c, bx + bw / 2, by - CROWN.gap, NODE_COLOURS.central)
     if (n.selected) {
       c.globalAlpha = 1
       c.lineWidth = 2
       c.strokeStyle = FOREST_COLOURS.live
-      roundedBox(c, box.x + 1, box.y + 1, box.w - 2, box.h - 2)
+      roundedBox(c, bx + 1, by + 1, bw - 2, bh - 2)
       c.stroke()
     }
+    if (scaled) c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
   }
 
   return {
@@ -499,7 +599,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
       // Grounds before word labels: the old renderer kept lit words above them.
       for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows, rtl)
-      for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame.glow)
+      for (const n of nodes) if (n.loading && n.opacity > 0 && !(n.labelBox && LABEL_STYLES[n.kind].pill)) drawLoadingRing(c, n, frame.time, frame.reducedMotion ?? false)
+      for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame)
       c.restore()
     },
 
