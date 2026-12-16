@@ -164,4 +164,12 @@ describe('MfLookupOverlay', () => {
     expect(card()).toBeNull()
     expect(docked).toBe(1)
   })
+
+  // The graph shows through the card, but the card still reads as a panel.
+  it('paints the card about seven tenths solid', () => {
+    const css = [MfLookupOverlay.styles].flat(Infinity).map(String).join('\n')
+    const alpha = Number(/--colour-panel-veil,\s*rgba\([^)]*,\s*([\d.]+)\)/.exec(css)?.[1])
+    expect(alpha).toBeGreaterThanOrEqual(0.65)
+    expect(alpha).toBeLessThanOrEqual(0.75)
+  })
 })
