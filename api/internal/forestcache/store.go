@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -89,7 +90,18 @@ func addRetiredColumn(db *sql.DB) error {
 	if has > 0 {
 		return nil
 	}
+	return alterRetired(db)
+}
+
+// alterRetired adds the retired column. The check before it is not atomic with
+// it: two processes opening the same old file can both find the column missing,
+// and the loser's ALTER then fails on the duplicate. That loser has nothing left to do.
+func alterRetired(db *sql.DB) error {
 	if _, err := db.Exec(`ALTER TABLE forests ADD COLUMN retired INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if strings.Contains(err.Error(), "duplicate column name") {
+			slog.Info("forest cache: another process added the retired column first")
+			return nil
+		}
 		return fmt.Errorf("add retired column: %w", err)
 	}
 	slog.Info("forest cache migrated: added retired column")

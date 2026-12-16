@@ -264,6 +264,21 @@ func TestOpenMigratesAnOldDatabaseWithoutRetiredColumn(t *testing.T) {
 }
 
 // Rule: every row records the version it was written under.
+// Property: a process that checks for the retired column, then finds another
+// process added it first, still opens the cache rather than running without one.
+func TestAddingTheRetiredColumnAgainSucceeds(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "raced.db"), "v1", 4)
+	if n := rows(t, s, "retired = 0"); n != 0 {
+		t.Fatalf("%d rows; want a fresh file that already has the column", n)
+	}
+	if err := alterRetired(s.db); err != nil {
+		t.Fatalf("alterRetired on a file that has the column = %v; want nil", err)
+	}
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("after")); err != nil {
+		t.Fatalf("Add after the repeated migration: %v", err)
+	}
+}
+
 func TestAddRecordsTheStoreVersion(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v7", 2)
 	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
