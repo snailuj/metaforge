@@ -2072,7 +2072,7 @@ describe('MfApp copy link', () => {
     expect(writeText).toHaveBeenCalledTimes(1)
     expect(writeText).toHaveBeenCalledWith(url)
     expect(shown).toHaveBeenCalledTimes(1)
-    expect(shown).toHaveBeenCalledWith('link-copied', 5000)
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
   })
 
   // Rule: when the link cannot hold every opened word, the visitor is told how many it brings back.
@@ -2088,8 +2088,25 @@ describe('MfApp copy link', () => {
     await settle(el)
     expect(writeText).toHaveBeenCalledWith(url)
     expect(getString).toHaveBeenCalledWith('link-copied-partial', { count: 50 })
-    expect(shown).toHaveBeenCalledWith('link-copied-partial', 5000)
-    expect(shown).not.toHaveBeenCalledWith('link-copied', 5000)
+    expect(shown).toHaveBeenCalledWith('link-copied-partial', 5000, 'status')
+    expect(shown).not.toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
+
+  // Rule: any failure to copy is announced as an alert that names a way to get the link by hand.
+  it.each([
+    ['the browser refuses the copy', () => writeText.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))],
+    ['the page cannot reach the clipboard', () => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })],
+  ])('shows the copy-failed alert when %s', async (_case, fail) => {
+    await search(el, 'fire')
+    expect(button()).not.toBeNull()
+    fail()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(shown).toHaveBeenCalledWith('link-copy-failed', 5000, 'alert')
+    expect(warn).toHaveBeenCalledWith('[mf-app] could not copy the link', expect.anything())
   })
 })
 

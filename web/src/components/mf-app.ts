@@ -17,7 +17,7 @@ import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
 import type { ForestResponse, LookupResult } from '@/types/api'
 import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
-import type { MfToast } from './mf-toast'
+import type { MfToast, ToastTone } from './mf-toast'
 import type { MfUndoToast } from './mf-undo-toast'
 import type { MfForceGraph } from './mf-force-graph'
 
@@ -617,8 +617,15 @@ export class MfApp extends LitElement {
     await this.copyLink(url, truncated)
   }
 
+  /** Never throws: a refused copy, or a page with no clipboard (plain http), ends in the failure alert. */
   private async copyLink(url: string, truncated: boolean): Promise<void> {
-    await navigator.clipboard.writeText(url)
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch (err) {
+      console.warn('[mf-app] could not copy the link', err)
+      this.showLinkToast(getString('link-copy-failed'), 'alert')
+      return
+    }
     this.showLinkToast(truncated ? getString('link-copied-partial', { count: MAX_LINK_WORDS }) : getString('link-copied'))
   }
 
@@ -667,9 +674,9 @@ export class MfApp extends LitElement {
     this.showRare = !hidden?.rarities.has('rare')
   }
 
-  private showLinkToast(message: string): void {
+  private showLinkToast(message: string, tone: ToastTone = 'status'): void {
     const toast = this.shadowRoot?.querySelector('mf-toast') as MfToast | null
-    toast?.show(message, LINK_TOAST_MS)
+    toast?.show(message, LINK_TOAST_MS, tone)
   }
 
   /** Rebuild the graph a link describes: the searched word, each opened word in
