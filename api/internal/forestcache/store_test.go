@@ -133,6 +133,25 @@ func TestRetiredForestsNeverReturnAtRandomOrInTheList(t *testing.T) {
 	if full, err := s.Full(ctx, "patience", 3); err != nil || !full {
 		t.Errorf("Full = %v, %v; want a pool of 3 live forests full", full, err)
 	}
+
+	// Retire a forest in the middle of the pool by hand: the list must skip it
+	// rather than fill its slot from a row it would otherwise reach.
+	if _, err := s.db.Exec(`UPDATE forests SET retired = 1 WHERE body LIKE '%"line":"L3"%'`); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = s.List(ctx, "patience", 3)
+	var lines []string
+	for _, f := range listed {
+		lines = append(lines, f.Endpoints[0].Line)
+	}
+	if err != nil || !reflect.DeepEqual(lines, []string{"L4", "L2"}) {
+		t.Errorf("List = %v, err %v; want L4 L2 with L3 retired", lines, err)
+	}
+	for range 60 {
+		if f, _, _ := s.Random(ctx, "patience", 3); f.Endpoints[0].Line == "L3" {
+			t.Fatal("Random served a forest retired by hand")
+		}
+	}
 }
 
 // Property: the pool size bounds the live pool across versions, so adding
