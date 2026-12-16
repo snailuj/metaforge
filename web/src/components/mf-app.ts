@@ -602,9 +602,24 @@ export class MfApp extends LitElement {
 
   /** The address that rebuilds the graph on screen, for a Copy link control. */
   currentLinkUrl(): string {
+    return this.shareableLink().url
+  }
+
+  /** The link to hand over, and whether it had to leave out opened words past the limit. */
+  private shareableLink(): { url: string; truncated: boolean } {
     const state = this.linkState()
-    const hash = state ? buildLink(state).hash : window.location.hash
-    return `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`
+    const { hash, truncated } = state ? buildLink(state) : { hash: window.location.hash, truncated: false }
+    return { url: `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`, truncated }
+  }
+
+  private handleLinkButton = async (): Promise<void> => {
+    const { url } = this.shareableLink()
+    await this.copyLink(url)
+  }
+
+  private async copyLink(url: string): Promise<void> {
+    await navigator.clipboard.writeText(url)
+    this.showLinkToast(getString('link-copied'))
   }
 
   /** Resolves once the nearby words have settled, the moment the graph would
@@ -1246,6 +1261,7 @@ export class MfApp extends LitElement {
     return html`
       <button class="link-button" type="button" title=${label}
         aria-disabled=${this.linkBusy ? 'true' : 'false'}
+        @click=${this.handleLinkButton}
       ><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${share ? SHARE_ICON : LINK_ICON}</svg><span class="link-label">${label}</span></button>
     `
   }

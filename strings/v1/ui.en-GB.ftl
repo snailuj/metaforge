@@ -54,6 +54,7 @@ deep-link-forest-missing = The forest from this link is no longer saved.
 ## Sharing the graph (the button beside the search box)
 link-copy = Copy link
 link-share = Share link
+link-copied = Link copied.
 
 ## Graph navigation (the home star, and Undo)
 home-make = Make { $word } the home star

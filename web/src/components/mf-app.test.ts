@@ -2058,4 +2058,20 @@ describe('MfApp copy link', () => {
     // It sits with the search box.
     expect(button()!.closest('.search-container')).not.toBeNull()
   })
+
+  // Rule: a press copies the very link that rebuilds the graph on screen, and says so.
+  it('copies exactly currentLinkUrl() and confirms it in a toast', async () => {
+    await search(el, 'fire')
+    await select(el, 'blaze')
+    const url = el.currentLinkUrl()
+    // Not a bare search: the opened word is in the link.
+    expect(url).toMatch(/#\/word\/fire\?open=blaze$/)
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledWith(url)
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000)
+  })
 })
