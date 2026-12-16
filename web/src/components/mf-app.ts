@@ -916,9 +916,9 @@ export class MfApp extends LitElement {
    *  source and every earlier expansion where they are. */
   private async handleNodeSelect(e: CustomEvent<GraphNode>) {
     const node = e.detail
-    this.stopReplay('a click')
     this.lastClickedId = node.relationType === 'central' ? null : node.id
-    if (node.relationType === 'central') return
+    if (node.relationType === 'central') return // does nothing, so it leaves a replay running
+    this.stopReplay('a click')
     this.undoToast?.hide() // its offer was about the last home; this click offers a new one
     if (this.expanded.has(node.id) || this.expanding.has(node.id)) {
       console.debug('[mf-app] node already expanded', { nodeId: node.id })

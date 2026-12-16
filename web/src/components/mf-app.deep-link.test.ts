@@ -456,6 +456,20 @@ describe('mf-app deep links: opening a link', () => {
     expect(location.hash).toBe(expectedHash)
   })
 
+  // A click that does nothing changes nothing: the home word's own click leaves the replay running.
+  it('a click on the home word does not stop the replay', async () => {
+    const gate = holdLookups()
+    gate.hold('b9')
+    const el = await mountMidway(LINK)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+    fireOn(graphEl(el), 'mf-node-select', node(el, 'fire'))
+    await turns(el)
+    gate.release()
+    await flush(el)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze', 'flame']) // the rest of the link still opened
+    expect(location.hash).toBe(LINK)
+  })
+
   // While a link replays, the address bar keeps the whole link, so a reload mid-replay loses nothing.
   it('leaves the incoming link in the bar until the replay ends', async () => {
     const gate = holdLookups()
