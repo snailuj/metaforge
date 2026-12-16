@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
 import type { DrawEdge, DrawNode, Frame, LabelBox, NodeKind } from './frame'
-import { GROUND, LABEL_GAP, placeLabels, SELECT_RING, type MeasureText } from './labels'
+import { createLabelMemory, GROUND, LABEL_FADE_MS, LABEL_GAP, LABEL_SCALE, labelScaleAt, placeLabels, SELECT_RING, type MeasureText } from './labels'
 
 const KINDS: NodeKind[] = ['common', 'unusual', 'rare', 'forest-endpoint', 'forest-hop']
 const PILLS = new Set<NodeKind>(['central', 'forest-source', 'forest-endpoint'])
@@ -13,7 +13,7 @@ function node(over: Partial<DrawNode> & { id: string }): DrawNode {
   return {
     index: 0, x: 0, y: 0, depth: 100, radius: 3, kind: 'common', label: over.id, colour: '#8bb89a',
     opacity: 0.9, lit: false, ghost: false, selected: false, pressed: false, pending: false, fading: false,
-    labelOpacity: 1, labelBox: null, ...over,
+    labelOpacity: 1, loading: false, labelScale: 1, labelFade: 1, labelBox: null, ...over,
   }
 }
 
@@ -530,5 +530,196 @@ describe('Forest-Looks-The-Same: a lit line shows its grounds, each on its own r
     expect(off.labelBox).toBeNull()
     const b = on.labelBox!
     expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= 800 && b.y + b.h <= 600).toBe(true)
+  })
+})
+
+describe('Labels-Scale-With-Depth', () => {
+  it('a label is its own size at the reference depth, larger nearer and smaller farther, within the floor and ceiling', () => {
+    expect(labelScaleAt(100, 100, false)).toBe(1)
+    let last = Infinity
+    for (let depth = 1; depth < 5000; depth *= 1.3) {
+      const s = labelScaleAt(depth, 100, false)
+      expect(s).toBeLessThanOrEqual(last)
+      expect(s).toBeGreaterThanOrEqual(LABEL_SCALE.floor)
+      expect(s).toBeLessThanOrEqual(LABEL_SCALE.ceiling)
+      last = s
+    }
+    expect(labelScaleAt(1, 100, false)).toBe(LABEL_SCALE.ceiling)
+    expect(labelScaleAt(1e6, 100, false)).toBe(LABEL_SCALE.floor)
+    // Still drawn at the floor: small, never gone.
+    expect(LABEL_SCALE.floor).toBeGreaterThan(0)
+  })
+
+  it('a pill keeps nearer to its own size', () => {
+    expect(labelScaleAt(1e6, 100, true)).toBe(LABEL_SCALE.pillFloor)
+    expect(labelScaleAt(1, 100, true)).toBe(LABEL_SCALE.pillCeiling)
+    expect(LABEL_SCALE.pillFloor).toBeGreaterThan(LABEL_SCALE.floor)
+  })
+
+  it('with no usable depth the label is its own size', () => {
+    for (const [d, r] of [[100, undefined], [100, 0], [100, NaN], [100, Infinity], [0, 100], [NaN, 100], [-5, 100]] as const) {
+      expect(labelScaleAt(d, r, false)).toBe(1)
+    }
+  })
+
+  it('the placed box is the label\'s own box times its scale', () => {
+    const at = (labelScale: number) => {
+      const f = frameOf([node({ id: 'word', x: 400, y: 300, labelScale })])
+      placeLabels(f, measure, null, { viewport: { width: 800, height: 600 } })
+      return f.nodes[0].labelBox!
+    }
+    const one = at(1)
+    const half = at(0.5)
+    expect(half.w).toBeCloseTo(one.w / 2, 9)
+    expect(half.h).toBeCloseTo(one.h / 2, 9)
+  })
+})
+
+describe('Labels-Hold-Their-Place', () => {
+  const view = { width: 800, height: 600 }
+  /** Words on a turntable seen from the side: each frame turns it a little, as a drag does. */
+  function turntable(seed: number, count: number) {
+    const rand = mulberry32(seed)
+    const words = Array.from({ length: count }, (_, i) => ({
+      id: `w${i}`, r: 40 + rand() * 300, a: rand() * Math.PI * 2, y: 60 + rand() * 480, label: 'abcdefghijkl'.slice(0, 3 + Math.floor(rand() * 9)),
+    }))
+    return (angle: number): Frame => frameOf(words.map((w, i) => node({
+      id: w.id, index: i, label: w.label, x: 400 + w.r * Math.cos(w.a + angle), y: w.y, depth: 400 + w.r * Math.sin(w.a + angle),
+    })))
+  }
+  const sideOf = (n: DrawNode) => {
+    const b = n.labelBox!
+    const cx = b.x + b.w / 2 - n.x, cy = b.y + b.h / 2 - n.y
+    return Math.abs(cx) > Math.abs(cy) ? (cx > 0 ? 'right' : 'left') : cy > 0 ? 'below' : 'above'
+  }
+
+  it('through a long turn, a shown label never hops to another side of its word, shown labels never crowd, and no label blinks', () => {
+    for (const seed of [1, 2, 3]) {
+      const at = turntable(seed, 70)
+      const memory = createLabelMemory()
+      const sides = new Map<string, string>()
+      const fades = new Map<string, number>()
+      let shownSomewhere = 0
+      for (let k = 0; k < 400; k++) {
+        const f = at(k * 0.01)
+        placeLabels(f, measure, null, { viewport: view, memory, now: k * 16 })
+        const shown = f.nodes.filter(n => memory.words.get(n.id)?.shown)
+        shownSomewhere += shown.length
+        expect(crowdedPairs(shown.map(n => n.labelBox!))).toBe(0)
+        for (const n of f.nodes) {
+          const before = fades.get(n.id)
+          // One frame moves a fade by at most its step: nothing appears or vanishes in one frame.
+          if (before !== undefined) expect(Math.abs(n.labelFade - before)).toBeLessThanOrEqual(16 / LABEL_FADE_MS + 1e-9)
+          fades.set(n.id, n.labelFade)
+          if (!n.labelBox || n.labelFade === 0) {
+            sides.delete(n.id)
+            continue
+          }
+          // From easing in until fully gone, the label stays on one side.
+          const side = sideOf(n)
+          if (sides.has(n.id)) expect(side).toBe(sides.get(n.id))
+          sides.set(n.id, side)
+        }
+      }
+      expect(shownSomewhere).toBeGreaterThan(400 * 10)
+    }
+  })
+
+  it('labels come and go less often through a turn than when each frame is placed afresh (and then by easing, never at once)', () => {
+    const count = (withMemory: boolean) => {
+      const at = turntable(7, 70)
+      const memory = withMemory ? createLabelMemory() : null
+      const was = new Map<string, string>()
+      let changes = 0
+      for (let k = 0; k < 400; k++) {
+        const f = at(k * 0.01)
+        placeLabels(f, measure, null, { viewport: view, memory, now: k * 16 })
+        for (const n of f.nodes) {
+          const shown = memory ? memory.words.get(n.id)?.shown : n.labelBox !== null
+          const state = shown ? sideOf(n) : 'hidden'
+          if (was.has(n.id) && was.get(n.id) !== state) changes++
+          was.set(n.id, state)
+        }
+      }
+      return changes
+    }
+    const fresh = count(false)
+    const steady = count(true)
+    expect(fresh).toBeGreaterThan(100)
+    expect(steady).toBeLessThan(fresh * 0.7)
+  })
+
+  it('a shown label keeps its place when another word comes nearer; without a memory the nearer word takes it', () => {
+    const pair = (nearFirst: boolean) => frameOf([
+      node({ id: 'holder', x: 400, y: 300, depth: nearFirst ? 100 : 300 }),
+      node({ id: 'comer', x: 404, y: 302, depth: 200 }),
+    ])
+    const shownIn = (f: Frame, id: string) => f.nodes.find(n => n.id === id)!.labelBox
+    const memory = createLabelMemory()
+    const first = pair(true)
+    placeLabels(first, measure, null, { viewport: view, memory, now: 0 })
+    const held = { ...shownIn(first, 'holder')! }
+    const later = pair(false)
+    placeLabels(later, measure, null, { viewport: view, memory, now: 16 })
+    expect(shownIn(later, 'holder')).toEqual(held)
+    expect(memory.words.get('holder')!.shown).toBe(true)
+    // The twin: placed afresh, the nearer word takes the first spot and the holder moves.
+    const fresh = pair(false)
+    placeLabels(fresh, measure, null, { viewport: view })
+    expect(shownIn(fresh, 'holder')).not.toEqual(held)
+  })
+
+  it('a label that loses its spot eases out where it was, then is gone; it reports easing until then', () => {
+    const memory = createLabelMemory()
+    const alone = frameOf([node({ id: 'word', x: 400, y: 300, depth: 300 })])
+    expect(placeLabels(alone, measure, null, { viewport: view, memory, now: 0 })).toBe(false)
+    const box = { ...alone.nodes[0].labelBox! }
+    // A selected word lands on its label: it outranks it.
+    const crowded = () => frameOf([node({ id: 'word', x: 400, y: 300, depth: 300 }), node({ id: 'pick', x: 420, y: 300, depth: 100, selected: true, kind: 'forest-endpoint' })])
+    let f = crowded()
+    expect(placeLabels(f, measure, null, { viewport: view, memory, now: 16 })).toBe(true)
+    let word = f.nodes.find(n => n.id === 'word')!
+    expect(word.labelBox).toEqual(box)
+    expect(word.labelFade).toBeGreaterThan(0)
+    expect(word.labelFade).toBeLessThan(1)
+    let easing = true
+    for (let t = 32; t < 2000 && easing; t += 16) {
+      f = crowded()
+      easing = placeLabels(f, measure, null, { viewport: view, memory, now: t })
+    }
+    word = f.nodes.find(n => n.id === 'word')!
+    expect(easing).toBe(false)
+    expect(word.labelBox).toBeNull()
+    expect(word.labelFade).toBe(0)
+  })
+
+  it('a new label eases in, except on the first picture', () => {
+    const memory = createLabelMemory()
+    const one = frameOf([node({ id: 'a', x: 200, y: 300 })])
+    placeLabels(one, measure, null, { viewport: view, memory, now: 0 })
+    expect(one.nodes[0].labelFade).toBe(1)
+    const two = frameOf([node({ id: 'a', x: 200, y: 300 }), node({ id: 'b', x: 600, y: 300 })])
+    expect(placeLabels(two, measure, null, { viewport: view, memory, now: 16 })).toBe(true)
+    const b = two.nodes.find(n => n.id === 'b')!
+    expect(b.labelBox).not.toBeNull()
+    expect(b.labelFade).toBeCloseTo(16 / LABEL_FADE_MS, 9)
+  })
+
+  it('with a fade of 0 ms (reduced motion) labels show and hide at once and nothing eases', () => {
+    const memory = createLabelMemory()
+    const at = turntable(5, 60)
+    for (let k = 0; k < 120; k++) {
+      const f = at(k * 0.02)
+      expect(placeLabels(f, measure, null, { viewport: view, memory, now: k * 16, fadeMs: 0 })).toBe(false)
+      for (const n of f.nodes) expect(n.labelFade === 0 || n.labelFade === 1).toBe(true)
+    }
+  })
+
+  it('forgets a word that leaves the frame', () => {
+    const memory = createLabelMemory()
+    placeLabels(frameOf([node({ id: 'a', x: 200, y: 300 }), node({ id: 'b', x: 600, y: 300 })]), measure, null, { viewport: view, memory, now: 0 })
+    expect(memory.words.size).toBe(2)
+    placeLabels(frameOf([node({ id: 'a', x: 200, y: 300 })]), measure, null, { viewport: view, memory, now: 16 })
+    expect([...memory.words.keys()]).toEqual(['a'])
   })
 })

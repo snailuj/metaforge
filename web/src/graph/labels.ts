@@ -31,6 +31,30 @@
 // grid: with a viewport, an off-screen spot is never placed; without one, a
 // word beyond FAR is skipped. Past 2^53 a grid walk that adds 1 never ends.
 //
+// Size: a label's box is its style's size times the word's labelScale, which
+// follows depth: larger as a word nears the camera, up to a ceiling that keeps
+// it from crowding the view, smaller as it recedes, down to a floor where it
+// may be too small to read but is still seen (labelScaleAt).
+//
+// Steady labels (Labels-Hold-Their-Place), with a LabelMemory handed in:
+// without one, labels are placed afresh each frame, and as the view turns a
+// label hops between its four spots and blinks in and out as nearer words pass.
+// With one:
+//   - A label that is shown keeps the spot it has. While that spot is clear it
+//     stays, whatever else has come nearer; it never hops to another spot.
+//   - A shown label outranks one that is not shown, so a newcomer never pushes
+//     an incumbent out. Two shown labels that drift into each other: the
+//     nearer keeps its place.
+//   - A label that loses its spot eases out over the fade, drawn where it was,
+//     and one that gains a spot eases in. A label easing out is not in the
+//     grid, so for the length of a fade it may overlap another: the one
+//     exception to Labels-Never-Overlap.
+//   - A label returns only to a spot with APPEAR_MARGIN to spare, so two
+//     labels at the edge of touching do not take turns.
+//   - Central and lit labels, and grounds, are placed as before (they slide
+//     rather than give way) and only ease in and out.
+// placeLabels returns true while any label is easing, so the owner draws on.
+//
 // Cost: placed boxes go into a uniform grid of CELL pixels, so testing a spot
 // looks only at labels in the cells it touches. Placed labels keep apart, so a
 // cell holds a bounded number of them and a spot costs a bounded number of
@@ -110,8 +134,52 @@ const FAR = 1e6
 /** A tiny step past a band's edge, so rounding cannot leave a slid box touching the one it cleared. */
 const NUDGE = 0.01
 
-/** Rank order for placement. Up to LAST_MUST a label slides rather than give way at once. */
-const TIER = { centre: 0, litEndpoint: 1, lit: 2, ground: 3, selected: 4, hovered: 5, word: 6 } as const
+/** How long a label takes to ease in, ms. */
+export const LABEL_FADE_MS = 220
+/** A label eases out this many times slower than it eases in, so a loss reads as a dissolve, not a blink. */
+const FADE_OUT_SLOWER = 1.6
+/** Extra clear space, CSS pixels, a label needs on every side to come back. */
+const APPEAR_MARGIN = 5
+
+/** How a label's size follows depth: the share of its style's size it may shrink or grow to. A pill keeps nearer to its own size, so the home word always reads. */
+export const LABEL_SCALE = { floor: 0.45, ceiling: 1.45, pillFloor: 0.75, pillCeiling: 1.25 } as const
+
+/**
+ * The size of a label at `depth`, as a share of its style's size: 1 at
+ * `refDepth`, growing nearer and shrinking farther as perspective does, held
+ * between the floor and the ceiling. With no usable depths it is 1.
+ */
+export function labelScaleAt(depth: number, refDepth: number | undefined, pill: boolean): number {
+  if (!(refDepth !== undefined && refDepth > 0 && refDepth < Infinity) || !(depth > 0)) return 1
+  const lo = pill ? LABEL_SCALE.pillFloor : LABEL_SCALE.floor
+  const hi = pill ? LABEL_SCALE.pillCeiling : LABEL_SCALE.ceiling
+  return Math.min(hi, Math.max(lo, refDepth / depth))
+}
+
+/** What placement remembers about one word's label between frames. */
+interface Remembered {
+  /** Which of its spots it holds. */
+  spot: number
+  /** Where its box sat from its word, so a label easing out is drawn where it was. */
+  dx: number
+  dy: number
+  shown: boolean
+  fade: number
+  stamp: number
+}
+
+/** Kept by the owner between frames and handed to placeLabels (Labels-Hold-Their-Place). */
+export interface LabelMemory {
+  words: Map<string, Remembered>
+  stamp: number
+  /** When labels were last placed, on the clock of PlaceOptions.now; null before the first frame. */
+  last: number | null
+}
+
+export const createLabelMemory = (): LabelMemory => ({ words: new Map(), stamp: 0, last: null })
+
+/** Rank order for placement. Up to LAST_MUST a label slides rather than give way at once. A word whose label is not shown yet ranks after every one that is. */
+const TIER = { centre: 0, litEndpoint: 1, lit: 2, ground: 3, selected: 4, hovered: 5, word: 6, newWord: 7 } as const
 const LAST_MUST = TIER.ground
 
 const isCentre = (n: DrawNode) => n.kind === 'central' || n.kind === 'forest-source'
@@ -126,6 +194,12 @@ export interface PlaceOptions {
   viewport?: Viewport | null
   /** Counts box comparisons, slides included, to check the cost stays linear. */
   stats?: { comparisons: number }
+  /** Labels hold their place and ease in and out (see Steady labels in the header). */
+  memory?: LabelMemory | null
+  /** The time of this frame, ms, for the easing. Absent, each call counts as 16 ms after the last. */
+  now?: number
+  /** How long a label takes to ease in, ms; 0 shows and hides at once (reduced motion). Default LABEL_FADE_MS. */
+  fadeMs?: number
 }
 
 const clamp = (v: number, lo: number, hi: number) => (hi < lo ? lo : Math.min(hi, Math.max(lo, v)))
@@ -167,8 +241,14 @@ function resetGrid(): void {
   if (cells.size > MAX_CELLS) cells.clear()
 }
 
-/** No placed label is closer than LABEL_GAP to this box. */
-function isClear(box: LabelBox): boolean {
+const probe: LabelBox = { x: 0, y: 0, w: 0, h: 0 }
+
+/** No placed label is closer than LABEL_GAP, plus `margin`, to this box. */
+function isClear(box: LabelBox, margin = 0): boolean {
+  if (margin > 0) {
+    setBox(probe, box.x - margin, box.y - margin, box.w + 2 * margin, box.h + 2 * margin)
+    box = probe
+  }
   const x1 = cellOf(box.x + box.w + LABEL_GAP), y1 = cellOf(box.y + box.h + LABEL_GAP)
   for (let cx = cellOf(box.x - LABEL_GAP); cx <= x1; cx++) {
     for (let cy = cellOf(box.y - LABEL_GAP); cy <= y1; cy++) {
@@ -298,20 +378,21 @@ function fillSpots(n: DrawNode, w: number, h: number, v: Viewport | null, pinned
   return 4
 }
 
-const wordTier = (n: DrawNode, hovered: boolean): number =>
+const wordTier = (n: DrawNode, hovered: boolean, memory: LabelMemory | null): number =>
   isCentre(n) ? TIER.centre : n.lit ? (n.kind === 'forest-endpoint' ? TIER.litEndpoint : TIER.lit)
-    : n.selected ? TIER.selected : hovered ? TIER.hovered : TIER.word
+    : n.selected ? TIER.selected : hovered ? TIER.hovered
+      : memory && !memory.words.get(n.id)?.shown ? TIER.newWord : TIER.word
 
 /**
  * Rank every word whose label could be drawn into `order`, filling tierOf and
  * depthOf, and clear every word's box. Returns nothing: `order` is the result.
  */
-function rankWords(nodes: readonly DrawNode[], hoverId: string | null, viewport: Viewport | null): void {
+function rankWords(nodes: readonly DrawNode[], hoverId: string | null, viewport: Viewport | null, memory: LabelMemory | null): void {
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
     n.labelBox = null
     const hovered = n.id === hoverId
-    const tier = wordTier(n, hovered)
+    const tier = wordTier(n, hovered, memory)
     // A word at zero opacity is not drawn, and a label at zero opacity is not seen
     // (a ghost's label shows in full while it has one), so neither takes a box.
     const unseen = !(n.opacity > 0) || !(n.ghost || n.labelOpacity > 0)
@@ -428,27 +509,99 @@ function placeGrounds(e: DrawEdge, measure: MeasureText, viewport: Viewport | nu
   addToGrid(box)
 }
 
+// Which spot heldSpot chose.
+let chosenSpot = 0
+
+/**
+ * Where a label that holds its place goes. One that is shown, or still easing
+ * out, is offered only the spot it had; one that is gone may take any spot.
+ * Coming back needs APPEAR_MARGIN to spare. Null when it gives way.
+ */
+function heldSpot(count: number, w: number, h: number, m: Remembered | undefined, viewport: Viewport | null): LabelBox | null {
+  const from = m && (m.shown || m.fade > 0) ? Math.min(m.spot, count - 1) : 0
+  const to = m && (m.shown || m.fade > 0) ? from : count - 1
+  const margin = m?.shown ? 0 : APPEAR_MARGIN
+  for (let k = from; k <= to; k++) {
+    const b = spotBoxes[k]
+    if (viewport && !onScreen(b, viewport)) continue
+    if (isClear(b, margin)) {
+      chosenSpot = k
+      return { x: b.x, y: b.y, w, h }
+    }
+  }
+  return null
+}
+
+/** How much a fade moves this frame, set by placeLabels: Infinity shows and hides at once. */
+let fadeStep = 1
+let firstFrame = false
+let easing = false
+
+/** Bring the word's memory up to date with this frame's placement, and return the box to draw: the placed one, or where the label eases out. */
+function remember(n: DrawNode, box: LabelBox | null, w: number, h: number, memory: LabelMemory, held: boolean): LabelBox | null {
+  let m = memory.words.get(n.id)
+  if (!m) {
+    // The first picture shows its labels at once; after that a new label eases in.
+    m = { spot: 0, dx: 0, dy: 0, shown: false, fade: firstFrame && box ? 1 : 0, stamp: 0 }
+    memory.words.set(n.id, m)
+  }
+  m.stamp = memory.stamp
+  if (box) {
+    m.shown = true
+    if (held) m.spot = chosenSpot
+    m.dx = box.x - n.x
+    m.dy = box.y - n.y
+    m.fade = Math.min(1, m.fade + fadeStep)
+    if (m.fade < 1) easing = true
+  } else {
+    m.shown = false
+    m.fade = Math.max(0, m.fade - fadeStep / FADE_OUT_SLOWER)
+    if (m.fade > 0) {
+      easing = true
+      box = { x: n.x + m.dx, y: n.y + m.dy, w, h }
+    }
+  }
+  n.labelFade = m.fade
+  return box
+}
+
 /** Place one word's label, if it has room. */
-function placeWord(n: DrawNode, tier: number, measure: MeasureText, viewport: Viewport | null): void {
+function placeWord(n: DrawNode, tier: number, measure: MeasureText, viewport: Viewport | null, memory: LabelMemory | null): void {
   const style = LABEL_STYLES[n.kind]
   const ring = n.selected ? 2 * SELECT_RING : 0
-  const w = (n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0) + measure(n.label, n.kind) + 2 * style.padX + ring
-  const h = style.height + ring
+  // Hand-built frames in older tests carry no scale.
+  const scale = n.labelScale > 0 ? n.labelScale : 1
+  const w = ((n.mark ? measure(n.mark, n.kind) + MARK_GAP : 0) + measure(n.label, n.kind) + 2 * style.padX + ring) * scale
+  const h = (style.height + ring) * scale
   const count = fillSpots(n, w, h, viewport, tier === TIER.centre)
-  const box = findSpot(count, w, h, tier, viewport, viewport !== null && inView(n, viewport))
-  if (!box) return
-  n.labelBox = box
-  addToGrid(box)
+  const held = memory !== null && !style.pill && tier > LAST_MUST
+  const placed = held
+    ? heldSpot(count, w, h, memory.words.get(n.id), viewport)
+    : findSpot(count, w, h, tier, viewport, viewport !== null && inView(n, viewport))
+  if (placed) addToGrid(placed)
+  n.labelBox = memory ? remember(n, placed, w, h, memory, held) : placed
 }
 
 /**
  * Fill each word's `labelBox` with where its label is drawn, in CSS pixels, or
  * leave it null where the label gives way; likewise each lit line's `labelBox`
  * and `labelRows` for its grounds. A ghost is labelled only while it is
- * `hoverId`, unless it is central or lit. Mutates the frame's nodes and edges only.
+ * `hoverId`, unless it is central or lit. Mutates the frame's nodes and edges,
+ * and the memory when one is given. Returns true while a label is easing in or
+ * out, which only happens with a memory: the owner should draw another frame.
  */
-export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): void {
+export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string | null = null, options: PlaceOptions = {}): boolean {
   const viewport = options.viewport ?? null
+  const memory = options.memory ?? null
+  easing = false
+  if (memory) {
+    const now = options.now ?? (memory.last ?? 0) + 16
+    const fadeMs = options.fadeMs ?? LABEL_FADE_MS
+    firstFrame = memory.last === null
+    fadeStep = fadeMs > 0 ? Math.max(0, now - (memory.last ?? now)) / fadeMs : Infinity
+    memory.last = now
+    memory.stamp++
+  }
   const { nodes, edges } = frame
   stats = options.stats ?? NO_STATS
   // Words take ranks 0 to N - 1 and lines follow, so one order holds both.
@@ -458,7 +611,7 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
     depthOf = new Float64Array(size * 2)
   }
   order.length = 0
-  rankWords(nodes, hoverId, viewport)
+  rankWords(nodes, hoverId, viewport, memory)
   rankGrounds(edges, nodes.length, viewport)
   // Sort is stable, so ties keep frame order and equal frames place equally.
   order.sort(byRank)
@@ -466,7 +619,10 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
   resetGrid()
   for (let o = 0; o < order.length; o++) {
     const i = order[o]
-    if (i < nodes.length) placeWord(nodes[i], tierOf[i], measure, viewport)
+    if (i < nodes.length) placeWord(nodes[i], tierOf[i], measure, viewport, memory)
     else placeGrounds(edges[i - nodes.length], measure, viewport)
   }
+  // A word that was not ranked this frame (hidden, filtered out, behind the viewer) is forgotten.
+  if (memory) for (const [id, m] of memory.words) if (m.stamp !== memory.stamp) memory.words.delete(id)
+  return easing
 }
