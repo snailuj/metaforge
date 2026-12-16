@@ -2006,3 +2006,56 @@ describe('Home-Star-Reads-Apart-From-Return', () => {
     expect(bundle.getMessage('recentre-button')).toBeUndefined()
   })
 })
+
+describe('MfApp copy link', () => {
+  let el: MfApp
+  let writeText: ReturnType<typeof vi.fn>
+  const button = () => el.shadowRoot!.querySelector<HTMLButtonElement>('button.link-button')
+  const toastShow = () => vi.spyOn(el.shadowRoot!.querySelector('mf-toast')!, 'show')
+
+  /** Phones are a coarse pointer; navigator.share exists only where the test says. */
+  function device({ coarse = false, share }: { coarse?: boolean; share?: (data: ShareData) => Promise<void> } = {}): void {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: coarse && q.includes('coarse'), addEventListener: () => {}, removeEventListener: () => {} }))
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true, writable: true })
+  }
+
+  beforeEach(async () => {
+    window.location.hash = ''
+    writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true, writable: true })
+    device()
+    el = new MfApp()
+    document.body.appendChild(el)
+    await el.updateComplete
+    await new Promise(r => setTimeout(r, 0))
+    await el.updateComplete
+    useLookups({ fire: mockResult, blaze: blazeLookup })
+  })
+
+  afterEach(() => {
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    delete (navigator as { clipboard?: unknown }).clipboard
+    delete (navigator as { share?: unknown }).share
+    window.location.hash = ''
+  })
+
+  // Rule: the control is there only while a graph that a link can rebuild is on screen.
+  it('shows no control before a graph is on screen, and a named button once it is', async () => {
+    expect((el as any).appState).toBe('idle')
+    expect(button()).toBeNull()
+    vi.mocked(lookupWord).mockRejectedValueOnce(new Error('offline'))
+    await search(el, 'fire')
+    expect((el as any).appState).toBe('error')
+    expect(button()).toBeNull()
+
+    await search(el, 'fire')
+    expect((el as any).appState).toBe('ready')
+    expect(button()).not.toBeNull()
+    expect(button()!.type).toBe('button')
+    expect(button()!.textContent!.trim()).toBe('link-copy')
+    // It sits with the search box.
+    expect(button()!.closest('.search-container')).not.toBeNull()
+  })
+})
