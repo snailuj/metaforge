@@ -99,58 +99,79 @@ func TestPoolsAreIsolatedByWordAndHopsNotVersion(t *testing.T) {
 	}
 }
 
+// addLines adds one patience forest per line, oldest first.
+func addLines(t *testing.T, s *Store, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if _, err := s.Add(context.Background(), "patience", 3, sampleForest(line)); err != nil {
+			t.Fatalf("Add %s: %v", line, err)
+		}
+	}
+}
+
+// randomLines draws n patience forests at random and returns their lines.
+func randomLines(t *testing.T, s *Store, n int) map[string]bool {
+	t.Helper()
+	seen := map[string]bool{}
+	for range n {
+		f, ok, err := s.Random(context.Background(), "patience", 3)
+		if err != nil || !ok {
+			t.Fatalf("Random ok=%v err=%v", ok, err)
+		}
+		seen[f.Endpoints[0].Line] = true
+	}
+	return seen
+}
+
+// listedLines returns the lines of the saved patience forests, newest first.
+func listedLines(t *testing.T, s *Store) []string {
+	t.Helper()
+	listed, err := s.List(context.Background(), "patience", 3)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var lines []string
+	for _, f := range listed {
+		lines = append(lines, f.Endpoints[0].Line)
+	}
+	return lines
+}
+
 // Property: a retired forest never comes back at random, in the saved list or
 // in the pool count, however many forests were added after it.
 func TestRetiredForestsNeverReturnAtRandomOrInTheList(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 3)
-	ctx := context.Background()
-	for i := range 5 {
-		if _, err := s.Add(ctx, "patience", 3, sampleForest(fmt.Sprintf("L%d", i))); err != nil {
-			t.Fatalf("Add %d: %v", i, err)
-		}
-	}
+	addLines(t, s, "L0", "L1", "L2", "L3", "L4")
 	if n := rows(t, s, "word = ? AND retired = 0", "patience"); n != 3 {
 		t.Fatalf("%d live forests, want a pool of 3", n)
 	}
 	if n := rows(t, s, "word = ? AND retired = 1", "patience"); n != 2 {
 		t.Fatalf("%d retired forests, want the 2 oldest set aside, not deleted", n)
 	}
-	seen := map[string]bool{}
-	for range 60 {
-		f, ok, err := s.Random(ctx, "patience", 3)
-		if err != nil || !ok {
-			t.Fatalf("Random ok=%v err=%v", ok, err)
-		}
-		seen[f.Endpoints[0].Line] = true
-	}
-	if seen["L0"] || seen["L1"] || len(seen) != 3 {
+	if seen := randomLines(t, s, 60); seen["L0"] || seen["L1"] || len(seen) != 3 {
 		t.Errorf("Random served %v, want only and all of L2 L3 L4", seen)
 	}
-	listed, err := s.List(ctx, "patience", 3)
-	if err != nil || len(listed) != 3 || listed[0].Endpoints[0].Line != "L4" || listed[2].Endpoints[0].Line != "L2" {
-		t.Errorf("List = %+v, err %v; want L4 L3 L2", listed, err)
+	if lines := listedLines(t, s); !reflect.DeepEqual(lines, []string{"L4", "L3", "L2"}) {
+		t.Errorf("List = %v; want L4 L3 L2", lines)
 	}
-	if full, err := s.Full(ctx, "patience", 3); err != nil || !full {
+	if full, err := s.Full(context.Background(), "patience", 3); err != nil || !full {
 		t.Errorf("Full = %v, %v; want a pool of 3 live forests full", full, err)
 	}
+}
 
-	// Retire a forest in the middle of the pool by hand: the list must skip it
-	// rather than fill its slot from a row it would otherwise reach.
+// Property: a forest retired from the middle of the pool is skipped by the
+// saved list and by Random, rather than its slot being filled or served.
+func TestAHandRetiredForestIsSkippedByListAndRandom(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 3)
+	addLines(t, s, "L0", "L1", "L2", "L3", "L4")
 	if _, err := s.db.Exec(`UPDATE forests SET retired = 1 WHERE body LIKE '%"line":"L3"%'`); err != nil {
 		t.Fatal(err)
 	}
-	listed, err = s.List(ctx, "patience", 3)
-	var lines []string
-	for _, f := range listed {
-		lines = append(lines, f.Endpoints[0].Line)
+	if lines := listedLines(t, s); !reflect.DeepEqual(lines, []string{"L4", "L2"}) {
+		t.Errorf("List = %v; want L4 L2 with L3 retired", lines)
 	}
-	if err != nil || !reflect.DeepEqual(lines, []string{"L4", "L2"}) {
-		t.Errorf("List = %v, err %v; want L4 L2 with L3 retired", lines, err)
-	}
-	for range 60 {
-		if f, _, _ := s.Random(ctx, "patience", 3); f.Endpoints[0].Line == "L3" {
-			t.Fatal("Random served a forest retired by hand")
-		}
+	if seen := randomLines(t, s, 60); seen["L3"] {
+		t.Errorf("Random served %v, including L3 retired by hand", seen)
 	}
 }
 
