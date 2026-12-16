@@ -466,3 +466,38 @@ describe('forest state: browsing saved forests', () => {
     expect(settle(run(s, { type: 'forge' }), emptyForest).savedIndex).toBe(1)
   })
 })
+
+describe('forest state: a saved forest opened by a link', () => {
+  const saved: ForestResponse = { ...forest, id: 7, max_hops: 4 }
+
+  // A link lays a saved forest over the graph without a request, so no seq moves and nothing is fetched.
+  it('shows the forest at its own steps with no request and no new sequence number', () => {
+    const s = reduceForest({ ...start(), hover: { kind: 'node', id: 'x' } }, { type: 'opened', response: saved })
+    expect(s).toMatchObject({ request: { kind: 'idle' }, content: { kind: 'forest', response: saved }, maxHops: 4, onGraph: true, notice: null, hover: null, saved: [], savedIndex: null })
+    expect(s.seq).toBe(start().seq)
+  })
+
+  // A request in flight owns the forest; a link never overwrites it.
+  it('changes nothing while a request is in flight', () => {
+    const s = loading()
+    expect(reduceForest(s, { type: 'opened', response: saved })).toBe(s)
+  })
+
+  // A forest with no paths is not a forest to show.
+  it('changes nothing for a forest without endpoints', () => {
+    const s = start()
+    expect(reduceForest(s, { type: 'opened', response: { ...saved, endpoints: [] } })).toBe(s)
+  })
+
+  // The steps are clamped like any other steps change, so a crafted forest cannot break the control.
+  it('clamps the steps to the allowed range', () => {
+    expect(reduceForest(start(), { type: 'opened', response: { ...saved, max_hops: 99 } }).maxHops).toBe(5)
+  })
+
+  // The saved list loaded after opening finds the opened forest by its id.
+  it('lets the saved list place the opened forest', () => {
+    const opened = reduceForest(start(), { type: 'opened', response: saved })
+    const list = [{ ...forest, id: 8, max_hops: 4 }, { ...saved }]
+    expect(reduceForest(opened, { type: 'saved-loaded', word: 'patience', maxHops: 4, forests: list }).savedIndex).toBe(1)
+  })
+})

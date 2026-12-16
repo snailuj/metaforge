@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { buildLink, parseLink, sameLink, DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, type LinkState } from './deep-link'
+import { buildLink, parseLink, sameLink, isPlainLink, DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, type LinkState } from './deep-link'
 import type { Rarity, RelationType } from './types'
 
 const base: LinkState = {
@@ -124,5 +124,14 @@ describe('sameLink', () => {
     expect(sameLink(parseLink('#/word/run?open=a,b'), parseLink('#/word/run?open=b,a'))).toBe(false)
     expect(sameLink(parseLink('#/word/run'), parseLink('#/word/run?hide='))).toBe(false)
     expect(sameLink(null, parseLink('#/word/run'))).toBe(false)
+  })
+})
+
+describe('isPlainLink', () => {
+  // Only a bare home word is plain; any other part, even an empty hide, asks for more than a search.
+  it('is true for a bare word and false once any part is present', () => {
+    expect(isPlainLink(parseLink('#/word/fire')!)).toBe(true)
+    for (const q of ['from=a', 'open=a', 'hide=', 'forest=3']) expect(isPlainLink(parseLink(`#/word/fire?${q}`)!)).toBe(false)
+    expect(isPlainLink(parseLink('#/word/fire?zz=1&forest=0')!)).toBe(true) // ignored parts do not count
   })
 })

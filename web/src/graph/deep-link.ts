@@ -116,3 +116,8 @@ export function sameLink(a: ParsedLink | null, b: ParsedLink | null): boolean {
   const hidden = (l: ParsedLink) => l.hidden && { r: [...l.hidden.relations].sort(), q: [...l.hidden.rarities].sort() }
   return JSON.stringify([a.home, a.from, a.open, hidden(a), a.forest]) === JSON.stringify([b.home, b.from, b.open, hidden(b), b.forest])
 }
+
+/** A link with only a home word: it opens as a plain search, whatever the graph on screen. */
+export function isPlainLink(l: ParsedLink): boolean {
+  return l.from === null && l.open.length === 0 && l.hidden === null && l.forest === null
+}

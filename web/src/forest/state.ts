@@ -72,6 +72,8 @@ export type ForestEvent =
   | { type: 'select'; target: ForestTarget | null }
   | { type: 'saved-loaded'; word: string; maxHops: number; forests: readonly ForestResponse[] }
   | { type: 'browse'; step: 1 | -1 }
+  // A saved forest laid over the graph by a link: no forge, so no request and no new seq.
+  | { type: 'opened'; response: ForestResponse }
 
 export function initialForestState(word = '', maxHops = DEFAULT_MAX_HOPS): ForestState {
   return {
@@ -181,6 +183,17 @@ export function reduceForest(s: ForestState, e: ForestEvent): ForestState {
         return s
       }
       return { ...s, saved: e.forests, savedIndex: savedIndexOf(e.forests, s.content) }
+    }
+
+    case 'opened': {
+      if (inFlight(s) || e.response.endpoints.length === 0) return s
+      const maxHops = Math.min(MAX_HOPS, Math.max(MIN_HOPS, Math.round(e.response.max_hops)))
+      return {
+        ...s, ...NO_HIGHLIGHT, maxHops, onGraph: true, notice: null,
+        request: { kind: 'idle' },
+        content: { kind: 'forest', response: e.response },
+        saved: [], savedIndex: null, // the list follows (loadSaved) and places this forest
+      }
     }
 
     case 'browse': {
