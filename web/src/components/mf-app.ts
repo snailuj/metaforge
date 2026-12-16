@@ -1375,7 +1375,7 @@ export class MfApp extends LitElement {
   /** Copy link, or Share link where a touch phone can share: the name says what a press does. */
   private renderLinkButton() {
     const share = this.shareSheet()
-    const label = getString(share ? 'link-share' : 'link-copy')
+    const label = share ? getString('link-share') : getString('link-copy')
     return html`
       <button class="link-button" type="button" title=${label}
         aria-disabled=${this.linkBusy ? 'true' : 'false'}
