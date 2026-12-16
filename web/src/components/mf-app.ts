@@ -613,8 +613,14 @@ export class MfApp extends LitElement {
   }
 
   private handleLinkButton = async (): Promise<void> => {
+    if (this.linkBusy) return
+    this.linkBusy = true
     const { url, truncated } = this.shareableLink()
-    await this.copyLink(url, truncated)
+    try {
+      await this.copyLink(url, truncated)
+    } finally {
+      this.linkBusy = false
+    }
   }
 
   /** Never throws: a refused copy, or a page with no clipboard (plain http), ends in the failure alert. */

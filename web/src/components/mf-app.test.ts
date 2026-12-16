@@ -2108,6 +2108,29 @@ describe('MfApp copy link', () => {
     expect(shown).toHaveBeenCalledWith('link-copy-failed', 5000, 'alert')
     expect(warn).toHaveBeenCalledWith('[mf-app] could not copy the link', expect.anything())
   })
+
+  // Rule: a press while a copy is still under way starts nothing; a press after it ends copies again.
+  it('takes no second press while a copy is under way, and copies again once it ends', async () => {
+    await search(el, 'fire')
+    let finish: () => void = () => {}
+    writeText.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    expect(button()!.getAttribute('aria-disabled')).toBe('false')
+    button()!.click()
+    await settle(el)
+    expect(button()!.getAttribute('aria-disabled')).toBe('true')
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledTimes(1)
+
+    finish()
+    await settle(el)
+    expect(button()!.getAttribute('aria-disabled')).toBe('false')
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
 })
 
 // Rule: everything the link control says is plain words a visitor knows, with
