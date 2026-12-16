@@ -356,10 +356,19 @@ const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every
 
 /** First contract violation in a forest body, or null when it is usable. */
 function forestShapeProblem(data: unknown): string | null {
+  return forestBodyProblem(data) ?? forestIdProblem(data)
+}
+
+/** A saved forest's id, when present, is a number. */
+function forestIdProblem(data: unknown): string | null {
+  const id = (data as { id?: unknown }).id
+  return id === undefined || typeof id === 'number' ? null : 'id'
+}
+
+function forestBodyProblem(data: unknown): string | null {
   if (!data || typeof data !== 'object') return 'not an object'
   const d = data as Record<string, unknown>
   if (!isString(d.source)) return 'source'
-  if (d.id !== undefined && typeof d.id !== 'number') return 'id'
   if (!Array.isArray(d.nodes) || !Array.isArray(d.edges) || !Array.isArray(d.endpoints)) return 'arrays'
   if (!d.stats || typeof d.stats !== 'object') return 'stats'
 

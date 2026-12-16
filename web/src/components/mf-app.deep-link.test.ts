@@ -43,6 +43,7 @@ vi.mock('@/lib/strings', () => ({
 
 import { MfApp } from './mf-app'
 import { lookupWord, fetchForest, fetchSavedForests, fetchSavedForest, streamForest } from '@/api/client'
+import { isBusy } from '@/progress/model'
 import patienceFixture from '@/fixtures/forest-patience.json'
 
 const word = (w: string, synonyms: string[], rel: Partial<Record<'hypernyms' | 'hyponyms', string[]>> = {}): LookupResult => ({
@@ -76,10 +77,18 @@ async function settle(el: MfApp): Promise<void> {
   await new Promise(r => setTimeout(r, 0))
   await el.updateComplete
 }
-/** Enough turns for a replay's lookups, glimpses and waits to run out. */
+/** Turns until the app is calm: no replay running and nothing loading, however slow the lookups. */
 async function flush(el: MfApp): Promise<void> {
-  for (let i = 0; i < 25; i++) await settle(el)
+  for (let i = 0; i < 400; i++) {
+    await settle(el)
+    if (i >= 5 && !(el as any).replaying && !isBusy((el as any).progress)) break
+  }
 }
+/** Lookups that answer after a real delay, so glimpses are still arriving when a replay starts. */
+const slowLookups = () => vi.mocked(lookupWord).mockImplementation(async w => {
+  await new Promise(r => setTimeout(r, 4))
+  return dict[w] ?? word(w, [])
+})
 
 const graphEl = (el: MfApp) => el.shadowRoot!.querySelector('mf-force-graph') as HTMLElement
 const data = (el: MfApp) => (el as any).graphData as { nodes: Array<{ id: string; relationType: string }>; links: Array<{ source: any; target: any; relationType: string }> }
@@ -197,6 +206,7 @@ describe('mf-app deep links: opening a link', () => {
     expect(before.ids).not.toContain('g10') // f1 was only made home, never opened, so only its glimpse shows
     first.remove()
 
+    slowLookups()
     const second = await open(link)
     expect(shape(second)).toEqual(before)
     expect(location.hash).toBe(link)

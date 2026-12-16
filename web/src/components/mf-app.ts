@@ -6,7 +6,7 @@ import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
 } from '@/graph/forest'
-import { initialForestState, inFlight, reduceForest, litTarget, sameTarget, type ForestEvent, type ForestState, type StreamPath } from '@/forest/state'
+import { initialForestState, inFlight, reduceForestApp, litTarget, sameTarget, type ForestEvent, type ForestState, type OpenedEvent, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
 import { holdGraphEnabled } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
@@ -900,9 +900,9 @@ export class MfApp extends LitElement {
   /** Feed one event to the forest state machine, then run what the change
    *  implies: abort a superseded request, start a new one, recompose the graph
    *  when the forest changes, and recompute the lit paths. */
-  private dispatchForest(event: ForestEvent): void {
+  private dispatchForest(event: ForestEvent | OpenedEvent): void {
     const prev = this.forestState
-    const next = reduceForest(prev, event)
+    const next = reduceForestApp(prev, event)
     if (next === prev) return
     this.forestState = next
 
