@@ -1,5 +1,7 @@
 // Package forestcache keeps finished metaphor forests in a writable SQLite
-// file, a pool of up to poolSize per (word, max_hops). A row records the
+// file, a live pool of up to poolSize per (word, max_hops). A forest pushed
+// out of the pool is retired, not deleted, so a link that names it by id still
+// opens it; retired forests are never served at random or listed. A row records the
 // pipeline version it was written under, but the version never decides
 // whether it is served. Every forest is also kept permanently in the
 // model-call log, so the cache is disposable: clear it by hand with
@@ -20,7 +22,7 @@ import (
 	"github.com/snailuj/metaforge/internal/forest"
 )
 
-// The version column is a label only: pools, serving and eviction ignore it,
+// The version column is a label only: pools, serving and retiring ignore it,
 // so a prompt edit does not empty the cache.
 const schema = `
 CREATE TABLE IF NOT EXISTS forests (
@@ -29,7 +31,8 @@ CREATE TABLE IF NOT EXISTS forests (
 	word       TEXT    NOT NULL,
 	max_hops   INTEGER NOT NULL,
 	body       TEXT    NOT NULL,
-	created_at TEXT    NOT NULL
+	created_at TEXT    NOT NULL,
+	retired    INTEGER NOT NULL DEFAULT 0
 );
 DROP INDEX IF EXISTS idx_forests_pool;
 CREATE INDEX IF NOT EXISTS idx_forests_word_hops ON forests(word, max_hops, id);
@@ -60,6 +63,10 @@ func Open(path, version string, poolSize int) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("create forest cache schema in %s: %w", path, err)
 	}
+	if err := addRetiredColumn(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate forest cache %s: %w", path, err)
+	}
 	s := &Store{db: db, version: version, poolSize: poolSize}
 
 	var current, total int
@@ -72,6 +79,23 @@ func Open(path, version string, poolSize int) (*Store, error) {
 	return s, nil
 }
 
+// addRetiredColumn upgrades a file written before forests could be retired.
+// Every old row becomes live. It checks first, so Open stays idempotent.
+func addRetiredColumn(db *sql.DB) error {
+	var has int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('forests') WHERE name = 'retired'`).Scan(&has); err != nil {
+		return fmt.Errorf("read forests columns: %w", err)
+	}
+	if has > 0 {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE forests ADD COLUMN retired INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("add retired column: %w", err)
+	}
+	slog.Info("forest cache migrated: added retired column")
+	return nil
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
 // Random returns one forest from the pool, chosen uniformly, and false when
@@ -80,7 +104,7 @@ func (s *Store) Random(ctx context.Context, word string, maxHops int) (forest.Fo
 	var id int64
 	var body string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, body FROM forests WHERE word = ? AND max_hops = ? ORDER BY random() LIMIT 1`,
+		`SELECT id, body FROM forests WHERE word = ? AND max_hops = ? AND retired = 0 ORDER BY random() LIMIT 1`,
 		word, maxHops).Scan(&id, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return forest.Forest{}, false, nil
@@ -110,7 +134,7 @@ func decodeForest(id int64, body string) (forest.Forest, error) {
 // response stays bounded however the file was written.
 func (s *Store) List(ctx context.Context, word string, maxHops int) ([]forest.Forest, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, body FROM forests WHERE word = ? AND max_hops = ? ORDER BY id DESC LIMIT ?`,
+		`SELECT id, body FROM forests WHERE word = ? AND max_hops = ? AND retired = 0 ORDER BY id DESC LIMIT ?`,
 		word, maxHops, s.poolSize)
 	if err != nil {
 		return nil, fmt.Errorf("list cached forests for %q: %w", word, err)
@@ -135,20 +159,38 @@ func (s *Store) List(ctx context.Context, word string, maxHops int) ([]forest.Fo
 	return forests, nil
 }
 
-// Full reports whether the pool already holds poolSize forests, so another
-// would only evict one.
+// ByID returns the forest saved under id, live or retired, so a link keeps
+// working after its forest leaves the pool. It reports false for no such row.
+func (s *Store) ByID(ctx context.Context, id int64) (forest.Forest, bool, error) {
+	var body string
+	err := s.db.QueryRowContext(ctx, `SELECT body FROM forests WHERE id = ?`, id).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return forest.Forest{}, false, nil
+	}
+	if err != nil {
+		return forest.Forest{}, false, fmt.Errorf("read forest %d: %w", id, err)
+	}
+	f, err := decodeForest(id, body)
+	if err != nil {
+		return forest.Forest{}, false, fmt.Errorf("decode cached forest %d: %w", id, err)
+	}
+	return f, true, nil
+}
+
+// Full reports whether the live pool already holds poolSize forests, so
+// another would only retire one.
 func (s *Store) Full(ctx context.Context, word string, maxHops int) (bool, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM forests WHERE word = ? AND max_hops = ?`,
+		`SELECT COUNT(*) FROM forests WHERE word = ? AND max_hops = ? AND retired = 0`,
 		word, maxHops).Scan(&n); err != nil {
 		return false, fmt.Errorf("count cached forests for %q: %w", word, err)
 	}
 	return n >= s.poolSize, nil
 }
 
-// Add stores f and returns its row id. It drops the pool's oldest forests
-// beyond poolSize, in one transaction. Any ID f carries is ignored: the row
+// Add stores f and returns its row id. It retires the live pool's oldest
+// forests beyond poolSize, in one transaction. Any ID f carries is ignored: the row
 // id is the only id.
 func (s *Store) Add(ctx context.Context, word string, maxHops int, f forest.Forest) (int64, error) {
 	if s.version == "" {
@@ -176,10 +218,10 @@ func (s *Store) Add(ctx context.Context, word string, maxHops int, f forest.Fore
 		return 0, fmt.Errorf("read id of cached forest for %q: %w", word, err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM forests WHERE word = ? AND max_hops = ? AND id NOT IN (
-			SELECT id FROM forests WHERE word = ? AND max_hops = ? ORDER BY id DESC LIMIT ?)`,
+		`UPDATE forests SET retired = 1 WHERE word = ? AND max_hops = ? AND retired = 0 AND id NOT IN (
+			SELECT id FROM forests WHERE word = ? AND max_hops = ? AND retired = 0 ORDER BY id DESC LIMIT ?)`,
 		word, maxHops, word, maxHops, s.poolSize); err != nil {
-		return 0, fmt.Errorf("evict cached forests for %q: %w", word, err)
+		return 0, fmt.Errorf("retire cached forests for %q: %w", word, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit cached forest for %q: %w", word, err)
@@ -187,11 +229,13 @@ func (s *Store) Add(ctx context.Context, word string, maxHops int, f forest.Fore
 	return id, nil
 }
 
-// VersionStats summarises the rows written under one pipeline version.
-// Oldest and Newest are created_at strings (RFC3339, UTC).
+// VersionStats summarises the rows written under one pipeline version. Rows
+// counts every row, retired ones included; Retired is how many of those are
+// set aside. Oldest and Newest are created_at strings (RFC3339, UTC).
 type VersionStats struct {
 	Version string
 	Rows    int
+	Retired int
 	Oldest  string
 	Newest  string
 }
@@ -199,7 +243,7 @@ type VersionStats struct {
 // Stats lists each version in the cache, oldest first.
 func (s *Store) Stats(ctx context.Context) ([]VersionStats, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT version, COUNT(*), MIN(created_at), MAX(created_at) FROM forests
+		`SELECT version, COUNT(*), COALESCE(SUM(retired), 0), MIN(created_at), MAX(created_at) FROM forests
 		 GROUP BY version ORDER BY MIN(created_at), version`)
 	if err != nil {
 		return nil, fmt.Errorf("read forest cache stats: %w", err)
@@ -208,7 +252,7 @@ func (s *Store) Stats(ctx context.Context) ([]VersionStats, error) {
 	stats := []VersionStats{}
 	for rows.Next() {
 		var v VersionStats
-		if err := rows.Scan(&v.Version, &v.Rows, &v.Oldest, &v.Newest); err != nil {
+		if err := rows.Scan(&v.Version, &v.Rows, &v.Retired, &v.Oldest, &v.Newest); err != nil {
 			return nil, fmt.Errorf("read forest cache stats row: %w", err)
 		}
 		stats = append(stats, v)
@@ -229,6 +273,7 @@ type ClearFilter struct {
 const clearDateLayout = "2006-01-02"
 
 // Clear deletes the rows matching f in one statement and returns how many.
+// Retired rows go too: this is the one way a link's forest is removed.
 // It refuses an empty filter, so a mistyped command cannot empty the cache.
 func (s *Store) Clear(ctx context.Context, f ClearFilter) (int64, error) {
 	if f.Word == "" && f.Before == "" && !f.All {
