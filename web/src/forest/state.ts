@@ -82,11 +82,15 @@ export function initialForestState(word = '', maxHops = DEFAULT_MAX_HOPS): Fores
   }
 }
 
-/** Saved forests come back through JSON, so they match the shown one by content. */
+/** Saved forests come back through JSON, so they match the shown one by id when
+ *  both carry one, else by content. */
 function savedIndexOf(saved: readonly ForestResponse[], content: ForestContent): number | null {
   if (content.kind !== 'forest') return null
-  const key = JSON.stringify(content.response)
-  const i = saved.findIndex(f => f === content.response || JSON.stringify(f) === key)
+  const shown = content.response
+  const key = JSON.stringify(shown)
+  const same = (f: ForestResponse) =>
+    f === shown || (f.id !== undefined && shown.id !== undefined ? f.id === shown.id : JSON.stringify(f) === key)
+  const i = saved.findIndex(same)
   return i < 0 ? null : i
 }
 

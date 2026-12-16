@@ -390,6 +390,14 @@ describe('forest state: browsing saved forests', () => {
     expect(s.savedIndex).toBe(1)
   })
 
+  // A saved forest carries the id the server gave it, so the shown forest is found by id even when its other fields differ.
+  it('a loaded list finds the shown forest by id when both carry one', () => {
+    const shownWithId = { ...forest, id: 5 }
+    const withId: ForestState = { ...shown(), content: { kind: 'forest', response: shownWithId } }
+    const list = [{ ...copy(forest), id: 4 }, { ...copy(forest), id: 5, model: 'renamed' }, { ...copy(forest), id: 6 }]
+    expect(reduceForest(withId, { type: 'saved-loaded', word: 'patience', maxHops: 3, forests: list }).savedIndex).toBe(1)
+  })
+
   it('a list without the shown forest leaves no position', () => {
     expect(loaded(shown(), [copy(otherForest), copy(third)]).savedIndex).toBeNull()
   })
