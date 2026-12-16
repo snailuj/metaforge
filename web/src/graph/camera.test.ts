@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mulberry32 } from '@/lib/random'
-import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance } from './camera'
+import { createCamera, segmentProjector, type Segment, type Camera, type Vec3, DEFAULT_FOV, flyTo, look, lookAt, move, orbit, project, resize, step, FLY_DISTANCE, MAX_PITCH, fitDistance, glideTo } from './camera'
 
 const rand = mulberry32(0xcafe)
 const between = (lo: number, hi: number) => lo + (hi - lo) * rand()
@@ -678,5 +678,98 @@ describe('Orbit-Stops-Over-The-Pivot: a tilt never takes the camera over the top
     expect(Math.asin(v.y / Math.hypot(v.x, v.y, v.z))).toBeCloseTo(MAX_PITCH, 9)
     expect(top.pitch).toBeGreaterThan(-MAX_PITCH + 0.2)
     expect(behind(top, p)).toBeGreaterThan(0)
+  })
+})
+
+describe('glideTo: a damped move that can be re-aimed', () => {
+  const run = (cam: Camera, from: number, ms: number, each = 16) => {
+    let c = cam
+    const seen: Camera[] = []
+    let moving = true
+    for (let t = from; t <= from + ms && moving; t += each) {
+      const r = step(c, t)
+      c = r.camera
+      moving = r.moving
+      seen.push(c)
+    }
+    return { camera: c, seen, moving }
+  }
+  const forward = (c: Camera) => ({ x: Math.cos(c.pitch) * Math.sin(c.yaw), y: Math.sin(c.pitch), z: -Math.cos(c.pitch) * Math.cos(c.yaw) })
+
+  it('starts where the camera is and ends the distance back from the point, facing it', () => {
+    const cam = createCamera({ x: 30, y: 10, z: 200, yaw: 0.2, pitch: 0.1 })
+    const target = { x: 5, y: -4, z: 12 }
+    const started = glideTo(cam, target, 80, 0, { turn: 0.5 })
+    const first = step(started, 0).camera
+    expect(first.x).toBeCloseTo(cam.x, 6)
+    expect(first.y).toBeCloseTo(cam.y, 6)
+    expect(first.z).toBeCloseTo(cam.z, 6)
+    const end = run(started, 0, 10000)
+    expect(end.moving).toBe(false)
+    expect(end.camera.glide).toBeNull()
+    expect(end.camera.yaw).toBeCloseTo(0.7, 6)
+    const f = forward(end.camera)
+    expect(end.camera.x + f.x * 80).toBeCloseTo(target.x, 6)
+    expect(end.camera.y + f.y * 80).toBeCloseTo(target.y, 6)
+    expect(end.camera.z + f.z * 80).toBeCloseTo(target.z, 6)
+  })
+
+  it('never jumps: no frame moves the camera farther than the one before it could have', () => {
+    const cam = createCamera({ z: 300 })
+    const { seen } = run(glideTo(cam, { x: 40, y: 0, z: 0 }, 60, 0, { turn: 0.6 }), 0, 10000)
+    let last = cam as Camera
+    let lastStep = 0
+    for (const c of seen) {
+      const moved = Math.hypot(c.x - last.x, c.y - last.y, c.z - last.z)
+      // Speed builds and fades gradually: a step is never more than a little longer than the last.
+      expect(moved).toBeLessThan(lastStep + 2)
+      lastStep = moved
+      last = c
+    }
+  })
+
+  it('re-aimed mid-move, keeps its place and speed and arrives at the new goal', () => {
+    const cam = createCamera({ z: 300 })
+    let c = glideTo(cam, { x: 0, y: 0, z: 0 }, 60, 0, { turn: 0.4 })
+    for (let t = 0; t <= 480; t += 16) c = step(c, t).camera
+    const before = c
+    const re = glideTo(c, { x: 50, y: 20, z: 0 }, 120, 480)
+    expect(re.x).toBe(before.x)
+    expect(re.glide!.speed).toEqual(before.glide!.speed)
+    expect(re.glide!.goal.yaw).toBeCloseTo(0.4, 9)
+    const end = run(re, 496, 10000).camera
+    const f = forward(end)
+    expect(end.x + f.x * 120).toBeCloseTo(50, 5)
+    expect(end.y + f.y * 120).toBeCloseTo(20, 5)
+  })
+
+  it('reduced motion cuts to the goal', () => {
+    const cam = createCamera({ z: 300, reducedMotion: true })
+    const c = glideTo(cam, { x: 0, y: 0, z: 0 }, 60, 0, { turn: 0.4 })
+    expect(c.glide).toBeNull()
+    expect(c.z).toBeCloseTo(60 * Math.cos(0.4), 9)
+    expect(step(c, 0).moving).toBe(false)
+  })
+
+  it('a turn, look or move by the player takes over', () => {
+    const g = glideTo(createCamera(), { x: 0, y: 0, z: 0 }, 60, 0, { turn: 0.4 })
+    expect(look(g, 0.1, 0).glide).toBeNull()
+    expect(move(g, 1, 0, 0).glide).toBeNull()
+    expect(orbit(g, { x: 0, y: 0, z: 0 }, 0.1, 0).glide).toBeNull()
+  })
+
+  it('a point or distance that is not usable leaves the camera alone', () => {
+    const cam = createCamera()
+    expect(glideTo(cam, { x: NaN, y: 0, z: 0 }, 60, 0)).toBe(cam)
+    expect(glideTo(cam, { x: 0, y: 0, z: 0 }, 0, 0)).toBe(cam)
+    expect(glideTo(cam, { x: 0, y: 0, z: 0 }, Infinity, 0)).toBe(cam)
+  })
+
+  it('a tab that slept wakes without a leap', () => {
+    const g = glideTo(createCamera({ z: 300 }), { x: 0, y: 0, z: 0 }, 60, 0)
+    const a = step(g, 16).camera
+    const b = step(a, 60000).camera
+    expect(Math.abs(b.z - a.z)).toBeLessThan(40)
+    expect(b.glide).not.toBeNull()
   })
 })
