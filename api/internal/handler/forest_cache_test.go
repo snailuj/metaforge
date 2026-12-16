@@ -42,13 +42,13 @@ func (c *fakeForestCache) Random(_ context.Context, word string, maxHops int) (f
 	return c.pool[0], true, nil
 }
 
-func (c *fakeForestCache) Add(_ context.Context, word string, maxHops int, f forest.Forest) error {
+func (c *fakeForestCache) Add(_ context.Context, word string, maxHops int, f forest.Forest) (int64, error) {
 	c.addWord, c.addHops = word, maxHops
 	if c.writeErr != nil {
-		return c.writeErr
+		return 0, c.writeErr
 	}
 	c.added = append(c.added, f)
-	return nil
+	return int64(len(c.added)), nil
 }
 
 func forestWithLine(line string) forest.Forest {

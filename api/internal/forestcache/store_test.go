@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -57,9 +58,11 @@ func TestRandomOnEmptyPoolMisses(t *testing.T) {
 func TestAddThenRandomRoundTrips(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
 	want := sampleForest("Patience is a seed vault.")
-	if err := s.Add(context.Background(), "patience", 3, want); err != nil {
+	id, err := s.Add(context.Background(), "patience", 3, want)
+	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
+	want.ID = id
 	got, ok, err := s.Random(context.Background(), "patience", 3)
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("Random = %+v ok=%v err=%v, want %+v", got, ok, err, want)
@@ -72,7 +75,7 @@ func TestPoolsAreIsolatedByWordAndHopsNotVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.db")
 	s := openTest(t, path, "v1", 4)
 	ctx := context.Background()
-	if err := s.Add(ctx, "patience", 3, sampleForest("L")); err != nil {
+	if _, err := s.Add(ctx, "patience", 3, sampleForest("L")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	for _, miss := range []struct {
@@ -101,7 +104,7 @@ func TestAddEvictsOldestBeyondPoolSize(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 3)
 	ctx := context.Background()
 	for i := range 5 {
-		if err := s.Add(ctx, "patience", 3, sampleForest(fmt.Sprintf("L%d", i))); err != nil {
+		if _, err := s.Add(ctx, "patience", 3, sampleForest(fmt.Sprintf("L%d", i))); err != nil {
 			t.Fatalf("Add %d: %v", i, err)
 		}
 	}
@@ -122,12 +125,12 @@ func TestAddEvictsOldestAcrossVersions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.db")
 	ctx := context.Background()
 	old := openTest(t, path, "v1", 2)
-	if err := old.Add(ctx, "patience", 3, sampleForest("old")); err != nil {
+	if _, err := old.Add(ctx, "patience", 3, sampleForest("old")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	cur := openTest(t, path, "v2", 2)
 	for _, line := range []string{"new1", "new2"} {
-		if err := cur.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
+		if _, err := cur.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
 			t.Fatalf("Add: %v", err)
 		}
 	}
@@ -142,7 +145,7 @@ func TestAddEvictsOldestAcrossVersions(t *testing.T) {
 // Rule: every row records the version it was written under.
 func TestAddRecordsTheStoreVersion(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v7", 2)
-	if err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if n := rows(t, s, "version = ?", "v7"); n != 1 {
@@ -153,7 +156,7 @@ func TestAddRecordsTheStoreVersion(t *testing.T) {
 // Rule: a store opened without a version is for reading and admin only.
 func TestAddWithoutVersionIsRefused(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "", 2)
-	if err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err == nil {
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err == nil {
 		t.Error("Add succeeded on a store with no version")
 	}
 	if n := rows(t, s, "1 = 1"); n != 0 {
@@ -167,7 +170,7 @@ func TestForestsSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -188,7 +191,8 @@ func TestConcurrentAdds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- s.Add(context.Background(), "patience", 3, sampleForest(fmt.Sprint(i)))
+			_, err := s.Add(context.Background(), "patience", 3, sampleForest(fmt.Sprint(i)))
+			errs <- err
 		}()
 	}
 	wg.Wait()
@@ -221,11 +225,11 @@ func TestFullReportsAPoolAtPoolSize(t *testing.T) {
 		}
 	}
 	check("patience", 3, false)
-	if err := s.Add(ctx, "patience", 3, sampleForest("one")); err != nil {
+	if _, err := s.Add(ctx, "patience", 3, sampleForest("one")); err != nil {
 		t.Fatal(err)
 	}
 	check("patience", 3, false)
-	if err := s.Add(ctx, "patience", 3, sampleForest("two")); err != nil {
+	if _, err := s.Add(ctx, "patience", 3, sampleForest("two")); err != nil {
 		t.Fatal(err)
 	}
 	check("patience", 3, true)
@@ -243,14 +247,14 @@ func TestListReturnsThePoolNewestFirst(t *testing.T) {
 		t.Fatalf("empty pool: got %d forests, err %v; want none", len(got), err)
 	}
 	for _, line := range []string{"first", "second", "third"} {
-		if err := s.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
+		if _, err := s.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Add(ctx, "patience", 2, sampleForest("other hops")); err != nil {
+	if _, err := s.Add(ctx, "patience", 2, sampleForest("other hops")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Add(ctx, "time", 3, sampleForest("other word")); err != nil {
+	if _, err := s.Add(ctx, "time", 3, sampleForest("other word")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -265,7 +269,9 @@ func TestListReturnsThePoolNewestFirst(t *testing.T) {
 	if want := []string{"third", "second"}; !reflect.DeepEqual(lines, want) {
 		t.Errorf("lines = %v, want %v", lines, want)
 	}
-	if !reflect.DeepEqual(got[0], sampleForest("third")) {
+	third := sampleForest("third")
+	third.ID = got[0].ID
+	if got[0].ID == 0 || !reflect.DeepEqual(got[0], third) {
 		t.Errorf("listed forest does not round-trip: %+v", got[0])
 	}
 }
@@ -293,7 +299,7 @@ func TestStatsGroupsByVersionOldestFirst(t *testing.T) {
 		word string
 		line string
 	}{{b, "grief", "b1"}, {a, "patience", "a1"}, {a, "patience", "a2"}} {
-		if err := add.s.Add(ctx, add.word, 3, sampleForest(add.line)); err != nil {
+		if _, err := add.s.Add(ctx, add.word, 3, sampleForest(add.line)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -332,7 +338,7 @@ func seedClear(t *testing.T) *Store {
 		{"grief", "old-grief", "2026-10-01T00:00:00Z"},
 		{"grief", "new-grief", "2026-11-01T00:00:00Z"},
 	} {
-		if err := s.Add(ctx, row.word, 3, sampleForest(row.line)); err != nil {
+		if _, err := s.Add(ctx, row.word, 3, sampleForest(row.line)); err != nil {
 			t.Fatal(err)
 		}
 		setCreatedAt(t, s, row.line, row.at)
@@ -405,5 +411,34 @@ func TestClearTwiceDeletesNothingSecondTime(t *testing.T) {
 	}
 	if n, err := s.Clear(ctx, f); err != nil || n != 0 {
 		t.Errorf("second Clear = %d, %v; want 0", n, err)
+	}
+}
+
+// Rule: the id on a forest always comes from its row, never from the stored
+// body, so a forest that arrives carrying a stale id is still read back under
+// the id Add returned.
+func TestAddReturnsTheRowIDAndIgnoresAnIDInTheForest(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
+	first, err := s.Add(ctx, "patience", 3, sampleForest("one"))
+	if err != nil || first < 1 {
+		t.Fatalf("first Add = %d, %v; want a positive id", first, err)
+	}
+	stale := sampleForest("two")
+	stale.ID = 9999
+	second, err := s.Add(ctx, "patience", 3, stale)
+	if err != nil || second <= first {
+		t.Fatalf("second Add = %d, %v; want an id above %d", second, err, first)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM forests WHERE id = ?`, second).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, `"id":9999`) {
+		t.Errorf("stored body keeps the caller's id: %s", body)
+	}
+	listed, err := s.List(ctx, "patience", 3)
+	if err != nil || len(listed) != 2 || listed[0].ID != second || listed[1].ID != first {
+		t.Errorf("List ids = %+v, err %v; want [%d %d]", listed, err, second, first)
 	}
 }

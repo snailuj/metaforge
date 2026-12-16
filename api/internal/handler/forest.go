@@ -53,7 +53,7 @@ const defaultForestKeepalive = 10 * time.Second
 // ForestCache is a best-effort store of finished forests (forestcache.Store).
 type ForestCache interface {
 	Random(ctx context.Context, word string, maxHops int) (forest.Forest, bool, error)
-	Add(ctx context.Context, word string, maxHops int, f forest.Forest) error
+	Add(ctx context.Context, word string, maxHops int, f forest.Forest) (int64, error)
 	Full(ctx context.Context, word string, maxHops int) (bool, error)
 	List(ctx context.Context, word string, maxHops int) ([]forest.Forest, error)
 }
@@ -489,7 +489,7 @@ func (h *ForestHandler) store(ctx context.Context, word string, maxHops int, f f
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forestCacheWriteTimeout)
 	defer cancel()
-	if err := h.Cache.Add(ctx, word, maxHops, f); err != nil {
+	if _, err := h.Cache.Add(ctx, word, maxHops, f); err != nil {
 		slog.Error("forest: cache write failed", "word", word, "max_hops", maxHops, "err", err)
 		return
 	}

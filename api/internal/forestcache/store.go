@@ -77,28 +77,40 @@ func (s *Store) Close() error { return s.db.Close() }
 // Random returns one forest from the pool, chosen uniformly, and false when
 // the pool is empty.
 func (s *Store) Random(ctx context.Context, word string, maxHops int) (forest.Forest, bool, error) {
+	var id int64
 	var body string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT body FROM forests WHERE word = ? AND max_hops = ? ORDER BY random() LIMIT 1`,
-		word, maxHops).Scan(&body)
+		`SELECT id, body FROM forests WHERE word = ? AND max_hops = ? ORDER BY random() LIMIT 1`,
+		word, maxHops).Scan(&id, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return forest.Forest{}, false, nil
 	}
 	if err != nil {
 		return forest.Forest{}, false, fmt.Errorf("read forest cache: %w", err)
 	}
-	var f forest.Forest
-	if err := json.Unmarshal([]byte(body), &f); err != nil {
+	f, err := decodeForest(id, body)
+	if err != nil {
 		return forest.Forest{}, false, fmt.Errorf("decode cached forest for %q: %w", word, err)
 	}
 	return f, true, nil
+}
+
+// decodeForest reads a stored body and stamps it with its row id, the only
+// source of a forest's id.
+func decodeForest(id int64, body string) (forest.Forest, error) {
+	var f forest.Forest
+	if err := json.Unmarshal([]byte(body), &f); err != nil {
+		return forest.Forest{}, err
+	}
+	f.ID = id
+	return f, nil
 }
 
 // List returns the pool, newest first. It reads at most poolSize rows, so a
 // response stays bounded however the file was written.
 func (s *Store) List(ctx context.Context, word string, maxHops int) ([]forest.Forest, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT body FROM forests WHERE word = ? AND max_hops = ? ORDER BY id DESC LIMIT ?`,
+		`SELECT id, body FROM forests WHERE word = ? AND max_hops = ? ORDER BY id DESC LIMIT ?`,
 		word, maxHops, s.poolSize)
 	if err != nil {
 		return nil, fmt.Errorf("list cached forests for %q: %w", word, err)
@@ -106,12 +118,13 @@ func (s *Store) List(ctx context.Context, word string, maxHops int) ([]forest.Fo
 	defer rows.Close()
 	forests := []forest.Forest{}
 	for rows.Next() {
+		var id int64
 		var body string
-		if err := rows.Scan(&body); err != nil {
+		if err := rows.Scan(&id, &body); err != nil {
 			return nil, fmt.Errorf("read cached forest for %q: %w", word, err)
 		}
-		var f forest.Forest
-		if err := json.Unmarshal([]byte(body), &f); err != nil {
+		f, err := decodeForest(id, body)
+		if err != nil {
 			return nil, fmt.Errorf("decode cached forest for %q: %w", word, err)
 		}
 		forests = append(forests, f)
@@ -134,37 +147,44 @@ func (s *Store) Full(ctx context.Context, word string, maxHops int) (bool, error
 	return n >= s.poolSize, nil
 }
 
-// Add stores f and drops the pool's oldest forests beyond poolSize, in one
-// transaction.
-func (s *Store) Add(ctx context.Context, word string, maxHops int, f forest.Forest) error {
+// Add stores f and returns its row id. It drops the pool's oldest forests
+// beyond poolSize, in one transaction. Any ID f carries is ignored: the row
+// id is the only id.
+func (s *Store) Add(ctx context.Context, word string, maxHops int, f forest.Forest) (int64, error) {
 	if s.version == "" {
-		return errors.New("forest cache opened without a version cannot add forests")
+		return 0, errors.New("forest cache opened without a version cannot add forests")
 	}
+	f.ID = 0
 	body, err := json.Marshal(f)
 	if err != nil {
-		return fmt.Errorf("encode forest for %q: %w", word, err)
+		return 0, fmt.Errorf("encode forest for %q: %w", word, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin forest cache write: %w", err)
+		return 0, fmt.Errorf("begin forest cache write: %w", err)
 	}
 	defer tx.Rollback() // no-op after Commit
 
-	if _, err := tx.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO forests (version, word, max_hops, body, created_at) VALUES (?, ?, ?, ?, ?)`,
-		s.version, word, maxHops, string(body), time.Now().UTC().Format(time.RFC3339)); err != nil {
-		return fmt.Errorf("insert cached forest for %q: %w", word, err)
+		s.version, word, maxHops, string(body), time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return 0, fmt.Errorf("insert cached forest for %q: %w", word, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("read id of cached forest for %q: %w", word, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM forests WHERE word = ? AND max_hops = ? AND id NOT IN (
 			SELECT id FROM forests WHERE word = ? AND max_hops = ? ORDER BY id DESC LIMIT ?)`,
 		word, maxHops, word, maxHops, s.poolSize); err != nil {
-		return fmt.Errorf("evict cached forests for %q: %w", word, err)
+		return 0, fmt.Errorf("evict cached forests for %q: %w", word, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit cached forest for %q: %w", word, err)
+		return 0, fmt.Errorf("commit cached forest for %q: %w", word, err)
 	}
-	return nil
+	return id, nil
 }
 
 // VersionStats summarises the rows written under one pipeline version.

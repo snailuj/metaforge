@@ -22,7 +22,7 @@ func seed(t *testing.T, path, version string, words ...string) {
 	defer s.Close()
 	for _, w := range words {
 		f := forest.Forest{Source: w, MaxHops: 3, Model: "m"}
-		if err := s.Add(context.Background(), w, 3, f); err != nil {
+		if _, err := s.Add(context.Background(), w, 3, f); err != nil {
 			t.Fatal(err)
 		}
 	}
