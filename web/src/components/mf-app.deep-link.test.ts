@@ -300,6 +300,19 @@ describe('mf-app deep links: opening a link', () => {
     expect(location.hash).toBe('#/word/fire')
   })
 
+  // A recipe pasted into the address bar of a page already open rebuilds that recipe's graph.
+  it('replays a recipe pasted into the bar of an open page', async () => {
+    const el = await open('#/word/water')
+    expect(central(el)).toBe('water')
+    expect(ids(el)).not.toContain('b9')
+    history.replaceState(null, '', '#/word/fire?open=blaze')
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await flush(el)
+    expect(central(el)).toBe('fire')
+    expect(ids(el)).toContain('b9') // blaze was opened, as the recipe says
+    expect(location.hash).toBe('#/word/fire?open=blaze')
+  })
+
   // Changing the hash by hand to the recipe already on screen starts nothing.
   it('does not replay a hash change that matches the graph on screen', async () => {
     const el = await open('#/word/fire?open=blaze')
