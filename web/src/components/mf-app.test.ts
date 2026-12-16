@@ -812,7 +812,7 @@ describe('MfApp re-centre and navigation history', () => {
     expect(lookupWord).not.toHaveBeenCalled() // blaze's lookup is reused
     expect((el.shadowRoot!.querySelector('mf-results-panel') as any).result.word).toBe('blaze')
     expect((el.shadowRoot!.querySelector('mf-search-bar') as any).value).toBe('blaze')
-    expect(location.hash).toBe('#/word/blaze')
+    expect(location.hash).toBe('#/word/blaze?from=fire&open=blaze') // the link names the first word and what was opened
     expect(recentreButton()).toBeNull() // the target is now the source
   })
 
@@ -869,7 +869,7 @@ describe('MfApp re-centre and navigation history', () => {
     expect(central()).toBe('fire')
     expect(nodeIds()).toEqual(before)
     expect((el as any).currentWord).toBe('fire')
-    expect(location.hash).toBe('#/word/fire')
+    expect(location.hash).toBe('#/word/fire?open=blaze') // the restored view had blaze open
     expect(lookupWord).not.toHaveBeenCalled() // restored, not refetched
   })
 

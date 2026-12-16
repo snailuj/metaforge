@@ -47,6 +47,10 @@ graph-relation-hyponym = Hyponyms
 graph-relation-hypernym = Hypernyms
 graph-relation-similar = Similar
 
+## Opening a shared link
+deep-link-words-missing = Some words from this link are no longer nearby.
+deep-link-forest-missing = The forest from this link is no longer saved.
+
 ## Graph navigation (the home star, and Undo)
 home-make = Make { $word } the home star
 recentre-failed = Couldn’t make “{ $word }” the home star. Try again in a moment.

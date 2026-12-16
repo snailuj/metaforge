@@ -1,0 +1,301 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { LookupResult, ForestResponse } from '@/types/api'
+
+// Rules for the address-bar recipe: the bar always holds a link that rebuilds the
+// graph on screen, and opening such a link rebuilds it without spending on a forest.
+// Its own file: the client, strings and graph element are mocked as in mf-app.test.ts.
+
+vi.mock('@/api/client', () => ({
+  lookupWord: vi.fn(),
+  fetchForest: vi.fn(),
+  fetchSavedForests: vi.fn(),
+  fetchSavedForest: vi.fn(),
+  streamForest: vi.fn(),
+  ApiError: class ApiError extends Error {
+    constructor(message: string, public status: number) { super(message) }
+  },
+  ForestError: class ForestError extends Error {
+    constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) { super(kind) }
+  },
+}))
+
+vi.mock('@/lib/timing', () => ({ startTimer: () => () => {} }))
+
+vi.mock('./mf-force-graph', () => {
+  class StubGraph extends HTMLElement {
+    updateComplete = Promise.resolve(true)
+    private held: unknown
+    get graphData() { return this.held }
+    set graphData(v: unknown) { this.held = v }
+    focusNode() { return true }
+    frameWords(ids: string[]) { return ids.length > 1 }
+    homeCandidateId: string | null = null
+    loadingIds: ReadonlySet<string> = new Set()
+  }
+  if (!customElements.get('mf-force-graph')) customElements.define('mf-force-graph', StubGraph)
+  return { MfForceGraph: StubGraph }
+})
+
+vi.mock('@/lib/strings', () => ({
+  initStrings: vi.fn().mockResolvedValue(undefined),
+  getString: vi.fn((id: string) => id),
+}))
+
+import { MfApp } from './mf-app'
+import { lookupWord, fetchForest, fetchSavedForests, fetchSavedForest, streamForest } from '@/api/client'
+import patienceFixture from '@/fixtures/forest-patience.json'
+
+const word = (w: string, synonyms: string[], rel: Partial<Record<'hypernyms' | 'hyponyms', string[]>> = {}): LookupResult => ({
+  word: w,
+  senses: [{
+    synset_id: `${w}-s`, pos: 'noun', definition: w,
+    synonyms: synonyms.map(x => ({ word: x, synset_id: `${x}-s` })),
+    relations: {
+      hypernyms: (rel.hypernyms ?? []).map(x => ({ word: x, synset_id: `${x}-s` })),
+      hyponyms: (rel.hyponyms ?? []).map(x => ({ word: x, synset_id: `${x}-s` })),
+      similar: [], antonyms: [],
+    },
+  }],
+})
+const range = (p: string, n: number) => Array.from({ length: n }, (_, i) => `${p}${i + 1}`)
+
+// A search shows each synonym's first 3 synonyms in full (the glimpse); b9 and
+// b1a appear only once blaze or b1 is opened by a click.
+const dict: Record<string, LookupResult> = {
+  fire: word('fire', ['blaze', 'flame'], { hypernyms: ['heat'], hyponyms: ['bonfire'] }),
+  blaze: word('blaze', range('b', 9)),
+  flame: word('flame', range('f', 2)),
+  b1: word('b1', ['b1a', 'b1b']),
+  f1: word('f1', range('g', 10)), // wider than a glimpse shows: g10 appears only if f1 is opened
+  water: word('water', ['blaze', 'flame']),
+}
+
+const savedForest = (id: number): ForestResponse => ({ ...(patienceFixture as ForestResponse), source: 'fire', id })
+
+async function settle(el: MfApp): Promise<void> {
+  await new Promise(r => setTimeout(r, 0))
+  await el.updateComplete
+}
+/** Enough turns for a replay's lookups, glimpses and waits to run out. */
+async function flush(el: MfApp): Promise<void> {
+  for (let i = 0; i < 25; i++) await settle(el)
+}
+
+const graphEl = (el: MfApp) => el.shadowRoot!.querySelector('mf-force-graph') as HTMLElement
+const data = (el: MfApp) => (el as any).graphData as { nodes: Array<{ id: string; relationType: string }>; links: Array<{ source: any; target: any; relationType: string }> }
+const ids = (el: MfApp) => data(el).nodes.map(n => n.id).sort()
+const central = (el: MfApp) => data(el).nodes.find(n => n.relationType === 'central')?.id
+const endpoint = (e: any) => (typeof e === 'string' ? e : e.id)
+const linkKeys = (el: MfApp) => data(el).links.map(l => `${endpoint(l.source)}>${endpoint(l.target)}:${l.relationType}`).sort()
+const toastText = (el: MfApp) => el.shadowRoot!.querySelector('mf-toast')!.shadowRoot!.querySelector('.toast')!.textContent
+
+async function search(el: MfApp, w: string): Promise<void> {
+  el.shadowRoot!.querySelector('mf-search-bar')!.dispatchEvent(new CustomEvent('mf-search', { detail: { word: w }, bubbles: true, composed: true }))
+  await flush(el)
+}
+async function click(el: MfApp, id: string): Promise<void> {
+  const node = data(el).nodes.find(n => n.id === id)!
+  graphEl(el).dispatchEvent(new CustomEvent('mf-node-select', { detail: node, bubbles: true, composed: true }))
+  await flush(el)
+}
+async function goHome(el: MfApp, id: string): Promise<void> {
+  graphEl(el).dispatchEvent(new CustomEvent('mf-node-home', { detail: { id }, bubbles: true, composed: true }))
+  await flush(el)
+}
+async function mount(hash = '#'): Promise<MfApp> {
+  history.replaceState(null, '', hash)
+  const el = new MfApp()
+  document.body.appendChild(el)
+  await flush(el)
+  return el
+}
+
+const mounted: MfApp[] = []
+const open = async (hash?: string) => { const el = await mount(hash); mounted.push(el); return el }
+
+beforeEach(() => {
+  vi.mocked(lookupWord).mockReset()
+  vi.mocked(lookupWord).mockImplementation(async w => dict[w] ?? word(w, []))
+  vi.mocked(fetchForest).mockReset()
+  vi.mocked(streamForest).mockReset()
+  vi.mocked(fetchSavedForests).mockReset().mockResolvedValue([])
+  vi.mocked(fetchSavedForest).mockReset()
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  vi.spyOn(console, 'debug').mockImplementation(() => {})
+})
+
+afterEach(() => {
+  for (const el of mounted.splice(0)) el.remove()
+  vi.restoreAllMocks()
+  history.replaceState(null, '', '#')
+})
+
+describe('mf-app deep links: the address bar', () => {
+  // The bar holds the recipe for the graph on screen: first word, opened words in click order, then home.
+  it('keeps up with a search, clicks and a home move', async () => {
+    const el = await open()
+    await search(el, 'fire')
+    expect(location.hash).toBe('#/word/fire')
+    await click(el, 'b1')
+    await click(el, 'flame')
+    expect(location.hash).toBe('#/word/fire?open=b1,flame')
+    await goHome(el, 'f1')
+    expect(location.hash).toBe('#/word/f1?from=fire&open=b1,flame')
+  })
+
+  // Only a search or a home move makes a Back entry; clicking a word and changing a filter do not.
+  it('writes clicks and filter changes without adding a history entry', async () => {
+    const el = await open()
+    await search(el, 'fire')
+    const entries = history.length
+    await click(el, 'blaze')
+    expect(location.hash).toBe('#/word/fire?open=blaze')
+    el.shadowRoot!.querySelector('mf-results-panel')!.dispatchEvent(new CustomEvent('mf-relations-change', {
+      detail: { hidden: new Set(['hypernym', 'similar']) }, bubbles: true, composed: true,
+    }))
+    ;(el as any).showRare = false
+    await flush(el)
+    expect(location.hash).toBe('#/word/fire?open=blaze&hide=broader,similar,rare')
+    expect(history.length).toBe(entries)
+  })
+
+  // A forest on screen is named by its saved id; clearing it by a new search leaves the link plain.
+  it('names the forest on screen and drops it when a new word is searched', async () => {
+    vi.mocked(streamForest).mockImplementation(async (_w, _h, onEvent) => { onEvent({ type: 'done', forest: savedForest(9) }) })
+    const el = await open()
+    await search(el, 'fire')
+    el.shadowRoot!.querySelector('mf-forest-panel')!.dispatchEvent(new CustomEvent('mf-forest-event', { detail: { type: 'forge' }, bubbles: true, composed: true }))
+    await flush(el)
+    expect(location.hash).toBe('#/word/fire?forest=9')
+    await search(el, 'water')
+    expect(location.hash).toBe('#/word/water')
+  })
+
+  // The copy-link control reads the same recipe the bar holds, as a full address.
+  it('offers the whole address of the link on screen', async () => {
+    const el = await open()
+    await search(el, 'fire')
+    await click(el, 'blaze')
+    expect(el.currentLinkUrl()).toBe(`${location.origin}${location.pathname}${location.search}#/word/fire?open=blaze`)
+  })
+})
+
+describe('mf-app deep links: opening a link', () => {
+  const shape = (el: MfApp) => ({ ids: ids(el), links: linkKeys(el), home: central(el) })
+
+  // Opening the link the address bar shows rebuilds the same words, links and home.
+  it('Opening the link the address bar shows rebuilds the same words, links and home', async () => {
+    const first = await open()
+    await search(first, 'fire')
+    await click(first, 'b1') // a word only a glimpse of blaze put on the graph
+    await click(first, 'flame')
+    await goHome(first, 'f1') // never clicked: the home move does not open it
+    const link = location.hash
+    expect(link).toBe('#/word/f1?from=fire&open=b1,flame')
+    const before = shape(first)
+    expect(before.ids).toEqual(expect.arrayContaining(['b1a', 'b1b', 'f1']))
+    expect(before.ids).not.toContain('g10') // f1 was only made home, never opened, so only its glimpse shows
+    first.remove()
+
+    const second = await open(link)
+    expect(shape(second)).toEqual(before)
+    expect(location.hash).toBe(link)
+  })
+
+  // A word the thesaurus no longer connects is skipped, the rest still open, and the visitor is told.
+  it('skips a listed word that is not on the graph, opens the rest and shows a toast', async () => {
+    const el = await open('#/word/fire?open=nosuch,blaze')
+    expect(ids(el)).toContain('b9') // blaze was opened
+    expect(toastText(el)).toBe('deep-link-words-missing')
+    expect(location.hash).toBe('#/word/fire?open=blaze')
+  })
+
+  // A link that loses nothing says nothing.
+  it('shows no toast when every word comes back', async () => {
+    const el = await open('#/word/fire?open=blaze')
+    expect(toastText(el)).toBe('')
+  })
+
+  // Opening a link never asks the model for a forest, whatever the link holds.
+  it('never starts a forest while opening, and opens the saved one by id', async () => {
+    vi.mocked(fetchSavedForest).mockResolvedValue(savedForest(7))
+    vi.mocked(fetchSavedForests).mockResolvedValue([{ ...savedForest(8) }, { ...savedForest(7) }])
+    const el = await open('#/word/fire?open=blaze&forest=7')
+    expect(streamForest).not.toHaveBeenCalled()
+    expect(fetchForest).not.toHaveBeenCalled()
+    expect(fetchSavedForest).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(fetchSavedForest).mock.calls[0][0]).toBe(7)
+    const forest = (el as any).forestState
+    expect(forest.content).toMatchObject({ kind: 'forest', response: { id: 7 } })
+    expect(forest.maxHops).toBe(savedForest(7).max_hops)
+    expect(forest.savedIndex).toBe(1) // Previous and Next start from the right place
+    expect(location.hash).toBe('#/word/fire?open=blaze&forest=7')
+    expect(toastText(el)).toBe('')
+  })
+
+  it('never starts a forest for a link without one', async () => {
+    await open('#/word/fire?open=blaze')
+    expect(streamForest).not.toHaveBeenCalled()
+    expect(fetchForest).not.toHaveBeenCalled()
+    expect(fetchSavedForest).not.toHaveBeenCalled()
+  })
+
+  // A forest that was removed leaves the graph as it was and says so.
+  it('shows a toast and no forest when the saved forest is gone', async () => {
+    vi.mocked(fetchSavedForest).mockResolvedValue(null)
+    const el = await open('#/word/fire?forest=7')
+    expect((el as any).forestState.content.kind).toBe('none')
+    expect(toastText(el)).toBe('deep-link-forest-missing')
+    expect(location.hash).toBe('#/word/fire')
+  })
+
+  // The filters in a link are the ones applied, and a link without any means the defaults.
+  it('applies the filters the link holds', async () => {
+    const el = await open('#/word/fire?hide=narrower,rare')
+    expect([...(el as any).hiddenRelations].sort()).toEqual(['hyponym'])
+    expect((el as any).showRare).toBe(false)
+    expect((el as any).showCommon).toBe(true)
+    expect(location.hash).toBe('#/word/fire?hide=narrower,rare')
+  })
+
+  // A visitor who starts something else during the replay is not dragged back into the old link.
+  it('stops replaying when a new search replaces the graph', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    vi.mocked(lookupWord).mockImplementation(async w => {
+      if (w === 'blaze' || w === 'flame') await gate
+      return dict[w] ?? word(w, [])
+    })
+    const el = await mount('#/word/fire?open=blaze,flame')
+    mounted.push(el)
+    expect(ids(el)).not.toContain('b9') // still waiting on blaze
+    await search(el, 'water') // water also has blaze and flame on its graph
+    release()
+    await flush(el)
+    expect(central(el)).toBe('water')
+    expect(ids(el)).toContain('b1')
+    expect(ids(el)).not.toContain('b9') // the old replay did not open blaze on the new graph
+    expect(location.hash).toBe('#/word/water')
+  })
+
+  // A link written before the recipe existed opens as a plain search, as it always did.
+  it('opens #/word/fire as a plain search', async () => {
+    const entries = history.length
+    const el = await open('#/word/fire')
+    expect(history.length).toBe(entries)
+    expect(ids(el)).toEqual(expect.arrayContaining(['fire', 'blaze', 'flame', 'heat', 'bonfire', 'b1', 'b8', 'f2']))
+    expect(ids(el)).not.toContain('b9') // nothing was opened by a click
+    expect(vi.mocked(lookupWord).mock.calls[0][0]).toBe('fire')
+    expect(fetchSavedForest).not.toHaveBeenCalled()
+    expect(location.hash).toBe('#/word/fire')
+  })
+
+  // Changing the hash by hand to the recipe already on screen starts nothing.
+  it('does not replay a hash change that matches the graph on screen', async () => {
+    const el = await open('#/word/fire?open=blaze')
+    vi.mocked(lookupWord).mockClear()
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await flush(el)
+    expect(vi.mocked(lookupWord)).not.toHaveBeenCalled()
+  })
+})
