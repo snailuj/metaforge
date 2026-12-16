@@ -337,6 +337,131 @@ describe('mf-app deep links: opening a link', () => {
     expect(Object.keys(tally())).toEqual(['nosuch'])
   })
 
+  /** Holds the lookups of the named words until released; the rest answer at once. */
+  const holdLookups = () => {
+    const held = new Map<string, Promise<void>>()
+    const releases: Array<() => void> = []
+    vi.mocked(lookupWord).mockImplementation(async w => {
+      await held.get(w)
+      return dict[w] ?? word(w, [])
+    })
+    return {
+      hold: (...ws: string[]) => {
+        const gate = new Promise<void>(r => releases.push(r))
+        for (const w of ws) held.set(w, gate)
+      },
+      release: () => { held.clear(); for (const r of releases.splice(0)) r() },
+    }
+  }
+  /** Mounts on a link and lets a few turns pass, without waiting for the replay to end. */
+  const mountMidway = async (hash: string) => {
+    history.replaceState(null, '', hash)
+    const el = new MfApp()
+    document.body.appendChild(el)
+    mounted.push(el)
+    await turns(el)
+    return el
+  }
+  const turns = async (el: MfApp) => { for (let i = 0; i < 30; i++) await settle(el) }
+  const expandedIds = (el: MfApp) => [...(el as any).expanded.keys()]
+  const forge = (el: MfApp) => el.shadowRoot!.querySelector('mf-forest-panel')!.dispatchEvent(
+    new CustomEvent('mf-forest-event', { detail: { type: 'forge' }, bubbles: true, composed: true }))
+
+  // A forest the visitor forges while a link replays is the one left on screen.
+  it('keeps a forest the visitor forges mid-replay', async () => {
+    vi.mocked(streamForest).mockImplementation(async (_w, _h, onEvent) => { onEvent({ type: 'done', forest: savedForest(9) }) })
+    let answer!: (f: ForestResponse) => void
+    vi.mocked(fetchSavedForest).mockReturnValue(new Promise(r => { answer = r }))
+    const el = await mountMidway('#/word/fire?open=blaze&forest=7')
+    expect(fetchSavedForest).toHaveBeenCalled() // the replay is waiting on the link's forest
+    forge(el)
+    await turns(el)
+    expect((el as any).forestState.content).toMatchObject({ kind: 'forest', response: { id: 9 } })
+    answer(savedForest(7))
+    await flush(el)
+    expect((el as any).forestState.content).toMatchObject({ kind: 'forest', response: { id: 9 } })
+    expect(location.hash).toBe('#/word/fire?open=blaze&forest=9')
+  })
+
+  // A home move the visitor makes while a link replays is not redone by the link's own home move.
+  it('keeps a home move the visitor makes mid-replay', async () => {
+    const gate = holdLookups()
+    gate.hold('b9') // owed a glimpse once blaze opens: the replay waits for it before the home move
+    const el = await mountMidway('#/word/f1?from=fire&open=blaze')
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+    expect(central(el)).toBe('fire')
+    graphEl(el).dispatchEvent(new CustomEvent('mf-node-home', { detail: { id: 'flame' }, bubbles: true, composed: true }))
+    await turns(el)
+    expect(central(el)).toBe('flame')
+    gate.release()
+    await flush(el)
+    expect(central(el)).toBe('flame')
+    expect(location.hash).toBe('#/word/flame?from=fire&open=blaze')
+  })
+
+  // A word the visitor opens between replay steps stops the replay: the rest of the link is not opened.
+  it('stops replaying when the visitor opens a word between steps', async () => {
+    const gate = holdLookups()
+    gate.hold('b9')
+    const el = await mountMidway('#/word/fire?open=blaze,flame')
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+    await click(el, 'heat')
+    gate.release()
+    await flush(el)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze', 'heat'])
+    expect(location.hash).toBe('#/word/fire?open=blaze,heat')
+  })
+
+  // While a link replays, the address bar keeps the whole link, so a reload mid-replay loses nothing.
+  it('leaves the incoming link in the bar until the replay ends', async () => {
+    const gate = holdLookups()
+    gate.hold('b9')
+    const link = '#/word/fire?open=blaze,flame'
+    const el = await mountMidway(link)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze']) // the root and one step have landed
+    expect(location.hash).toBe(link)
+    gate.release()
+    await flush(el)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze', 'flame'])
+    expect(location.hash).toBe(link)
+  })
+
+  // A second link that arrives mid-replay keeps its own whole link in the bar while it replays.
+  it('keeps a second link whole in the bar while it replays', async () => {
+    const gate = holdLookups()
+    gate.hold('b9')
+    const el = await mountMidway('#/word/fire?open=blaze,flame')
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+    gate.hold('flame') // water's glimpse of flame: the second replay waits for it
+    const second = '#/word/water?open=flame'
+    history.replaceState(null, '', second)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await turns(el)
+    expect(central(el)).toBe('water')
+    expect(expandedIds(el)).toEqual(['water'])
+    expect(location.hash).toBe(second)
+    gate.release()
+    await flush(el)
+    expect(expandedIds(el)).toEqual(['water', 'flame'])
+    expect(location.hash).toBe(second)
+  })
+
+  // A pasted link whose first word fails stays in the bar; the bar never shows the old graph's recipe instead.
+  it('keeps a pasted link in the bar when its first word fails', async () => {
+    vi.mocked(lookupWord).mockImplementation(async w => {
+      if (w === 'nosuch') throw new Error('offline')
+      return dict[w] ?? word(w, [])
+    })
+    const el = await open('#/word/water?open=blaze')
+    expect(location.hash).toBe('#/word/water?open=blaze')
+    const pasted = '#/word/nosuch?open=flame'
+    history.replaceState(null, '', pasted)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await flush(el)
+    expect((el as any).appState).toBe('error')
+    expect(location.hash).toBe(pasted)
+  })
+
   // A recipe pasted into the address bar of a page already open rebuilds that recipe's graph.
   it('replays a recipe pasted into the bar of an open page', async () => {
     const el = await open('#/word/water')

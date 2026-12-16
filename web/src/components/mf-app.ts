@@ -65,6 +65,10 @@ const LINK_TOAST_MS = 5000
 
 /** How one step of opening a link ended: it came back, it could not, or the visitor started something else. */
 type ReplayStep = 'done' | 'missed' | 'stopped'
+/** A replay in progress: the graph it builds on and its own token. */
+interface ReplayRun { gen: number; token: number }
+// Forest events that are the visitor's own move; hover, focus and select only look.
+const FOREST_MOVES: ReadonlySet<string> = new Set(['forge', 'cancel', 'set-max-hops', 'browse'])
 // The phone layout (forest bottom sheet) applies at this width and below.
 const PHONE_MAX_WIDTH = 768
 const SOURCE_URL = 'https://github.com/snailuj/metaforge'
@@ -393,8 +397,12 @@ export class MfApp extends LitElement {
   // a Re-Centre records the new home there without opening it. A link leaves
   // them out of `open`, so opening it does not add words the home never had.
   private unmerged: ReadonlySet<string> = new Set()
-  // Opening a link holds the address bar's filter/forest sync off until it ends.
-  private replaying = false
+  // The token of the link replay now running, or null. The visitor's own moves
+  // (search, click, home move, forest, Back, a typed link) and a newer link clear
+  // it, and every replay step checks it, so a replay never undoes the visitor.
+  // While it is set, the address bar keeps the incoming link untouched.
+  private activeReplay: number | null = null
+  private replaySeq = 0
   private settleWaiters: Array<{ gen: number; resolve: () => void }> = []
   /** Words showing the loading ring on the graph: being opened, or being looked up to become the home. */
   @state() private loadingIds: ReadonlySet<string> = new Set()
@@ -433,7 +441,7 @@ export class MfApp extends LitElement {
   protected updated(changed: PropertyValues): void {
     if (changed.has('progress')) this.releaseSettled()
     const linkInputs = ['hiddenRelations', 'showCommon', 'showUnusual', 'showRare', 'forestState']
-    if (!this.replaying && linkInputs.some(k => changed.has(k))) this.syncLink()
+    if (linkInputs.some(k => changed.has(k))) this.syncLink()
     const sheet = this.shadowRoot?.querySelector('mf-forest-panel') ?? null
     if (sheet !== this.observedSheet) {
       this.forestSheetObserver?.disconnect()
@@ -505,13 +513,16 @@ export class MfApp extends LitElement {
   private handleHashChange = () => {
     const link = parseLink(window.location.hash)
     if (!link || sameLink(link, this.currentLink())) return
+    this.stopReplay('the address changed')
     if (!isPlainLink(link)) void this.openLink(link)
     else if (link.home !== this.currentWord) this.doLookup(link.home, { history: 'replace' })
+    else this.syncLink() // the word on screen, typed without its opened words: the bar shows them again
   }
 
   /** Back/Forward onto an entry whose view is still in memory: put it back as
    *  it was left. Anything else falls through to the hashchange lookup. */
   private handlePopState = () => {
+    this.stopReplay('Back or Forward')
     // history.state is the popped entry's state, the same object as e.state.
     const id = (history.state as { mfView?: unknown } | null)?.mfView
     const snapshot = typeof id === 'string' ? this.views.get(id) : undefined
@@ -549,7 +560,9 @@ export class MfApp extends LitElement {
   private enterView(word: string, mode: 'push' | 'replace'): void {
     this.viewId = `${this.viewPrefix}-${++this.viewSeq}`
     this.viewWord = word
-    const url = this.linkState() ? buildLink(this.linkState()!).hash : `#/word/${encodeURIComponent(word)}`
+    // Mid-replay the bar keeps the whole incoming link, so a reload loses nothing.
+    const url = this.replaying ? window.location.hash
+      : this.linkState() ? buildLink(this.linkState()!).hash : `#/word/${encodeURIComponent(word)}`
     if (mode === 'push') history.pushState({ mfView: this.viewId }, '', url)
     else history.replaceState({ mfView: this.viewId }, '', url)
   }
@@ -672,6 +685,7 @@ export class MfApp extends LitElement {
 
   /** Bring the address bar up to date without adding a Back entry. */
   private syncLink(): void {
+    if (this.replaying) return // the replay writes the link once, at its end
     const state = this.linkState()
     if (!state) return
     const { hash, truncated } = buildLink(state)
@@ -745,6 +759,23 @@ export class MfApp extends LitElement {
     return new Promise(resolve => this.settleWaiters.push({ gen, resolve }))
   }
 
+  private get replaying(): boolean {
+    return this.activeReplay !== null
+  }
+
+  /** End the running replay, if any: its next check sees it is no longer current. */
+  private stopReplay(why: string): void {
+    if (this.activeReplay === null) return
+    console.info('[mf-app] link replay stopped', { why })
+    this.activeReplay = null
+    for (const w of this.settleWaiters.splice(0)) w.resolve() // a waiting step wakes to find itself stopped
+  }
+
+  /** The replay was stopped, superseded, or its graph replaced. */
+  private replayStale(run: ReplayRun): boolean {
+    return run.gen !== this.graphGen || run.token !== this.activeReplay
+  }
+
   private releaseSettled(): void {
     const calm = nearbyProgress(this.progress) === null
     this.settleWaiters = this.settleWaiters.filter(w => {
@@ -774,31 +805,38 @@ export class MfApp extends LitElement {
     const root = link.from ?? link.home
     const open = link.open.filter(w => w !== root)
     console.info('[mf-app] opening link', { root, home: link.home, open: open.length, forest: link.forest })
+    this.stopReplay('a newer link')
+    const token = ++this.replaySeq
+    this.activeReplay = token
     this.applyLinkFilters(link.hidden)
-    this.replaying = true
+    let rooted = false
     try {
-      if (!(await this.doLookup(root, { history: 'replace' }))) return
-      const gen = this.graphGen
+      rooted = await this.doLookup(root, { history: 'replace' })
+      if (!rooted) return // the bar keeps the link, not the previous graph's recipe
+      const run: ReplayRun = { gen: this.graphGen, token }
       const steps: ReplayStep[] = []
       for (const word of open) {
-        steps.push(await this.replayOpen(word, gen))
+        steps.push(await this.replayOpen(word, run))
         if (steps.at(-1) === 'stopped') return
       }
-      if (link.home !== root) steps.push(await this.replayHome(link.home, gen))
-      const forest = link.forest === null ? 'done' : await this.replayForest(link.forest, gen)
+      if (link.home !== root) steps.push(await this.replayHome(link.home, run))
+      const forest = link.forest === null ? 'done' : await this.replayForest(link.forest, run)
       if (forest === 'stopped' || steps.includes('stopped')) return
       console.info('[mf-app] link opened', { opened: steps.filter(s => s === 'done').length, missed: steps.filter(s => s === 'missed').length, forest })
       if (steps.includes('missed')) this.showLinkToast(getString('deep-link-words-missing'))
       else if (forest === 'missed') this.showLinkToast(getString('deep-link-forest-missing'))
     } finally {
-      this.replaying = false
-      this.syncLink()
+      // A stopped replay leaves the bar to whatever stopped it.
+      if (this.activeReplay === token) {
+        this.activeReplay = null
+        if (rooted) this.syncLink()
+      }
     }
   }
 
-  private async replayOpen(word: string, gen: number): Promise<ReplayStep> {
-    await this.settled(gen)
-    if (gen !== this.graphGen) return 'stopped'
+  private async replayOpen(word: string, run: ReplayRun): Promise<ReplayStep> {
+    await this.settled(run.gen)
+    if (this.replayStale(run)) return 'stopped'
     const node = this.thesaurusGraph.nodes.find(n => n.id === word)
     if (!node) {
       console.warn('[mf-app] link word is not nearby, skipped', { word })
@@ -808,13 +846,13 @@ export class MfApp extends LitElement {
     console.debug('[mf-app] replaying open', { word })
     // As a click does: the replay waited for the nearby words to settle, so this word's glimpse is usually held.
     const opened = await this.openNode(node, () => this.glimpsed.get(node.id) ?? lookupWord(node.word))
-    if (gen !== this.graphGen) return 'stopped'
+    if (this.replayStale(run)) return 'stopped'
     return opened ? 'done' : 'missed'
   }
 
-  private async replayHome(home: string, gen: number): Promise<ReplayStep> {
-    await this.settled(gen)
-    if (gen !== this.graphGen) return 'stopped'
+  private async replayHome(home: string, run: ReplayRun): Promise<ReplayStep> {
+    await this.settled(run.gen)
+    if (this.replayStale(run)) return 'stopped'
     const node = this.thesaurusGraph.nodes.find(n => n.id === home)
     if (!node) {
       console.warn('[mf-app] link home is not nearby, skipped', { home })
@@ -823,12 +861,12 @@ export class MfApp extends LitElement {
     if (node.relationType === 'central') return 'done'
     console.debug('[mf-app] replaying home move', { home })
     const moved = await this.recentre(home, { replay: true })
-    return gen !== this.graphGen ? 'stopped' : moved ? 'done' : 'missed'
+    return this.replayStale(run) ? 'stopped' : moved ? 'done' : 'missed'
   }
 
   /** Lay the saved forest over the graph, then list the word's saved forests so
    *  Previous and Next start from its place. */
-  private async replayForest(id: number, gen: number): Promise<ReplayStep> {
+  private async replayForest(id: number, run: ReplayRun): Promise<ReplayStep> {
     let forest: ForestResponse | null
     try {
       forest = await fetchSavedForest(id)
@@ -836,7 +874,7 @@ export class MfApp extends LitElement {
       console.warn('[mf-app] link forest could not be fetched', { id }, err)
       return 'missed'
     }
-    if (gen !== this.graphGen) return 'stopped'
+    if (this.replayStale(run)) return 'stopped'
     const source = forest ? normaliseWord(forest.source) : ''
     if (!forest || !this.thesaurusGraph.nodes.some(n => normaliseWord(n.word) === source)) {
       console.warn('[mf-app] link forest is gone or its word is not nearby', { id, found: !!forest })
@@ -850,12 +888,14 @@ export class MfApp extends LitElement {
   }
 
   private async handleSearch(e: CustomEvent<{ word: string }>) {
+    this.stopReplay('a search')
     this.doLookup(e.detail.word)
   }
 
   /** Double-click: start afresh at the node's word, with Undo on offer. */
   private async handleNodeNavigate(e: CustomEvent<{ id?: string; word: string }>) {
     const node = e.detail
+    this.stopReplay('a double-click')
     if (node.word) {
       // Forest words are often phrases the thesaurus lacks; look them up softly.
       const fromForest = !!node.id && !!this.forestOverlay?.byNodeId.has(node.id)
@@ -867,6 +907,7 @@ export class MfApp extends LitElement {
 
   /** The home button beside a word: build the graph round that word. */
   private handleNodeHome = (e: CustomEvent<{ id?: string }>): void => {
+    this.stopReplay('a home move')
     if (e.detail?.id) this.lastClickedId = e.detail.id
     void this.recentre()
   }
@@ -875,6 +916,7 @@ export class MfApp extends LitElement {
    *  source and every earlier expansion where they are. */
   private async handleNodeSelect(e: CustomEvent<GraphNode>) {
     const node = e.detail
+    this.stopReplay('a click')
     this.lastClickedId = node.relationType === 'central' ? null : node.id
     if (node.relationType === 'central') return
     this.undoToast?.hide() // its offer was about the last home; this click offers a new one
@@ -1013,6 +1055,7 @@ export class MfApp extends LitElement {
   }
 
   private handleWordNavigate(e: CustomEvent<{ word: string }>) {
+    this.stopReplay('a word from the results')
     this.doLookup(e.detail.word)
   }
 
@@ -1159,6 +1202,7 @@ export class MfApp extends LitElement {
   }
 
   private handleForestEvent(e: CustomEvent<ForestEvent>): void {
+    if (FOREST_MOVES.has(e.detail.type)) this.stopReplay(`forest ${e.detail.type}`)
     this.dispatchForest(e.detail)
   }
 
@@ -1167,6 +1211,7 @@ export class MfApp extends LitElement {
   }
 
   private handleForestLookup(e: CustomEvent<{ word: string }>): void {
+    this.stopReplay('a forest word lookup')
     this.doLookup(e.detail.word, { soft: true })
   }
 
