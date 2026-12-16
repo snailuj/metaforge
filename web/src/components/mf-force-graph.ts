@@ -1198,15 +1198,7 @@ export class MfForceGraph extends LitElement {
       if (this.report) physicsMs = this.d.now() - t0
       moving = this.layoutRunning
     }
-    if (this.keysHeld && this.input) {
-      this.keysHeld = this.input.tick(dt)
-      moving ||= this.keysHeld
-    }
-    moving = this.payTurns(dt) || moving
-    this.trackFraming(layoutStepped)
-    const flight = step(this.camera, now)
-    this.camera = flight.camera
-    moving ||= flight.moving
+    moving = this.stepCamera(dt, now, layoutStepped) || moving
     this.updateGhostFades(layoutStepped)
     if (this.hoverDirty) this.resolveHover()
     // Before the flicker step, so a spark a change allows is thrown in the same frame.
@@ -1217,20 +1209,13 @@ export class MfForceGraph extends LitElement {
     // picture is drawn once, so it can afford sprite glow.
     const glow = !moving && this.quality.glow === 'off' ? 'sprite' : this.quality.glow
     const frame = this.layout ? buildFrame(this.frameInputAt(this.layout, now, glow)) : { time: now, nodes: [], edges: [], glow }
-    const labelsEasing = placeLabels(frame, layer.measure, this.hoverId, {
-      viewport: { width: this.camera.width, height: this.camera.height },
-      memory: this.labelMemory,
-      now,
-      fadeMs: this.reducedMotion ? 0 : undefined,
-    })
-    moving ||= labelsEasing
+    moving = this.placeFrameLabels(frame, layer, now) || moving
     const t1 = this.d.now()
     layer.draw(frame)
     const drawMs = this.d.now() - t1
     this.frame = frame
     this.placeHomeButton(frame)
-    // A loading ring turns, so the picture changes every frame while one is drawn.
-    if (!this.reducedMotion && this.loadingIds && this.loadingIds.size > 0 && frame.nodes.some(n => n.loading)) moving = true
+    moving = this.ringTurns(frame) || moving
     // A frame drawn above its rung would mislead the quality steps.
     this.recordTimes(physicsMs, drawMs, glow === this.quality.glow)
 
@@ -1241,6 +1226,35 @@ export class MfForceGraph extends LitElement {
       this.lastFrameAt = null
       this.wakeForFlicker(now)
     }
+  }
+
+  /** Everything that moves the camera this frame: held keys, turns still owed, a framing's re-aim, and the glide itself. True while any goes on. */
+  private stepCamera(dt: number, now: number, layoutStepped: boolean): boolean {
+    let moving = false
+    if (this.keysHeld && this.input) {
+      this.keysHeld = this.input.tick(dt)
+      moving = this.keysHeld
+    }
+    moving = this.payTurns(dt) || moving
+    this.trackFraming(layoutStepped)
+    const flight = step(this.camera, now)
+    this.camera = flight.camera
+    return flight.moving || moving
+  }
+
+  /** Place the frame's labels with the memory, so they hold their place and ease. True while one eases. */
+  private placeFrameLabels(frame: Frame, layer: CanvasLayer, now: number): boolean {
+    return placeLabels(frame, layer.measure, this.hoverId, {
+      viewport: { width: this.camera.width, height: this.camera.height },
+      memory: this.labelMemory,
+      now,
+      fadeMs: this.reducedMotion ? 0 : undefined,
+    })
+  }
+
+  /** A loading ring turns, so the picture changes every frame while one is drawn. */
+  private ringTurns(frame: Frame): boolean {
+    return !this.reducedMotion && !!this.loadingIds && this.loadingIds.size > 0 && frame.nodes.some(n => n.loading)
   }
 
   /** Steps the flicker no more often than the old renderer did. True while a

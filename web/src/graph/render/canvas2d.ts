@@ -482,21 +482,8 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     }
   }
 
-  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, frame: Frame): void {
-    const method = frame.glow
-    const placed = n.labelBox!
-    // Hand-built frames in older tests carry no scale or fade.
-    const scale = n.labelScale > 0 ? n.labelScale : 1
-    const alpha = n.labelOpacity * (n.labelFade ?? 1)
-    if (!(alpha > 0)) return
-    // Scaled about the box's corner: inside, the label is drawn at its style's own size.
-    const scaled = scale !== 1
-    if (scaled) c.setTransform(pixelRatio * scale, 0, 0, pixelRatio * scale, pixelRatio * placed.x, pixelRatio * placed.y)
-    const bx = scaled ? 0 : placed.x, by = scaled ? 0 : placed.y, bw = placed.w / scale, bh = placed.h / scale
-    const inset = n.selected ? SELECT_RING : 0
-    const x = bx + inset, y = by + inset, w = bw - 2 * inset, h = bh - 2 * inset
-    // The frame gives a hovered ghost's label 1 and a lit ghost its own fade, as the old renderer did.
-    c.globalAlpha = alpha
+  /** The label's own shape and text, in a box of its style's size: a gold pill, a dark plate, or haloed text. */
+  function drawLabelBody(c: CanvasRenderingContext2D, n: DrawNode, method: GlowMethod, x: number, y: number, w: number, h: number): void {
     if (isCentre(n.kind)) {
       roundedBox(c, x, y, w, h)
       c.fillStyle = n.colour
@@ -513,15 +500,18 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
     } else {
       drawText(c, n, x, y, w, h, labelColour(n.kind, n.colour, n.lit), true)
     }
-    const pill = LABEL_STYLES[n.kind].pill
-    if (n.pressed && pill) {
+  }
+
+  /** What a pill shows of its word's state: the pressed outline inside it, and the running dashes of a word that is loading. */
+  function drawPillState(c: CanvasRenderingContext2D, n: DrawNode, frame: Frame, x: number, y: number, w: number, h: number): void {
+    if (n.pressed) {
       // Dark on the gold pill, light on the dark plate: either way unlike the gold selection ring.
       c.lineWidth = PRESS_WIDTH
       c.strokeStyle = isCentre(n.kind) ? INK.onGold : INK.text
       roundedBox(c, x + PRESS_INSET, y + PRESS_INSET, w - 2 * PRESS_INSET, h - 2 * PRESS_INSET)
       c.stroke()
     }
-    if (n.loading && pill) {
+    if (n.loading) {
       // The pill covers the mark and its ring, so the pill's own outline runs instead.
       c.lineWidth = LOADING.width
       c.strokeStyle = NODE_COLOURS.central
@@ -532,6 +522,24 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       c.setLineDash([])
       c.lineDashOffset = 0
     }
+  }
+
+  function drawLabel(c: CanvasRenderingContext2D, n: DrawNode, frame: Frame): void {
+    const placed = n.labelBox!
+    // Hand-built frames in older tests carry no scale or fade.
+    const scale = n.labelScale > 0 ? n.labelScale : 1
+    const alpha = n.labelOpacity * (n.labelFade ?? 1)
+    if (!(alpha > 0)) return
+    // Scaled about the box's corner: inside, the label is drawn at its style's own size.
+    const scaled = scale !== 1
+    if (scaled) c.setTransform(pixelRatio * scale, 0, 0, pixelRatio * scale, pixelRatio * placed.x, pixelRatio * placed.y)
+    const bx = scaled ? 0 : placed.x, by = scaled ? 0 : placed.y, bw = placed.w / scale, bh = placed.h / scale
+    const inset = n.selected ? SELECT_RING : 0
+    const x = bx + inset, y = by + inset, w = bw - 2 * inset, h = bh - 2 * inset
+    // The frame gives a hovered ghost's label 1 and a lit ghost its own fade, as the old renderer did.
+    c.globalAlpha = alpha
+    drawLabelBody(c, n, frame.glow, x, y, w, h)
+    if (LABEL_STYLES[n.kind].pill) drawPillState(c, n, frame, x, y, w, h)
     // Over the box, clear of the selection ring.
     if (n.home) drawCrown(c, bx + bw / 2, by - CROWN.gap, NODE_COLOURS.central)
     if (n.selected) {
@@ -542,6 +550,16 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       c.stroke()
     }
     if (scaled) c.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+  }
+
+  /** Everything over the marks: loading rings, then the grounds of lit lines, then word labels. */
+  function drawOverMarks(c: CanvasRenderingContext2D, frame: Frame): void {
+    const nodes = frame.nodes
+    // A pill covers its mark, so a loading pill word shows it on the pill instead (drawPillState).
+    for (const n of nodes) if (n.loading && n.opacity > 0 && !(n.labelBox && LABEL_STYLES[n.kind].pill)) drawLoadingRing(c, n, frame.time, frame.reducedMotion ?? false)
+    // Grounds before word labels: the old renderer kept lit words above them.
+    for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows, rtl)
+    for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame)
   }
 
   return {
@@ -597,10 +615,7 @@ export function createCanvasLayer(options: CanvasLayerOptions = {}): CanvasLayer
       drawLines(c, frame)
       // A word at zero opacity is not drawn at all, rings and label included, as pick.ts skips it.
       for (const n of nodes) if (n.opacity > 0) drawMark(c, n, n.opacity * (n.lit || isCentre(n.kind) ? 1 : fade(n.depth)))
-      // Grounds before word labels: the old renderer kept lit words above them.
-      for (const e of frame.edges) if (e.labelBox && e.labelRows) drawGrounds(c, e.labelBox, e.labelRows, rtl)
-      for (const n of nodes) if (n.loading && n.opacity > 0 && !(n.labelBox && LABEL_STYLES[n.kind].pill)) drawLoadingRing(c, n, frame.time, frame.reducedMotion ?? false)
-      for (const n of nodes) if (n.labelBox && n.opacity > 0) drawLabel(c, n, frame)
+      drawOverMarks(c, frame)
       c.restore()
     },
 

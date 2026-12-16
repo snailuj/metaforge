@@ -586,6 +586,21 @@ function placeWord(n: DrawNode, tier: number, measure: MeasureText, viewport: Vi
   n.labelBox = memory ? remember(n, placed, w, h, memory, held) : placed
 }
 
+/** Set this frame's fade step from the time since the last one, and stamp the memory for it. */
+function startFrame(memory: LabelMemory, options: PlaceOptions): void {
+  const now = options.now ?? (memory.last ?? 0) + 16
+  const fadeMs = options.fadeMs ?? LABEL_FADE_MS
+  firstFrame = memory.last === null
+  fadeStep = fadeMs > 0 ? Math.max(0, now - (memory.last ?? now)) / fadeMs : Infinity
+  memory.last = now
+  memory.stamp++
+}
+
+/** A word that was not ranked this frame (hidden, filtered out, behind the viewer) is forgotten. */
+function forgetUnranked(memory: LabelMemory): void {
+  for (const [id, m] of memory.words) if (m.stamp !== memory.stamp) memory.words.delete(id)
+}
+
 /**
  * Fill each word's `labelBox` with where its label is drawn, in CSS pixels, or
  * leave it null where the label gives way; likewise each lit line's `labelBox`
@@ -598,14 +613,7 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
   const viewport = options.viewport ?? null
   const memory = options.memory ?? null
   easing = false
-  if (memory) {
-    const now = options.now ?? (memory.last ?? 0) + 16
-    const fadeMs = options.fadeMs ?? LABEL_FADE_MS
-    firstFrame = memory.last === null
-    fadeStep = fadeMs > 0 ? Math.max(0, now - (memory.last ?? now)) / fadeMs : Infinity
-    memory.last = now
-    memory.stamp++
-  }
+  if (memory) startFrame(memory, options)
   const { nodes, edges } = frame
   stats = options.stats ?? NO_STATS
   // Words take ranks 0 to N - 1 and lines follow, so one order holds both.
@@ -626,7 +634,6 @@ export function placeLabels(frame: Frame, measure: MeasureText, hoverId: string 
     if (i < nodes.length) placeWord(nodes[i], tierOf[i], measure, viewport, memory)
     else placeGrounds(edges[i - nodes.length], measure, viewport)
   }
-  // A word that was not ranked this frame (hidden, filtered out, behind the viewer) is forgotten.
-  if (memory) for (const [id, m] of memory.words) if (m.stamp !== memory.stamp) memory.words.delete(id)
+  if (memory) forgetUnranked(memory)
   return easing
 }
