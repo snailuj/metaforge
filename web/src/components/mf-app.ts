@@ -875,9 +875,9 @@ export class MfApp extends LitElement {
       return 'missed'
     }
     if (this.replayStale(run)) return 'stopped'
-    const source = forest ? normaliseWord(forest.source) : ''
-    if (!forest || !this.thesaurusGraph.nodes.some(n => normaliseWord(n.word) === source)) {
-      console.warn('[mf-app] link forest is gone or its word is not nearby', { id, found: !!forest })
+    // Only a forest of the panel's own word: its saved list, which Previous and Next browse, is that word's.
+    if (!forest || normaliseWord(forest.source) !== normaliseWord(this.forestState.word)) {
+      console.warn('[mf-app] link forest is gone or is not for the forest word', { id, found: !!forest, word: this.forestState.word })
       return 'missed'
     }
     this.dispatchForest({ type: 'opened', response: forest })

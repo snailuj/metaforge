@@ -475,6 +475,27 @@ describe('mf-app deep links: opening a link', () => {
     expect(location.hash).toBe('#/word/fire?open=blaze')
   })
 
+  // A saved forest comes back only for the word whose forests the panel lists, not for any word on the graph.
+  it('treats a forest for another word on the graph as not brought back', async () => {
+    vi.mocked(fetchSavedForest).mockResolvedValue({ ...savedForest(7), source: 'blaze' })
+    const el = await open('#/word/fire?open=blaze&forest=7')
+    expect(ids(el)).toContain('blaze') // its source is on the graph
+    expect((el as any).forestState.word).toBe('fire')
+    expect((el as any).forestState.content.kind).toBe('none')
+    expect(toastText(el)).toBe('deep-link-forest-missing')
+    expect(location.hash).toBe('#/word/fire?open=blaze')
+  })
+
+  // Typing the home word alone over its graph puts the graph's whole link back in the bar.
+  it('writes the whole link when the bar is cut to the word on screen', async () => {
+    const el = await open('#/word/fire?open=blaze')
+    history.replaceState(null, '', '#/word/fire')
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await flush(el)
+    expect(ids(el)).toContain('b9') // the graph was kept, not searched afresh
+    expect(location.hash).toBe('#/word/fire?open=blaze')
+  })
+
   // Changing the hash by hand to the recipe already on screen starts nothing.
   it('does not replay a hash change that matches the graph on screen', async () => {
     const el = await open('#/word/fire?open=blaze')
