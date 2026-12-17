@@ -175,3 +175,36 @@ func TestFailOpenLimiterAdmitsNewVisitorsWhenFull(t *testing.T) {
 		})
 	}
 }
+
+// Rule: a request that does the work of n takes spends n tokens at once or
+// none, waits until n are back, and a refund returns all n.
+func TestVisitorLimiterTakeNSpendsAllOrNothing(t *testing.T) {
+	clock := newFakeClock()
+	l := NewWindowedLimiter("lookup", 6, 100, time.Minute, clock.Now)
+	const v = "203.0.113.7"
+
+	refund, _, ok := l.TakeN(v, 4)
+	if !ok {
+		t.Fatal("take of 4 refused with 6 tokens")
+	}
+	_, wait, ok := l.TakeN(v, 4)
+	if ok {
+		t.Fatal("take of 4 admitted with 2 tokens left")
+	}
+	if wait != 20*time.Second {
+		t.Errorf("retry-after = %v, want 20s (two more tokens at 10s each)", wait)
+	}
+	refund()
+	refund()
+	for i := 0; i < 6; i++ {
+		if _, _, ok := l.Take(v); !ok {
+			t.Fatalf("single take %d refused after the refund of 4", i+1)
+		}
+	}
+	if _, _, ok := l.Take(v); ok {
+		t.Error("refund returned more than it took")
+	}
+	if _, wait, ok := l.TakeN("198.51.100.9", 7); ok || wait != time.Minute {
+		t.Errorf("take larger than the allowance: ok=%v wait=%v, want refused with a full window", ok, wait)
+	}
+}
