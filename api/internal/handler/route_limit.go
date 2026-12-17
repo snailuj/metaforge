@@ -20,6 +20,12 @@ const maxLoggedVisitors = 256
 // on this host (no X-Forwarded-For) is exempt, as for forests. Each route
 // takes its own limiter, so spending one allowance never uses another.
 func VisitorRateLimit(route string, l *forest.VisitorLimiter, now func() time.Time) func(http.Handler) http.Handler {
+	return VisitorRateLimitCost(route, l, now, func(*http.Request) int { return 1 })
+}
+
+// VisitorRateLimitCost is VisitorRateLimit for a route where one request does
+// the work of several: cost says how many tokens a request spends.
+func VisitorRateLimitCost(route string, l *forest.VisitorLimiter, now func() time.Time, cost func(*http.Request) int) func(http.Handler) http.Handler {
 	refusals := &refusalLog{route: route, msg: "visitor limit reached", window: l.Window(), now: now, seen: map[string]struct{}{}}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +34,7 @@ func VisitorRateLimit(route string, l *forest.VisitorLimiter, now func() time.Ti
 				next.ServeHTTP(w, r)
 				return
 			}
-			_, wait, ok := l.Take(key)
+			_, wait, ok := l.TakeN(key, cost(r))
 			if ok {
 				next.ServeHTTP(w, r)
 				return
