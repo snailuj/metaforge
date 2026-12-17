@@ -37,6 +37,49 @@ export async function lookupWord(word: string): Promise<LookupResult> {
   return data as LookupResult
 }
 
+/** Matches the server's cap on words per /thesaurus/lookups request. */
+export const MAX_LOOKUP_WORDS = 100
+
+export interface LookupsResult {
+  /** Found words, in the order asked. */
+  results: LookupResult[]
+  /** Words with no senses. */
+  missing: string[]
+}
+
+/**
+ * Look up many words at once, the same lookup as lookupWord. Words are
+ * normalised and deduplicated as the server does; a list over the server cap
+ * is sent as several requests in turn. Any failed request rejects the whole
+ * call, so a partial answer is never returned as complete.
+ */
+export async function lookupWords(words: string[]): Promise<LookupsResult> {
+  const distinct = [...new Set(words.map((w) => w.trim().toLowerCase()).filter((w) => w !== ''))]
+  const out: LookupsResult = { results: [], missing: [] }
+  for (let i = 0; i < distinct.length; i += MAX_LOOKUP_WORDS) {
+    const chunk = await fetchLookups(distinct.slice(i, i + MAX_LOOKUP_WORDS))
+    out.results.push(...chunk.results)
+    out.missing.push(...chunk.missing)
+  }
+  return out
+}
+
+async function fetchLookups(words: string[]): Promise<LookupsResult> {
+  const query = words.map((w) => `word=${encodeURIComponent(w)}`).join('&')
+  const response = await fetch(`/thesaurus/lookups?${query}`)
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({ error: 'Unknown error' }))
+    throw new ApiError(body.error || `HTTP ${response.status}`, response.status)
+  }
+
+  const data = await response.json()
+  if (!data || !Array.isArray(data.results) || !Array.isArray(data.missing)) {
+    throw new ApiError('Invalid response shape', 0)
+  }
+  return data as LookupsResult
+}
+
 /**
  * Prefix-search autocomplete for the search bar.
  * Returns suggestions with word, definition, sense count, and rarity.
