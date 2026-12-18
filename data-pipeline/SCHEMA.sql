@@ -47,6 +47,8 @@ CREATE INDEX idx_lemmas_lemma ON lemmas(lemma);
 -- cannot serve queries on synset_id alone.
 CREATE INDEX idx_lemmas_synset_id ON lemmas(synset_id);
 CREATE INDEX idx_relations_source ON relations(source_synset);
+-- Serves `source_synset IN (...) AND relation_type IN (...)` in /thesaurus/lookups; without it the planner scans every relation of those types.
+CREATE INDEX idx_relations_source_type ON relations(source_synset, relation_type);
 CREATE INDEX idx_relations_type ON relations(relation_type);
 
 CREATE TABLE frequencies (

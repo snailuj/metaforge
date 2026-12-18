@@ -59,4 +59,18 @@ metaforge-next.julianit.me {
     handle_errors {
         header Cache-Control "no-store"
     }
+    # Compress API JSON and static files; one directive covers every handle in this site.
+    # Types are listed so the forest's event stream (text/event-stream) is never
+    # compressed: an encoder can hold back streamed events.
+    encode zstd gzip {
+        match {
+            header Content-Type application/json*
+            header Content-Type application/javascript*
+            header Content-Type application/wasm*
+            header Content-Type text/html*
+            header Content-Type text/css*
+            header Content-Type text/plain*
+            header Content-Type image/svg+xml*
+        }
+    }
 }

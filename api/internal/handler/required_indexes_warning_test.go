@@ -11,12 +11,13 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// Rule: a handler opened over a DB with no index led by lemmas.synset_id logs
-// an error naming the index; one opened over a DB that has it logs nothing
-// about it. Either way the handler is returned.
+// Rule: a handler opened over a DB where a required index prefix is missing
+// (lemmas by synset_id; relations by source_synset then relation_type) logs an
+// error naming that index; a DB that has it logs nothing about it. Either way
+// the handler is returned.
 
 // makeLemmasDB writes a DB holding every required table and the given extra
-// DDL (indexes on lemmas). It returns the DB path.
+// DDL (indexes on lemmas or relations). It returns the DB path.
 func makeLemmasDB(t *testing.T, extraDDL ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
@@ -37,6 +38,10 @@ func makeLemmasDB(t *testing.T, extraDDL ...string) string {
 	// so it must not count as a synset_id index.
 	if _, err := database.Exec(
 		"CREATE TABLE lemmas (lemma TEXT, synset_id TEXT, PRIMARY KEY (lemma, synset_id))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(
+		"CREATE TABLE relations (source_synset TEXT, target_synset TEXT, relation_type TEXT)"); err != nil {
 		t.Fatal(err)
 	}
 	for _, ddl := range extraDDL {
@@ -94,5 +99,53 @@ func TestNewHandler_QuietWhenDifferentlyNamedIndexLeadsWithSynsetID(t *testing.T
 		"CREATE INDEX lemmas_by_synset ON lemmas(synset_id, lemma)"))
 	if strings.Contains(logs, "idx_lemmas_synset_id") {
 		t.Errorf("any index led by synset_id satisfies the check, got: %s", logs)
+	}
+}
+
+func TestNewHandler_WarnsWhenRelationsCompositeIndexMissing(t *testing.T) {
+	logs := openCapturingLogs(t, makeLemmasDB(t,
+		"CREATE INDEX idx_lemmas_synset_id ON lemmas(synset_id)"))
+	for _, want := range []string{"level=ERROR", "idx_relations_source_type", "restore_db.sh"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log should contain %q, got: %s", want, logs)
+		}
+	}
+}
+
+func TestNewHandler_WarnsWhenRelationsIndexHasColumnsInWrongOrder(t *testing.T) {
+	// (relation_type, source_synset) cannot serve source_synset IN (...) AND
+	// relation_type IN (...) as a seek on source_synset.
+	logs := openCapturingLogs(t, makeLemmasDB(t,
+		"CREATE INDEX idx_lemmas_synset_id ON lemmas(synset_id)",
+		"CREATE INDEX idx_relations_source_type ON relations(relation_type, source_synset)"))
+	if !strings.Contains(logs, "idx_relations_source_type") {
+		t.Errorf("wrong-order index should still warn, got: %q", logs)
+	}
+}
+
+func TestNewHandler_WarnsWhenRelationsIndexCoversOnlyTheFirstColumn(t *testing.T) {
+	logs := openCapturingLogs(t, makeLemmasDB(t,
+		"CREATE INDEX idx_lemmas_synset_id ON lemmas(synset_id)",
+		"CREATE INDEX idx_relations_source ON relations(source_synset)"))
+	if !strings.Contains(logs, "idx_relations_source_type") {
+		t.Errorf("single-column index should still warn, got: %q", logs)
+	}
+}
+
+func TestNewHandler_QuietWhenRelationsCompositeIndexPresent(t *testing.T) {
+	logs := openCapturingLogs(t, makeLemmasDB(t,
+		"CREATE INDEX idx_lemmas_synset_id ON lemmas(synset_id)",
+		"CREATE INDEX idx_relations_source_type ON relations(source_synset, relation_type)"))
+	if logs != "" {
+		t.Errorf("no warning expected when both indexes exist, got: %s", logs)
+	}
+}
+
+func TestNewHandler_QuietWhenDifferentlyNamedRelationsIndexLeadsWithBothColumns(t *testing.T) {
+	logs := openCapturingLogs(t, makeLemmasDB(t,
+		"CREATE INDEX idx_lemmas_synset_id ON lemmas(synset_id)",
+		"CREATE INDEX relations_by_source ON relations(source_synset, relation_type, target_synset)"))
+	if strings.Contains(logs, "idx_relations_source_type") {
+		t.Errorf("any index led by both columns satisfies the check, got: %s", logs)
 	}
 }

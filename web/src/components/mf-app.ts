@@ -40,6 +40,9 @@ import './mf-lookup-overlay'
 import './mf-toast'
 import './mf-undo-toast'
 import './mf-error-banner'
+import './mf-word-offer'
+import { parseWordList, wordForDay } from '@/lib/word-of-the-day'
+import wordListText from '@/lib/word-of-the-day.txt?raw'
 
 type AppState = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -382,6 +385,10 @@ export class MfApp extends LitElement {
   `
 
   @state() private appState: AppState = 'idle'
+  // The empty page's word-of-the-day offer; it goes for good once the visitor types.
+  private readonly wordOfTheDay = wordForDay(parseWordList(wordListText), new Date())
+  @state() private typed = false
+  private handleTyping = () => { this.typed = true }
   @state() private result: LookupResult | null = null
   @state() private graphData: GraphData = { nodes: [], links: [] }
   @state() private errorMessage = ''
@@ -1518,7 +1525,12 @@ export class MfApp extends LitElement {
           : ''}
 
         ${this.appState === 'idle'
-          ? html`<div class="status-message">${getString('status-idle')}</div>`
+          ? html`<div class="status-message">
+              ${getString('status-idle')}
+              ${this.wordOfTheDay && !this.typed
+                ? html`<mf-word-offer .word=${this.wordOfTheDay}></mf-word-offer>`
+                : nothing}
+            </div>`
           : ''}
       </div>
 
@@ -1602,6 +1614,7 @@ export class MfApp extends LitElement {
             .value=${this.currentWord}
             .reach=${this.reach}
             @mf-search=${this.handleSearch}
+            @input=${this.handleTyping}
           ></mf-search-bar>
           ${linkable ? this.renderLinkButton() : nothing}
         </div>
