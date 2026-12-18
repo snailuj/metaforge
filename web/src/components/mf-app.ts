@@ -139,6 +139,9 @@ export class MfApp extends LitElement {
       position: relative;
       overflow: hidden;
       background: var(--colour-bg-primary, #1a1a2e);
+      /* The header's height until it is measured; mf-app then publishes the real
+         one, which grows when the search wraps. Everything under it is placed from it. */
+      --header-block-size: 3.5rem;
     }
 
     /* The header's middle column; the link control is placed from its end edge. */
@@ -332,7 +335,7 @@ export class MfApp extends LitElement {
 
     .rarity-filters {
       position: absolute;
-      top: calc(var(--space-md, 1rem) + 48px);
+      top: calc(var(--header-block-size) + var(--space-sm, 0.5rem));
       left: 50%;
       transform: translateX(-50%);
       display: flex;
@@ -342,7 +345,7 @@ export class MfApp extends LitElement {
 
     /* The Undo toast sits in the slot under the filters. */
     :host {
-      --recentre-slot-top: calc(var(--space-md, 1rem) + 84px);
+      --recentre-slot-top: calc(var(--header-block-size) + 2.75rem);
     }
 
     mf-undo-toast {
@@ -371,7 +374,7 @@ export class MfApp extends LitElement {
 
     .banner-container {
       position: absolute;
-      top: 0;
+      top: var(--header-block-size);
       left: 0;
       width: 100%;
       z-index: 40;
@@ -477,8 +480,29 @@ export class MfApp extends LitElement {
   // the bottom-corner controls sit above it.
   @state() private graphCover: { top: number; bottom: number } = { top: 0, bottom: 0 }
   private forestSheetObserver: ResizeObserver | null = null
+  private headerObserver: ResizeObserver | null = null
   private observedSheet: Element | null = null
   private handleResize = () => { this.viewportWidth = window.innerWidth }
+
+  protected firstUpdated(): void {
+    this.observeHeader()
+  }
+
+  /** The header grows when its search wraps (a narrow phone, a zoomed page);
+   *  what sits under it is placed from --header-block-size and moves with it. */
+  private observeHeader(): void {
+    const header = this.shadowRoot?.querySelector('mf-nav-header')
+    if (!header || this.headerObserver || typeof ResizeObserver === 'undefined') return
+    this.headerObserver = new ResizeObserver(this.syncHeaderHeight)
+    this.headerObserver.observe(header)
+  }
+
+  private syncHeaderHeight = (): void => {
+    const header = this.shadowRoot?.querySelector('mf-nav-header')
+    if (!header) return
+    this.style.setProperty('--header-block-size', `${Math.round(header.getBoundingClientRect().height)}px`)
+    this.syncForestSheetHeight() // on a phone the graph frames clear of the header
+  }
 
   protected updated(changed: PropertyValues): void {
     if (changed.has('progress')) this.releaseSettled()
@@ -525,6 +549,7 @@ export class MfApp extends LitElement {
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback()
+    if (this.hasUpdated) this.observeHeader() // connected again after a disconnect
     this.addEventListener('mf-reach-change', this.onReachChange) // a reach picker anywhere inside bubbles it here
     void graphLoaded.then(load => { if (!load.ok) this.graphFailed(load.error) })
     await initStrings()
@@ -546,6 +571,8 @@ export class MfApp extends LitElement {
     this.forestSheetObserver?.disconnect()
     this.forestSheetObserver = null
     this.observedSheet = null
+    this.headerObserver?.disconnect()
+    this.headerObserver = null
     window.removeEventListener('popstate', this.handlePopState)
     window.removeEventListener('hashchange', this.handleHashChange)
     window.removeEventListener('resize', this.handleResize)

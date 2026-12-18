@@ -20,11 +20,11 @@ export class MfForestPanel extends LitElement {
   static styles = css`
     :host {
       position: absolute;
-      top: calc(var(--space-md, 1rem) + 3.5rem);
+      top: calc(var(--header-block-size, 3.5rem) + var(--space-md, 1rem));
       inset-inline-end: var(--space-md, 1rem);
       width: min(23rem, calc(100% - 2 * var(--space-md, 1rem)));
       /* --progress-reserve: room mf-app keeps clear for the activity panel below. */
-      max-height: calc(100% - 3.5rem - 3 * var(--space-md, 1rem) - var(--progress-reserve, 0px));
+      max-height: calc(100% - var(--header-block-size, 3.5rem) - 3 * var(--space-md, 1rem) - var(--progress-reserve, 0px));
       z-index: 25;
       display: flex;
       background: var(--colour-panel-deep);

@@ -169,6 +169,7 @@ afterEach(() => {
   for (const el of mounted.splice(0)) el.remove()
   fakeHistory?.restore()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   ;(window as any).happyDOM.setViewport({ width: 1024, height: 768 })
   history.replaceState(null, '', '#')
 })
@@ -211,6 +212,55 @@ describe('mf-app header', () => {
     expect(header(el).current).toBe(true)
     await search(el, 'fire')
     expect(header(el).current).toBe(false)
+  })
+})
+
+describe('mf-app header height', () => {
+  // Rule: everything placed under the header moves down with it when it grows
+  // (a search that wraps on a narrow phone or a zoomed page), so nothing hides behind it.
+  it('publishes the header\'s real height, and the graph on a phone frames clear of it', async () => {
+    const observers: Array<{ cb: () => void; observed: Element[] }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      observed: Element[] = []
+      constructor(public cb: () => void) { observers.push(this) }
+      observe(el: Element) { this.observed.push(el) }
+      unobserve() {}
+      disconnect() { this.observed = [] }
+    })
+    ;(window as any).happyDOM.setViewport({ width: 390, height: 844 })
+    const el = await open()
+    const bar = header(el)
+    let height = 56
+    vi.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => ({ top: 0, bottom: height, height, left: 0, right: 390, width: 390, x: 0, y: 0, toJSON() {} }) as DOMRect)
+    const watcher = observers.find(o => o.observed.includes(bar))
+    expect(watcher).toBeDefined()
+    watcher!.cb()
+    await settle(el)
+    expect(el.style.getPropertyValue('--header-block-size')).toBe('56px')
+    const cover = () => (el.shadowRoot!.querySelector('mf-force-graph') as any).cover
+    expect(cover().top).toBe(56)
+
+    height = 90 // the search wrapped onto a second line
+    watcher!.cb()
+    await settle(el)
+    expect(el.style.getPropertyValue('--header-block-size')).toBe('90px')
+    expect(cover().top).toBe(90)
+  })
+
+  // Rule: what sits under the header is placed from its height, never from a fixed offset.
+  it('places the filters, the Undo slot, the alert and both side panels from the header height', async () => {
+    const { MfResultsPanel } = await import('./mf-results-panel')
+    const { MfForestPanel } = await import('./mf-forest-panel')
+    const cssOf = (c: { styles: unknown }) => (c.styles as { cssText: string }).cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+    const ruleBody = (css: string, sel: string) => [...css.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter(m => m[1].trim() === sel).map(m => m[2]).join(';')
+    const app = cssOf(MfApp)
+    expect(ruleBody(app, '.rarity-filters')).toMatch(/top:\s*calc\(var\(--header-block-size\)/)
+    expect(ruleBody(app, '.banner-container')).toMatch(/top:\s*var\(--header-block-size\)/)
+    expect(app).toMatch(/--recentre-slot-top:\s*calc\(var\(--header-block-size\)/)
+    expect(app).toMatch(/--header-block-size:\s*3\.5rem/) // the first frame, before the header is measured
+    expect(ruleBody(cssOf(MfResultsPanel), ':host')).toMatch(/top:\s*calc\(var\(--header-block-size, 3\.5rem\)/)
+    expect(ruleBody(cssOf(MfForestPanel), ':host')).toMatch(/top:\s*calc\(var\(--header-block-size, 3\.5rem\)/)
+    expect(ruleBody(cssOf(MfForestPanel), ':host')).toMatch(/max-height:\s*calc\(100% - var\(--header-block-size, 3\.5rem\)/)
   })
 })
 
