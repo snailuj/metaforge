@@ -15,6 +15,8 @@ vi.mock('@/api/client', async () => {
 
 // Import after mock setup
 import { MfSearchBar } from './mf-search-bar'
+import { initStrings, resetStrings } from '@/lib/strings'
+import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 
 const TEST_SUGGESTIONS: AutocompleteSuggestion[] = [
   { word: 'fire', definition: 'the event of something burning', sense_count: 21, rarity: 'common' },
@@ -431,6 +433,24 @@ describe('MfSearchBar', () => {
     vi.advanceTimersByTime(20)
     await el.updateComplete
     expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(0)
+  })
+
+  // Rule: the rings show the strings file's words once it loads, though they
+  // drew themselves before it did. The app passes the bar its own words then.
+  it("draws the rings' words again when the app passes the words of the loaded strings file", async () => {
+    resetStrings()
+    expect(rings()[0].getAttribute('aria-label')).toBe('reach-close') // before: the id
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve(ftl) }))
+    try {
+      await initStrings()
+      el.searchLabel = 'Search the thesaurus'
+      await el.updateComplete
+      await (picker() as unknown as { updateComplete: Promise<boolean> }).updateComplete
+      expect(rings().map(r => r.getAttribute('aria-label'))).toEqual(['Close words', 'Their neighbours', 'One step further'])
+    } finally {
+      vi.unstubAllGlobals()
+      resetStrings()
+    }
   })
 
   it('keeps the suggestions while focus stays in the input', async () => {

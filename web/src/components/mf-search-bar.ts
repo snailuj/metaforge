@@ -1,9 +1,10 @@
-import { LitElement, html, css, nothing } from 'lit'
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { autocompleteWord, type AutocompleteSuggestion } from '@/api/client'
 import { SUGGEST_MODE } from '@/config'
 import type { Reach } from '@/lib/settings'
 import './mf-reach-picker'
+import type { MfReachPicker } from './mf-reach-picker'
 
 const DEBOUNCE_MS = 200
 const MIN_SUGGEST_LENGTH = 3
@@ -163,6 +164,14 @@ export class MfSearchBar extends LitElement {
   connectedCallback(): void {
     super.connectedCallback()
     document.addEventListener('keydown', this.handleGlobalKeydown)
+  }
+
+  updated(changed: PropertyValues<this>): void {
+    // The app passes the bar new words when the strings file loads. The rings read
+    // that file themselves and drew before it loaded, so they draw again now.
+    if (changed.has('searchLabel') && changed.get('searchLabel') !== undefined) {
+      this.renderRoot.querySelector<MfReachPicker>('mf-reach-picker')?.requestUpdate()
+    }
   }
 
   disconnectedCallback(): void {
