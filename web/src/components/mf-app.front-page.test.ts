@@ -213,3 +213,181 @@ describe('mf-app header', () => {
     expect(header(el).current).toBe(false)
   })
 })
+
+describe('mf-app front page', () => {
+  type Start = (el: MfApp) => Promise<void>
+  const fromStates: Array<[string, string, Start, Start | null, (el: MfApp) => void]> = [
+    ['a graph with an opened word', '#', async el => {
+      await search(el, 'fire')
+      await click(el, 'blaze')
+    }, null, el => {
+      expect(central(el)).toBe('fire')
+      expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+      expect(ids(el)).toContain('b9')
+      expect(location.hash).toBe('#/word/fire?open=blaze')
+    }],
+    ['a search still on its way over a graph', '#', async el => {
+      await search(el, 'fire')
+      const gate = holdLookups()
+      gate.hold('water')
+      fire(searchBar(el), 'mf-search', { word: 'water' })
+      await turns(el)
+      expect((el as any).appState).toBe('loading')
+      ;(el as any).gate = gate
+    }, async el => { (el as any).gate.release() }, el => {
+      expect(central(el)).toBe('fire')
+      expect(location.hash).toBe('#/word/fire')
+    }],
+    ['a failed search over a graph', '#', async el => {
+      await search(el, 'fire')
+      vi.mocked(lookupWord).mockRejectedValueOnce(new ApiError('gone', 404))
+      await search(el, 'nosuch')
+      expect((el as any).appState).toBe('error')
+    }, null, el => {
+      expect(central(el)).toBe('fire')
+      expect((el as any).appState).toBe('ready')
+      expect(location.hash).toBe('#/word/fire')
+    }],
+    // A view still being rebuilt from a link is not kept half-built: Back replays the link whole.
+    ['a link still replaying', '#/word/fire?open=blaze,flame', async el => {
+      expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+      expect((el as any).replaying).toBe(true)
+    }, async el => { (el as any).gate.release() }, el => {
+      expect(expandedIds(el)).toEqual(['fire', 'blaze', 'flame'])
+      expect(location.hash).toBe('#/word/fire?open=blaze,flame')
+    }],
+  ]
+
+  // Rule: following the home link from any state shows the empty front page, and Back returns to the view left.
+  it.each(fromStates)('following the home link from %s shows the front page, and Back returns', async (_name, hash, start, release, expectBack) => {
+    const gate = holdLookups()
+    gate.hold('b9') // blaze's nearby word: a link replay waits on it before opening flame
+    const el = await open(hash, { wait: false })
+    if (hash === '#') gate.release()
+    ;(el as any).gate ??= gate
+    await start(el)
+    const entries = fakeHistory.entries.length
+    expect(header(el).current).toBe(false) // a clean baseline: not on the front page yet
+
+    await pressHome(el)
+    expectFrontPage(el)
+    expect(fakeHistory.entries.length).toBe(entries + 1) // the front page has its own entry
+
+    await release?.(el) // whatever was on its way lands late
+    await flush(el)
+    expectFrontPage(el)
+
+    gate.release()
+    await back(el)
+    expect((el as any).appState).toBe('ready')
+    expect(header(el).current).toBe(false)
+    expectBack(el)
+  })
+
+  // Rule: Back returns to the view left as it was, without looking anything up again; Forward returns to the front page.
+  it('restores the view left without new lookups, and Forward goes back to the front page', async () => {
+    const el = await open()
+    await search(el, 'fire')
+    await click(el, 'blaze')
+    await pressHome(el)
+    vi.mocked(lookupWord).mockClear()
+    await back(el)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+    expect(lookupWord).not.toHaveBeenCalled()
+    await forward(el)
+    expectFrontPage(el)
+    await back(el)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+    expect(lookupWord).not.toHaveBeenCalled()
+  })
+
+  // Rule: going to the front page stops everything still loading for the view left.
+  it('stops a forest being forged and the nearby words still loading', async () => {
+    let signal: AbortSignal | undefined
+    vi.mocked(streamForest).mockImplementation((_w, _h, _on, s) => { signal = s; return new Promise(() => {}) })
+    const gate = holdLookups()
+    gate.hold('flame') // the nearby words come in one request, so none of them lands
+    const el = await open()
+    fire(searchBar(el), 'mf-search', { word: 'fire' })
+    await turns(el)
+    expect(central(el)).toBe('fire')
+    fire(el.shadowRoot!.querySelector('mf-forest-panel'), 'mf-forest-event', { type: 'forge' })
+    await turns(el)
+    expect(signal?.aborted).toBe(false)
+    expect(isBusy((el as any).progress)).toBe(true)
+
+    await pressHome(el)
+    expectFrontPage(el)
+    expect(signal!.aborted).toBe(true)
+    gate.release()
+    await flush(el)
+    expectFrontPage(el) // the nearby words that land late are not drawn
+  })
+
+  // Rule: on the front page already, the link does nothing: no lookup, no history entry, no change.
+  it('does nothing when the front page already shows', async () => {
+    const el = await open()
+    expect((el as any).appState).toBe('idle')
+    const entries = fakeHistory.entries.length
+    await pressHome(el)
+    expect(fakeHistory.entries.length).toBe(entries)
+    expect(lookupWord).not.toHaveBeenCalled()
+    expect((el as any).appState).toBe('idle')
+
+    await search(el, 'fire')
+    await pressHome(el)
+    const afterFirst = fakeHistory.entries.length
+    await pressHome(el) // the same press again
+    expect(fakeHistory.entries.length).toBe(afterFirst)
+    expectFrontPage(el)
+  })
+
+  // Rule: a search started from the front page and abandoned leaves no extra entry behind.
+  it('goes back to the front page from a first search without adding an entry', async () => {
+    const gate = holdLookups()
+    gate.hold('fire')
+    const el = await open()
+    const entries = fakeHistory.entries.length
+    fire(searchBar(el), 'mf-search', { word: 'fire' })
+    await turns(el)
+    expect((el as any).appState).toBe('loading')
+    homeLink(el).click()
+    await turns(el)
+    gate.release()
+    await flush(el)
+    expect((el as any).appState).toBe('idle')
+    expect(data(el).nodes).toEqual([])
+    expect(searchBar(el).value).toBe('')
+    expect(fakeHistory.entries.length).toBe(entries)
+  })
+
+  // Rule: an address that means the front page, typed or reached by Back or Forward, shows it.
+  it.each(['#/', '#'])('shows the front page when the address is typed as %s', async typed => {
+    const el = await open()
+    await search(el, 'fire')
+    await click(el, 'blaze')
+    const entries = fakeHistory.entries.length
+    history.pushState(null, '', typed) // the browser's own entry for a typed address
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await flush(el)
+    expect((el as any).appState).toBe('idle')
+    expect(data(el).nodes).toEqual([])
+    expect(searchBar(el).value).toBe('')
+    expect(location.hash).toBe(typed === '#' ? '' : typed) // the app writes no address of its own
+    expect(fakeHistory.entries.length).toBe(entries + 1)
+    await back(el)
+    expect(expandedIds(el)).toEqual(['fire', 'blaze'])
+  })
+
+  // Rule: Back to the visit's first entry, which had no address, shows the front page; Forward brings the graph back.
+  it('shows the front page on Back to the first entry of the visit', async () => {
+    const el = await open('#')
+    await search(el, 'fire')
+    await back(el)
+    expect((el as any).appState).toBe('idle')
+    expect(data(el).nodes).toEqual([])
+    expect(searchBar(el).value).toBe('')
+    await forward(el)
+    expect(central(el)).toBe('fire')
+  })
+})

@@ -12,7 +12,7 @@ import { holdGraphEnabled, reachSetting, storeReach, type Reach } from '@/lib/se
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
-import { DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, buildLink, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
+import { DEFAULT_HIDDEN_RELATIONS, HOME_HASH, MAX_LINK_WORDS, buildLink, isHomeHash, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
 import type { ForestResponse, LookupResult } from '@/types/api'
@@ -556,7 +556,12 @@ export class MfApp extends LitElement {
 
   // The browser already made the entry (a typed URL, or Back to an entry the
   // app holds no view for), so the lookup takes it over rather than pushing.
+  // The front page's address (or none) shows the front page in that entry.
   private handleHashChange = () => {
+    if (isHomeHash(window.location.hash)) {
+      if (this.appState !== 'idle') this.goHome('keep')
+      return
+    }
     const link = parseLink(window.location.hash)
     if (!link || sameLink(link, this.currentLink())) return
     this.stopReplay('the address changed')
@@ -578,6 +583,50 @@ export class MfApp extends LitElement {
     }
     this.saveView()
     this.restoreView(id as string, snapshot)
+  }
+
+  /** The header's link to the front page. Already there, it does nothing. A
+   *  search or link still loading from the front page's own entry keeps that entry. */
+  private handleHome = (): void => {
+    if (this.appState === 'idle') {
+      console.debug('[mf-app] the front page is already showing')
+      return
+    }
+    this.goHome(isHomeHash(window.location.hash) ? 'keep' : 'push')
+  }
+
+  /** Show the empty front page. Whatever was loading or replaying for the view
+   *  left stops, and that view is kept so Back (or Forward) restores it. 'push'
+   *  gives the front page its own entry; 'keep' leaves the entry the browser made. */
+  private goHome(entry: 'push' | 'keep'): void {
+    // A view still being rebuilt from a link is not kept half-built: Back to its entry replays the link whole.
+    if (!this.replaying) this.saveView()
+    this.stopReplay('the front page')
+    ++this.lookupId // a lookup in flight belonged to the view being left
+    ++this.graphGen // so did every glimpse, opened word and home move
+    this.viewId = ''
+    this.viewWord = ''
+    this.currentWord = ''
+    this.result = null
+    this.thesaurusGraph = { nodes: [], links: [] }
+    this.expanded = new Map()
+    this.expanding = new Set()
+    this.unmerged = new Set()
+    this.glimpsed = new Map()
+    this.fillTargets = new Map()
+    this.thirdLevelAdded = new Map()
+    this.filling = new Set()
+    this.fillFailed = new Set()
+    this.lastClickedId = null
+    this.loadingIds = new Set()
+    this.errorMessage = ''
+    this.appState = 'idle'
+    this.undoToast?.hide()
+    this.dispatchForest({ type: 'word-committed', word: '' }) // aborts a forest being forged
+    this.reportProgress({ type: 'view-restored', keepForest: false }) // the activity log starts empty
+    this.recomposeGraph()
+    if (entry === 'push') history.pushState(null, '', HOME_HASH)
+    console.info('[mf-app] front page', { entry })
   }
 
   private saveView(): void {
@@ -1517,6 +1566,7 @@ export class MfApp extends LitElement {
         .name=${getString('nav-home')}
         .label=${getString('nav-home-label')}
         .current=${this.appState === 'idle'}
+        @mf-home=${this.handleHome}
       >
         <div class="search-container ${linkable ? 'has-link' : ''}">
           <mf-search-bar
