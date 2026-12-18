@@ -152,6 +152,13 @@ export class MfReachPicker extends LitElement {
   /** Put the words over the rings rather than under them (beside a word on the graph, away from it). */
   @property({ type: Boolean, reflect: true, attribute: 'caption-above' }) captionAbove = false
 
+  /** Ask the owner for a reach. The ring already chosen asks for nothing: choosing it again changes nothing. */
+  private choose(reach: Reach): void {
+    if (reach === this.reach) return
+    console.debug('[mf-reach-picker] chose', { reach, from: this.reach })
+    this.dispatchEvent(new CustomEvent('mf-reach-change', { detail: { reach }, bubbles: true, composed: true }))
+  }
+
   private renderRing(ring: (typeof RINGS)[number]) {
     const current = ring.reach === this.reach
     const name = ring.name()
@@ -164,6 +171,7 @@ export class MfReachPicker extends LitElement {
         aria-checked=${current ? 'true' : 'false'}
         aria-label=${name}
         tabindex=${current ? 0 : -1}
+        @click=${() => this.choose(ring.reach)}
       >
         <svg aria-hidden="true" viewBox="0 0 44 44" width="44" height="44">
           ${ring.reach === 1 ? svg`<circle class="dot" cx="22" cy="22" r="3.2" />` : nothing}

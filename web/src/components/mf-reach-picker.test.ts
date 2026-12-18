@@ -8,6 +8,7 @@ const RING_IDS = ['reach-close', 'reach-neighbours', 'reach-further']
 
 describe('MfReachPicker', () => {
   let el: MfReachPicker
+  let listening: AbortController
 
   const group = () => el.shadowRoot!.querySelector<HTMLElement>('[role="radiogroup"]')!
   const rings = () => [...el.shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
@@ -15,13 +16,18 @@ describe('MfReachPicker', () => {
 
   beforeEach(async () => {
     resetStrings()
+    listening = new AbortController()
     el = new MfReachPicker()
-    document.body.appendChild(el)
+    // Inside another element's shadow root, as both of its owners hold it.
+    const owner = document.createElement('div')
+    owner.attachShadow({ mode: 'open' }).appendChild(el)
+    document.body.appendChild(owner)
     await el.updateComplete
   })
 
   afterEach(() => {
-    el.remove()
+    listening.abort()
+    ;(el.getRootNode() as ShadowRoot).host.remove()
   })
 
   // Rule: the picker is one named radio group of three rings, and exactly the ring
@@ -56,6 +62,43 @@ describe('MfReachPicker', () => {
     })
     // Reached the state: the question and all three names are there to read.
     expect(new Set(words)).toEqual(ids)
+  })
+
+  /** Every mf-reach-change that leaves the picker's host, as it would reach an owner outside its shadow root. */
+  function heard(): number[] {
+    const got: number[] = []
+    document.body.addEventListener('mf-reach-change', e => got.push((e as CustomEvent<{ reach: number }>).detail.reach), { signal: listening.signal })
+    return got
+  }
+
+  // Rule: choosing a ring emits mf-reach-change with that ring's reach, and
+  // choosing the current ring emits nothing.
+  it('asks for the reach of the ring chosen, out past its own shadow root', async () => {
+    el.reach = 1
+    await el.updateComplete
+    const got = heard()
+    rings()[2].click()
+    rings()[1].click()
+    expect(got).toEqual([3, 2])
+  })
+
+  it('asks for nothing when the current ring is chosen again', async () => {
+    el.reach = 2
+    await el.updateComplete
+    const got = heard()
+    rings()[1].click()
+    rings()[1].click()
+    expect(got).toEqual([])
+    rings()[0].click() // the negative twin: another ring is heard
+    expect(got).toEqual([1])
+  })
+
+  it('shows the reach its owner holds, not the one it asked for', async () => {
+    el.reach = 2
+    await el.updateComplete
+    rings()[2].click()
+    await el.updateComplete
+    expect(checked()).toEqual(['reach-neighbours'])
   })
 
   it('lights the rings out to its reach and no further', async () => {
