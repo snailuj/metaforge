@@ -1849,6 +1849,58 @@ describe('Reach-Picker-Beside-The-Word', () => {
     expect(picker(m)!.classList.contains('shown')).toBe(true)
   })
 
+  // Rule: focus taken away with the picker by a lock comes back to it when it
+  // returns, unless the player has put focus somewhere since.
+  describe('focus across a lock', () => {
+    const ringFocused = (mm: Mounted) => mm.el.shadowRoot!.activeElement === picker(mm)
+      ? picker(mm)!.shadowRoot!.activeElement?.getAttribute('aria-label') ?? null
+      : null
+    async function lockAndReturn(during?: () => void): Promise<void> {
+      m!.el.pickerReach = null
+      await m!.el.updateComplete
+      expect(picker(m!)).toBeNull() // reached the state: the lock took the picker away
+      during?.()
+      m!.el.pickerReach = 3
+      await m!.el.updateComplete
+      await picker(m!)!.updateComplete
+      m!.frames.runUntilIdle()
+    }
+
+    it('gives focus back to the current ring when the picker returns', async () => {
+      await offer('blaze', 2)
+      await picker(m)!.updateComplete
+      rings(m)[1].focus()
+      expect(ringFocused(m)).toBe('reach-neighbours')
+      await lockAndReturn()
+      expect(ringFocused(m)).toBe('reach-further')
+    })
+
+    it('leaves focus where the player put it during the lock', async () => {
+      await offer('blaze', 2)
+      await picker(m)!.updateComplete
+      rings(m)[1].focus()
+      const elsewhere = document.createElement('button')
+      document.body.appendChild(elsewhere)
+      try {
+        await lockAndReturn(() => elsewhere.focus())
+        expect(document.activeElement).toBe(elsewhere)
+        expect(ringFocused(m)).toBeNull()
+      } finally {
+        elsewhere.remove()
+      }
+    })
+
+    it('does not take focus for a picker the player had left before the lock', async () => {
+      await offer('blaze', 2)
+      await picker(m)!.updateComplete
+      rings(m)[1].focus()
+      crown(m)!.focus() // left for the crown
+      crown(m)!.blur()
+      await lockAndReturn()
+      expect(ringFocused(m)).toBeNull()
+    })
+  })
+
   // Rule: a ring chosen beside the word asks the app, outside the graph, for that reach.
   it('lets a ring chosen beside the word ask for its reach outside the graph', async () => {
     await offer('blaze', 2)

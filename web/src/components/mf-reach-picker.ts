@@ -212,6 +212,11 @@ export class MfReachPicker extends LitElement {
     this.naming = false
   }
 
+  /** Focus the ring for the current reach, the group's one tab stop. */
+  focusChosen(): void {
+    this.renderRoot.querySelector<HTMLButtonElement>(`[data-reach="${this.reach}"]`)?.focus()
+  }
+
   /** Ask the owner for a reach. The ring already chosen asks for nothing: choosing it again changes nothing. */
   private choose(reach: Reach): void {
     if (reach === this.reach) return

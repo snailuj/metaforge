@@ -502,6 +502,10 @@ export class MfForceGraph extends LitElement {
   private homeShownAt = ''
   private reachPicker: MfReachPicker | null = null
   private pickerShownAt = ''
+  // Focus in the reach picker, last heard: a lock takes the picker away without
+  // the player moving focus, so focus is owed to it when it comes back.
+  private pickerHeldFocus = false
+  private pickerOwedFocus = false
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
   /** The first framing distance: where ghosts are faintest (ghost-fade.ts). */
@@ -1505,6 +1509,7 @@ export class MfForceGraph extends LitElement {
     if (picker !== this.reachPicker) {
       this.reachPicker = picker
       this.pickerShownAt = ''
+      this.pickerOwedFocus = picker !== null && this.pickerHeldFocus
     }
   }
 
@@ -1538,7 +1543,21 @@ export class MfForceGraph extends LitElement {
     picker.classList.toggle('shown', at !== '')
     if (at) picker.style.transform = at
     picker.captionAbove = spot?.above ?? false
+    if (at && this.pickerOwedFocus) this.returnPickerFocus(picker)
   }
+
+  /** Once the picker is back on screen; not if the player has put focus somewhere since. */
+  private returnPickerFocus(picker: MfReachPicker): void {
+    this.pickerOwedFocus = false
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    console.debug(`[${TAG}] focus back to the reach picker after the lock`)
+    picker.focusChosen()
+  }
+
+  private readonly onPickerFocusIn = (): void => { this.pickerHeldFocus = true }
+  // Focus that went somewhere is the player's move; focus that went nowhere was taken.
+  private readonly onPickerFocusOut = (e: FocusEvent): void => { if (e.relatedTarget) this.pickerHeldFocus = false }
 
   /** Re-read the ghosts' fades only when the camera or the layout moved. */
   private updateGhostFades(layoutStepped: boolean): void {
@@ -1609,7 +1628,8 @@ export class MfForceGraph extends LitElement {
           </button>`
         : nothing}
       ${offer && this.pickerReach !== null
-        ? html`<mf-reach-picker class="reach-beside" plate .reach=${this.pickerReach}></mf-reach-picker>`
+        ? html`<mf-reach-picker class="reach-beside" plate .reach=${this.pickerReach}
+            @focusin=${this.onPickerFocusIn} @focusout=${this.onPickerFocusOut}></mf-reach-picker>`
         : nothing}
     `
   }
