@@ -416,14 +416,16 @@ export class MfForestPanel extends LitElement {
       /* The grip is thin; the button round it is a full touch target. It
          overlaps the title row's middle, which holds nothing to press. */
       .sheet-handle {
-        display: block;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
         position: absolute;
         inset-block-start: 0;
         inset-inline: 0;
         margin-inline: auto;
         inline-size: 4rem;
         block-size: 2.75rem;
-        padding: 0;
+        padding: 0.375rem 0 0;
         background: transparent;
         border: none;
         cursor: grab;
@@ -433,15 +435,11 @@ export class MfForestPanel extends LitElement {
       .sheet-handle:focus-visible { outline-offset: -2px; }
 
       .grip {
-        display: block;
-        margin: 0.375rem auto 0;
         inline-size: 2.25rem;
         block-size: 0.25rem;
         border-radius: 0.125rem;
-        background: var(--colour-forest-branch-dim);
+        background: var(--colour-forest-branch);
       }
-
-      .sheet-handle:hover .grip { background: var(--colour-forest-branch); }
 
       .title-row {
         touch-action: none;
@@ -596,11 +594,6 @@ export class MfForestPanel extends LitElement {
     const from = e.target as Element
     if (this.drag || !e.isPrimary || e.button !== 0 || !from.closest('.sheet-handle, .title-row')) return
     if (from.closest('.sheet-toggle') || this.hasAttribute('sliding') || !window.matchMedia?.(PHONE_QUERY).matches) return
-    try {
-      (e.currentTarget as Element).setPointerCapture(e.pointerId)
-    } catch (err) {
-      console.debug('[forest-panel] no pointer capture for the sheet drag', err)
-    }
     this.drag = { pointerId: e.pointerId, startY: e.clientY, from: this.sheet, samples: [{ t: performance.now(), y: e.clientY }], heights: null }
   }
 
@@ -609,6 +602,12 @@ export class MfForestPanel extends LitElement {
     if (!drag || e.pointerId !== drag.pointerId) return
     if (!drag.heights) {
       if (Math.abs(drag.startY - e.clientY) < TAP_SLOP_PX) return
+      // Captured only now: a tap keeps the browser's click on the button pressed.
+      try {
+        (e.currentTarget as Element).setPointerCapture(e.pointerId)
+      } catch (err) {
+        console.debug('[forest-panel] no pointer capture for the sheet drag', err)
+      }
       drag.heights = this.measureHeights()
       this.setAttribute('dragging', '')
       console.debug('[forest-panel] sheet drag', { from: drag.from, heights: drag.heights })

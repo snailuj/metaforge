@@ -697,6 +697,21 @@ describe('MfForestPanel', () => {
       expect(sheet()).toBe('min') // the next press works
     })
 
+    // Rule: a press that stays a tap never captures the pointer, so the browser
+    // clicks the button that was pressed; only a drag captures it.
+    it('captures the pointer for a drag, never for a tap', async () => {
+      const capture = vi.spyOn(HTMLElement.prototype, 'setPointerCapture').mockImplementation(() => {})
+      await render(start())
+      pointer(handle(), 'pointerdown', 20, 0)
+      pointer(handle(), 'pointermove', 23, 10)
+      pointer(handle(), 'pointerup', 23, 20)
+      expect(capture).not.toHaveBeenCalled()
+      pointer(handle(), 'pointerdown', 20, 100)
+      pointer(handle(), 'pointermove', 60, 110)
+      expect(capture).toHaveBeenCalledTimes(1)
+      pointer(handle(), 'pointerup', 60, 400)
+    })
+
     it('a cancelled drag puts the sheet back where it was', async () => {
       await render(start())
       pointer(titleRow(), 'pointerdown', 700, 0)
