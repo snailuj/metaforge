@@ -5,12 +5,27 @@ import type { ForestEndpoint, ForestResponse } from '@/types/api'
 import { LIVE_SCORE, pathKey, pathTarget, type ForestTarget } from '@/graph/forest'
 import { MAX_HOPS, MIN_HOPS, canBrowse, inFlight, initialForestState, sameTarget, type ForestEvent, type ForestState } from '@/forest/state'
 import { displayLine } from '@/forest/line'
-import type { SheetState } from '@/forest/sheet'
+import { clampSheetHeight, releaseVelocity, snapSheet, type DragSample, type SheetHeights, type SheetState } from '@/forest/sheet'
 
 const HOP_OPTIONS = Array.from({ length: MAX_HOPS - MIN_HOPS + 1 }, (_, i) => MIN_HOPS + i)
 
 // What a minimised sheet hides: focus on any of it moves to the handle.
 const HIDDEN_WHEN_MINIMISED = '.controls *, .saved *, .on-graph, .on-graph *, .sheet-toggle, .body *'
+
+// The phone layout's breakpoint, as in the styles below.
+const PHONE_QUERY = '(max-width: 768px)'
+// A press that moves less than this is a tap, so the handle's click still works.
+const TAP_SLOP_PX = 6
+// Enough recent pointer samples to cover releaseVelocity's window at 120 Hz.
+const MAX_DRAG_SAMPLES = 32
+
+interface SheetDrag {
+  pointerId: number
+  startY: number
+  from: SheetState
+  samples: DragSample[]
+  heights: SheetHeights | null  // measured once the press becomes a drag
+}
 
 /**
  * The metaphor forest panel: the accessible surface for the forest. Every graph
@@ -438,6 +453,14 @@ export class MfForestPanel extends LitElement {
         font-size: 0.8rem;
       }
 
+      /* While dragged the sheet shows everything it could, clipped to the
+         height the finger sets (inline, border-box, as measured). */
+      :host([dragging]) {
+        box-sizing: border-box;
+        max-height: none;
+        overflow: hidden;
+      }
+
       :host(:not([sheet-open]):not([dragging])) .body[data-has-list] { display: none; }
 
       /* Minimised: one row of heading and status, or two if the status is long. */
@@ -477,6 +500,9 @@ export class MfForestPanel extends LitElement {
     if (open) this.sheet = 'open'
     else if (this.sheet === 'open') this.sheet = 'bar'
   }
+
+  private drag: SheetDrag | null = null
+  private swallowClick = false
 
   private focusPrimaryAfterUpdate = false
   private focusHeadingAfterUpdate = false
@@ -550,12 +576,85 @@ export class MfForestPanel extends LitElement {
 
   /** Minimise, or go back to the height the sheet had before. */
   private onHandle(): void {
+    if (this.swallowClick) return
     if (this.sheet === 'min') {
       this.sheet = this.restoreTo
     } else {
       this.restoreTo = this.sheet
       this.sheet = 'min'
     }
+  }
+
+  /** A press on the handle or title row, on a phone, may become a drag. */
+  private onDragStart(e: PointerEvent): void {
+    const from = e.target as Element
+    if (this.drag || !e.isPrimary || e.button !== 0 || !from.closest('.sheet-handle, .title-row')) return
+    if (from.closest('.sheet-toggle') || !window.matchMedia?.(PHONE_QUERY).matches) return
+    try {
+      (e.currentTarget as Element).setPointerCapture(e.pointerId)
+    } catch (err) {
+      console.debug('[forest-panel] no pointer capture for the sheet drag', err)
+    }
+    this.drag = { pointerId: e.pointerId, startY: e.clientY, from: this.sheet, samples: [{ t: performance.now(), y: e.clientY }], heights: null }
+  }
+
+  private onDragMove(e: PointerEvent): void {
+    const drag = this.drag
+    if (!drag || e.pointerId !== drag.pointerId) return
+    if (!drag.heights) {
+      if (Math.abs(drag.startY - e.clientY) < TAP_SLOP_PX) return
+      drag.heights = this.measureHeights()
+      this.setAttribute('dragging', '')
+      console.debug('[forest-panel] sheet drag', { from: drag.from, heights: drag.heights })
+    }
+    drag.samples.push({ t: performance.now(), y: e.clientY })
+    if (drag.samples.length > MAX_DRAG_SAMPLES) drag.samples.shift()
+    this.style.height = `${this.dragHeight(drag, e.clientY)}px`
+  }
+
+  /** Release snaps to a height; a cancelled drag goes back to where it started. */
+  private onDragEnd(e: PointerEvent): void {
+    const drag = this.drag
+    if (!drag || e.pointerId !== drag.pointerId) return
+    this.drag = null
+    if (!drag.heights) return // a tap: the handle's own click does the rest
+    // A mouse drag that ends on the handle also clicks it; that click is no press.
+    this.swallowClick = true
+    setTimeout(() => { this.swallowClick = false })
+    let to = drag.from
+    if (e.type === 'pointerup') {
+      drag.samples.push({ t: performance.now(), y: e.clientY })
+      to = snapSheet(drag.heights, this.dragHeight(drag, e.clientY), releaseVelocity(drag.samples))
+    }
+    console.debug('[forest-panel] sheet released', { from: drag.from, to, cancelled: e.type !== 'pointerup' })
+    void this.settleSheet(to, drag.from)
+  }
+
+  private dragHeight(drag: SheetDrag, y: number): number {
+    const heights = drag.heights!
+    return clampSheetHeight(heights, (heights[drag.from] ?? heights.bar) + drag.startY - y)
+  }
+
+  private async settleSheet(to: SheetState, from: SheetState): Promise<void> {
+    if (to === 'min' && from !== 'min') this.restoreTo = from
+    this.sheet = to
+    await this.updateComplete
+    this.style.removeProperty('height')
+    this.removeAttribute('dragging')
+    this.dispatchEvent(new CustomEvent('mf-forest-sheet-settle', { bubbles: true, composed: true }))
+  }
+
+  /** Each height the sheet can rest at now, measured by laying it out in that
+   *  state: a few forced layouts, once per drag. Open only with a list. */
+  private measureHeights(): SheetHeights {
+    const layOut = (state: SheetState) => {
+      this.toggleAttribute('sheet-open', state === 'open')
+      this.toggleAttribute('sheet-minimised', state === 'min')
+      return this.getBoundingClientRect().height
+    }
+    const heights = { min: layOut('min'), bar: layOut('bar'), open: this.forestResponse(this.state) ? layOut('open') : null }
+    layOut(this.sheet)
+    return heights
   }
 
   private onKeydown(e: KeyboardEvent): void {
@@ -708,7 +807,13 @@ export class MfForestPanel extends LitElement {
 
     return html`
       <section aria-labelledby="forest-heading" @keydown=${this.onKeydown}>
-      <div class="head">
+      <div
+        class="head"
+        @pointerdown=${this.onDragStart}
+        @pointermove=${this.onDragMove}
+        @pointerup=${this.onDragEnd}
+        @pointercancel=${this.onDragEnd}
+      >
         ${this.renderHandle()}
         <div class="title-row">
           <h2 id="forest-heading" tabindex="-1">${getString('forest-heading')}</h2>

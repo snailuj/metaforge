@@ -569,6 +569,164 @@ describe('MfForestPanel', () => {
     })
   })
 
+  describe('phone sheet: drag', () => {
+    type Device = { setViewport(v: { width: number; height: number }): void; settings: { device: { prefersReducedMotion: string } } }
+    const device = () => (window as unknown as { happyDOM: Device }).happyDOM
+    let now = 0
+    let settles = 0
+
+    beforeEach(() => {
+      device().setViewport({ width: 390, height: 844 })
+      device().settings.device.prefersReducedMotion = 'reduce'
+      now = 0
+      settles = 0
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+      el.addEventListener('mf-forest-sheet-settle', () => { settles++ })
+      // The heights a phone lays each state out at.
+      el.getBoundingClientRect = () => ({ height: el.hasAttribute('sheet-minimised') ? 56 : el.hasAttribute('sheet-open') ? 600 : 200 }) as DOMRect
+    })
+
+    afterEach(() => {
+      device().setViewport({ width: 1024, height: 768 })
+      device().settings.device.prefersReducedMotion = 'no-preference'
+      vi.restoreAllMocks()
+    })
+
+    const pointer = (target: Element, type: string, y: number, at: number) => {
+      now = at
+      target.dispatchEvent(new PointerEvent(type, { clientY: y, pointerId: 1, isPrimary: true, button: 0, bubbles: true, composed: true }))
+    }
+    const titleRow = () => $('.title-row')!
+    const handle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-handle"]')!
+    const toggle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-toggle"]')!
+    const press = async (b: HTMLButtonElement) => { b.click(); await el.updateComplete }
+    const tick = () => new Promise(r => setTimeout(r, 0))
+    const sheet = () => el.hasAttribute('sheet-minimised') ? 'min' : el.hasAttribute('sheet-open') ? 'open' : 'bar'
+    const dragging = () => el.hasAttribute('dragging')
+
+    // Rule: a slow drag follows the finger between Minimised and the tallest height, then rests on the nearest height, once.
+    it('a slow drag follows the finger within the heights and settles on the nearest', async () => {
+      await render(loading())
+      await render(shown())
+      await press(toggle())
+      expect(sheet()).toBe('bar')
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 697, 10)
+      expect(dragging()).toBe(false) // under the slop, still a tap
+      pointer(titleRow(), 'pointermove', 690, 20)
+      expect(dragging()).toBe(true)
+      expect(el.style.height).toBe('210px')
+      pointer(titleRow(), 'pointermove', 0, 300)
+      expect(el.style.height).toBe('600px')
+      pointer(titleRow(), 'pointermove', 900, 600)
+      expect(el.style.height).toBe('56px')
+      pointer(titleRow(), 'pointermove', 350, 900)
+      expect(el.style.height).toBe('550px')
+      expect(settles).toBe(0)
+      pointer(titleRow(), 'pointerup', 350, 1200)
+      await tick()
+      expect([sheet(), dragging(), el.style.height, settles]).toEqual(['open', false, '', 1])
+    })
+
+    // Rule: a quick flick moves one height in its direction; the same move made slowly does not.
+    it('a flick moves one height in its direction', async () => {
+      await render(loading())
+      await render(shown())
+      await press(toggle())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 690, 10)
+      pointer(titleRow(), 'pointerup', 680, 20)
+      await tick()
+      expect(sheet()).toBe('open')
+      await press(toggle())
+      pointer(titleRow(), 'pointerdown', 300, 1000)
+      pointer(titleRow(), 'pointermove', 310, 1010)
+      pointer(titleRow(), 'pointerup', 320, 1020)
+      await tick()
+      expect(sheet()).toBe('min')
+      await press(handle())
+      expect(sheet()).toBe('bar')
+      pointer(titleRow(), 'pointerdown', 700, 2000)
+      pointer(titleRow(), 'pointermove', 680, 2200)
+      pointer(titleRow(), 'pointerup', 680, 2400)
+      await tick()
+      expect(sheet()).toBe('bar')
+    })
+
+    // Rule: without a list there is no Open: a drag up stops at Bar.
+    it('without a list, a drag up stops at Bar', async () => {
+      await render(start())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 100, 300)
+      expect(el.style.height).toBe('200px')
+      pointer(titleRow(), 'pointerup', 100, 600)
+      await tick()
+      expect(sheet()).toBe('bar')
+    })
+
+    // Rule: dragged to Minimised, the handle brings back the height the drag started from.
+    it('a drag down to Minimised remembers where it came from', async () => {
+      await render(loading())
+      await render(shown())
+      pointer(titleRow(), 'pointerdown', 300, 0)
+      pointer(titleRow(), 'pointermove', 800, 300)
+      pointer(titleRow(), 'pointerup', 800, 600)
+      await tick()
+      expect(sheet()).toBe('min')
+      await press(handle())
+      expect(sheet()).toBe('open')
+    })
+
+    // Rule: a tap on the handle is a press; a drag that starts on it is not also a press.
+    it('a tap on the handle presses it, and a drag from it does not', async () => {
+      await render(start())
+      pointer(handle(), 'pointerdown', 20, 0)
+      pointer(handle(), 'pointermove', 23, 10)
+      pointer(handle(), 'pointerup', 23, 20)
+      expect([dragging(), settles]).toEqual([false, 0])
+      await press(handle()) // the click the tap makes
+      expect(sheet()).toBe('min')
+      pointer(handle(), 'pointerdown', 800, 100)
+      pointer(handle(), 'pointermove', 700, 400)
+      expect(dragging()).toBe(true)
+      pointer(handle(), 'pointerup', 700, 700)
+      handle().click() // the click a mouse drag ends with
+      await tick()
+      expect(sheet()).toBe('bar')
+      await press(handle())
+      expect(sheet()).toBe('min') // the next press works
+    })
+
+    it('a cancelled drag puts the sheet back where it was', async () => {
+      await render(start())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 600, 50)
+      expect(dragging()).toBe(true)
+      pointer(titleRow(), 'pointercancel', 600, 60)
+      await tick()
+      expect([sheet(), dragging(), el.style.height, settles]).toEqual(['bar', false, '', 1])
+    })
+
+    // Rule: only the handle and title row drag, and only on a phone.
+    it('the list button does not drag, and nothing drags on a desktop', async () => {
+      await render(loading())
+      await render(shown())
+      pointer(toggle(), 'pointerdown', 700, 0)
+      pointer(toggle(), 'pointermove', 500, 10)
+      expect(dragging()).toBe(false)
+      pointer(toggle(), 'pointerup', 500, 20)
+      device().setViewport({ width: 1024, height: 768 })
+      pointer(titleRow(), 'pointerdown', 700, 100)
+      pointer(titleRow(), 'pointermove', 500, 110)
+      expect(dragging()).toBe(false)
+      pointer(titleRow(), 'pointerup', 500, 120)
+      device().setViewport({ width: 390, height: 844 })
+      pointer(titleRow(), 'pointerdown', 700, 200)
+      pointer(titleRow(), 'pointermove', 500, 210)
+      expect(dragging()).toBe(true) // baseline: the same drag on a phone
+    })
+  })
+
   describe('streaming', () => {
     type StreamEvent = Extract<ForestEvent, { type: 'stream' }>['event']
     const stream = (s: ForestState, ...evs: StreamEvent[]) =>
