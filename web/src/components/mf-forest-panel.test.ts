@@ -3,7 +3,7 @@ import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 import type { ForestResponse } from '@/types/api'
 import patience from '@/fixtures/forest-patience.json'
 import { initStrings } from '@/lib/strings'
-import { initialForestState, reduceForest, type ForestEvent, type ForestState } from '@/forest/state'
+import { initialForestState, reduceForest, reduceForestApp, type ForestEvent, type ForestState } from '@/forest/state'
 import { MfForestPanel } from './mf-forest-panel'
 import { pathKey, pathTarget } from '@/graph/forest'
 const key = (id: string) => pathKey(forest.endpoints.find(e => e.id === id)!)
@@ -459,13 +459,16 @@ describe('MfForestPanel', () => {
     const hidden = ['.controls', '[data-testid="forest-saved"]', '.on-graph', '[data-testid="forest-sheet-toggle"]', '[data-testid="forest-body"]']
     const withSavedList = () => reduceForest(shown(), { type: 'saved-loaded', word: 'patience', maxHops: shown().maxHops, forests: [{ ...forest }, { ...forest }] })
 
-    it('in Bar, shows the heading, status, controls, saved forests, checkbox and list button', async () => {
+    it('open, shows the heading, status, controls, saved forests, checkbox, list button and list', async () => {
+      await render(loading())
       await render(withSavedList())
+      expect(el.hasAttribute('sheet-open')).toBe(true)
       expect(text($('[role="status"]'))).not.toBe('')
-      for (const sel of [...kept, ...hidden]) expect(visible(sel), `${sel} in Bar`).toBe(true)
+      for (const sel of [...kept, ...hidden]) expect(visible(sel), `${sel} open`).toBe(true)
     })
 
-    it('minimised, shows only the heading, status and handle', async () => {
+    it('minimised from Open, shows only the heading, status and handle', async () => {
+      await render(loading())
       await render(withSavedList())
       await press(handle())
       expect(text($('[role="status"]'))).not.toBe('')
@@ -499,6 +502,58 @@ describe('MfForestPanel', () => {
       await escape(primary())
       expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false]) // a second Escape: still Bar
       expect(events).toEqual([])
+    })
+
+    // Rule: only a forest you forged opens the list, and never from Minimised; the status still says what came.
+    it('a forest forged while minimised leaves it minimised, and the handle restores the height it had', async () => {
+      await render(loading())
+      await press(handle())
+      await render(shown())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      expect(text($('[role="status"]'))).toContain('Found 9 metaphors')
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+      // baseline: the same forest forged in Bar opens the list
+      await render(loading())
+      await render(shown())
+      expect(el.hasAttribute('sheet-open')).toBe(true)
+    })
+
+    it('a forest that arrives without a press leaves the height as it is', async () => {
+      const opened = reduceForestApp(start(), { type: 'opened', response: forest })
+      expect(opened.content.kind).toBe('forest')
+      await render(opened)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+      await press(handle())
+      const saved = reduceForest(opened, { type: 'saved-loaded', word: 'patience', maxHops: opened.maxHops, forests: [{ ...forest }, { ...forest }] })
+      await render(saved)
+      await render(run(saved, { type: 'browse', step: 1 }))
+      expect(text($('[role="status"]'))).toContain('Saved forest')
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+    })
+
+    it('a panel that first renders with a forest already there starts in Bar', async () => {
+      const fresh = new MfForestPanel()
+      fresh.state = shown()
+      document.body.appendChild(fresh)
+      await fresh.updateComplete
+      expect(fresh.shadowRoot!.querySelectorAll('[data-testid="forest-item"]')).toHaveLength(9)
+      expect([fresh.hasAttribute('sheet-minimised'), fresh.hasAttribute('sheet-open')]).toEqual([false, false])
+      fresh.remove()
+    })
+
+    // Rule: Open needs a list; when the word changes, an open sheet drops to Bar and a minimised one stays put.
+    it('a new word drops Open to Bar, and leaves Minimised minimised with Bar to come back to', async () => {
+      const newWord = run(shown(), { type: 'word-committed', word: 'fire' })
+      await withList()
+      await render(newWord)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+      await withList()
+      await press(handle())
+      await render(newWord)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
     })
 
     // Rule: a control that minimising hides never keeps focus; it goes to the handle.

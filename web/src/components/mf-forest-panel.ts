@@ -491,16 +491,21 @@ export class MfForestPanel extends LitElement {
     this.toggleAttribute('sheet-minimised', this.sheet === 'min')
   }
 
-  /** The sheet's height follows the forest: a new one opens the list, and none closes it. */
+  /** The sheet's height follows the forest: one you forged opens the list
+   *  (unless the sheet is minimised), and losing the list closes it. */
   private followForest(prev: ForestState | undefined): void {
     const response = this.forestResponse(this.state)
     // A stream's later snapshots and its final forest only add to the first,
     // so they never reopen a sheet the user closed.
     const sameStream = prev?.request.kind === 'streaming' && !!prev.request.snapshot && !!this.forestResponse(prev)
-    // Browsing swaps the forest in place: the sheet keeps whatever the user chose.
-    const browsed = this.state.notice === 'browsed'
-    if (response && response !== (prev && this.forestResponse(prev)) && !sameStream && !browsed) this.sheetOpen = true
-    if (!response) this.sheetOpen = false
+    // Only a forge you started is "forged": browsing and a link's forest arrive
+    // with nothing in flight, and the sheet keeps whatever the user chose.
+    const forged = !!prev && inFlight(prev) && !sameStream && response !== this.forestResponse(prev)
+    if (response && forged && this.sheet !== 'min') this.sheet = 'open'
+    if (!response) {
+      this.sheetOpen = false
+      this.restoreTo = 'bar'
+    }
   }
 
   private followFocus(prev: ForestState | undefined): void {
