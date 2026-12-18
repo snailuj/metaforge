@@ -9,13 +9,18 @@ import type { Reach } from '@/lib/settings'
 // and shows whatever reach its owner passes back. The state machine and the
 // UX floor record are in docs/designs/reach-picker.md.
 
-/** Each ring's level, its name (a literal id, so the strings audit can read it), and its mark in a 44 px box. */
-const RINGS: ReadonlyArray<{ reach: Reach; name: () => string; arc: string; beadX: number }> = [
+/**
+ * Each ring's level, its name (a literal id, so the strings audit can read it),
+ * and its marks in a 44 px box: the ring, the stretch of track that runs in to it
+ * from the ring before (drawn over the box before, where the space between them
+ * is), and where the bead sits when it is the current reach.
+ */
+const RINGS: ReadonlyArray<{ reach: Reach; name: () => string; arc: string; track: string | null; beadX: number }> = [
   // A whole ring round the dot: the word's own close words.
-  { reach: 1, name: () => getString('reach-close'), arc: 'M22 14a8 8 0 1 1 0 16a8 8 0 1 1 0 -16', beadX: 30 },
+  { reach: 1, name: () => getString('reach-close'), arc: 'M20 14a8 8 0 1 1 0 16a8 8 0 1 1 0 -16', track: null, beadX: 28 },
   // Wider arcs further out, as ripples spread from where a stone went in.
-  { reach: 2, name: () => getString('reach-neighbours'), arc: 'M16 11A13.1 13.1 0 0 1 16 33', beadX: 22 },
-  { reach: 3, name: () => getString('reach-further'), arc: 'M15.5 8A18.3 18.3 0 0 1 15.5 36', beadX: 22 },
+  { reach: 2, name: () => getString('reach-neighbours'), arc: 'M16 11A13.1 13.1 0 0 1 16 33', track: 'M-16 22H22', beadX: 22 },
+  { reach: 3, name: () => getString('reach-further'), arc: 'M15.5 8A18.3 18.3 0 0 1 15.5 36', track: 'M-22 22H22', beadX: 22 },
 ]
 
 /** The radio pattern's arrows: forward is Right or Down, back is Left or Up. Right and Left swap in right-to-left text. */
@@ -60,6 +65,17 @@ export class MfReachPicker extends LitElement {
     svg {
       display: block;
       overflow: visible;
+      /* A track drawn over the box before must not take that box's clicks. */
+      pointer-events: none;
+    }
+    .track {
+      fill: none;
+      stroke: var(--colour-accent-gold-dim);
+      stroke-width: 1;
+    }
+    .lit .track {
+      stroke: currentColor;
+      stroke-width: 1.5;
     }
     .arc {
       fill: none;
@@ -137,6 +153,10 @@ export class MfReachPicker extends LitElement {
       .rings:has(.ring:nth-child(3):hover) .ring:nth-child(-n + 2) .arc {
         stroke-dasharray: none;
       }
+      .ring:hover .track,
+      .rings:has(.ring:nth-child(3):hover) .ring:nth-child(2) .track {
+        stroke: currentColor;
+      }
       .rings:has(.ring:nth-child(1):hover) .ring:nth-child(n + 2),
       .rings:has(.ring:nth-child(2):hover) .ring:nth-child(3) {
         opacity: 0.45;
@@ -198,7 +218,8 @@ export class MfReachPicker extends LitElement {
         @click=${() => this.choose(ring.reach)}
       >
         <svg aria-hidden="true" viewBox="0 0 44 44" width="44" height="44">
-          ${ring.reach === 1 ? svg`<circle class="dot" cx="22" cy="22" r="3.2" />` : nothing}
+          ${ring.track ? svg`<path class="track" d=${ring.track} />` : nothing}
+          ${ring.reach === 1 ? svg`<circle class="dot" cx="20" cy="22" r="3.2" />` : nothing}
           <path class="arc" d=${ring.arc} />
           <circle class="bead" cx=${ring.beadX} cy="22" r="2.8" />
         </svg>
