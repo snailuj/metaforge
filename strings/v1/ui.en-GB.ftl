@@ -4,6 +4,9 @@ search-placeholder = Search for a word…
 search-aria-label = Search the thesaurus
 
 status-idle = Type a word to explore
+# The word-of-the-day line under it. Only the first part is the link.
+wotd-offer-link = Try it with { $word }
+wotd-offer-rest = , our word of the day.
 status-loading = Looking up…
 error-generic = Something went wrong. Please try again.
 
