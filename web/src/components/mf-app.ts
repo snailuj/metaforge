@@ -1,6 +1,6 @@
 import { LitElement, html, css, nothing, svg, type PropertyValues } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
-import { lookupWord, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError } from '@/api/client'
+import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError } from '@/api/client'
 import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, addedNodes, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
 import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
@@ -59,14 +59,17 @@ interface ViewSnapshot {
 /** A word owed a glimpse: how many lookups from the word the user searched or
  *  clicked it is (level 1 is that word's own synonyms), and which word that was. */
 interface FillEntry { level: number; origin: string }
+/** A word owed a glimpse, with the queue entry that owes it. */
+interface GlimpseJob { node: GraphNode; entry: FillEntry }
 type FillTargets = ReadonlyMap<string, FillEntry>
 
 // Views kept for Back/Forward; older entries fall back to a fresh lookup.
 const MAX_VIEWS = 50
 const UNDO_TOAST_MS = 6000
-// Second-level glimpses are one lookup each; a few at a time keeps the API and
-// the layout calm while they stream in.
-const MAX_GLIMPSE_LOOKUPS = 4
+// Every nearby word due a glimpse goes in one request (up to MAX_LOOKUP_WORDS
+// words); a couple of requests at a time keeps the API and the layout calm
+// while the waves stream in.
+const MAX_GLIMPSE_BATCHES = 2
 // Tuning constant, to be tuned after staging is timed: the most words the
 // level-2 glimpses of one search or click may add before its other level-2
 // words stop being looked up.
@@ -451,6 +454,9 @@ export class MfApp extends LitElement {
   @state() private reach: Reach = reachSetting()
   private filling = new Set<string>()
   private fillFailed = new Set<string>()
+  // Glimpse requests in flight, by the graph generation that sent them: a request
+  // sent before a new search keeps its own count and never holds a slot in the new graph.
+  private glimpseBatchesInFlight = new Map<number, number>()
   // Glimpses merge into thesaurusGraph at once but reach the graph in batches, so
   // a wave of them reheats the layout once. Any other recomposition carries them.
   private glimpseBatch = arrivalBatch(ARRIVAL_WINDOW_MS, () => this.recomposeGraph())
@@ -1038,26 +1044,40 @@ export class MfApp extends LitElement {
     graph.frameWords([clickedId, ...added])
   }
 
-  /** Start glimpses for owed words the graph shows, up to the lookup limit, and
-   *  tell the activity log how many more are waiting for a slot. */
+  /** Fetch the glimpses of every owed word the graph shows, in one request per
+   *  MAX_LOOKUP_WORDS words and while a request slot is free, and tell the
+   *  activity log how many more are waiting for one. */
   private pumpGlimpses(): void {
     if (this.fillTargets.size === 0) {
       this.reportProgress({ type: 'glimpses-waiting', n: 0 })
       return
     }
+    let due = this.dueGlimpses()
+    while (due.length > 0 && this.freeBatchSlots() > 0) {
+      void this.glimpseBatchOf(due.slice(0, MAX_LOOKUP_WORDS))
+      due = due.slice(MAX_LOOKUP_WORDS)
+    }
+    this.reportProgress({ type: 'glimpses-waiting', n: due.length })
+  }
+
+  /** The owed words that qualify now, in queue order. */
+  private dueGlimpses(): GlimpseJob[] {
     const reach = relationReach(this.thesaurusGraph, this.hiddenRelations)
     const byId = new Map(this.thesaurusGraph.nodes.map(n => [n.id, n]))
-    let waiting = 0
+    const due: GlimpseJob[] = []
     for (const [id, entry] of this.fillTargets) {
       if (entry.level >= this.reach || this.thirdLevelFull(entry)) continue // kept for if the reach is raised
       if (this.glimpsed.has(id) || this.expanded.has(id) || this.filling.has(id) || this.fillFailed.has(id)) continue
       if (reach && !reach.has(id)) continue // hidden: glimpsed if a toggle reveals it
       const node = byId.get(id)
       if (!node || this.hiddenRarities.has(node.rarity ?? 'unusual')) continue
-      if (this.filling.size < MAX_GLIMPSE_LOOKUPS) void this.glimpse(node, entry)
-      else waiting++
+      due.push({ node, entry })
     }
-    this.reportProgress({ type: 'glimpses-waiting', n: waiting })
+    return due
+  }
+
+  private freeBatchSlots(): number {
+    return MAX_GLIMPSE_BATCHES - (this.glimpseBatchesInFlight.get(this.graphGen) ?? 0)
   }
 
   /** Has this entry's search or click already filled its share of third-level words? */
@@ -1065,39 +1085,68 @@ export class MfApp extends LitElement {
     return entry.level === 2 && (this.thirdLevelAdded.get(entry.origin) ?? 0) >= this.thirdLevelCap
   }
 
-  private async glimpse(node: GraphNode, entry: FillEntry): Promise<void> {
+  /** Fetch a wave of glimpses in one request and merge them all in one pass. */
+  private async glimpseBatchOf(jobs: GlimpseJob[]): Promise<void> {
     const gen = this.graphGen
     let merged = false
-    this.filling.add(node.id)
-    this.reportProgress({ type: 'glimpse-started' })
-    const stopTimer = startTimer('glimpse')
+    this.glimpseBatchesInFlight.set(gen, (this.glimpseBatchesInFlight.get(gen) ?? 0) + 1)
+    for (const { node } of jobs) {
+      this.filling.add(node.id)
+      this.reportProgress({ type: 'glimpse-started' })
+    }
+    const stopTimer = startTimer('glimpse-batch')
     try {
-      const result = await lookupWord(node.word)
-      stopTimer({ word: node.word, stale: gen !== this.graphGen })
+      const { results } = await lookupWords(jobs.map(j => j.node.word))
+      stopTimer({ words: jobs.length, stale: gen !== this.graphGen })
       if (gen !== this.graphGen) return // stale — the graph was replaced meanwhile
-      // A click may have expanded it meanwhile; its lookup is still worth keeping.
-      const before = this.thesaurusGraph
-      if (!this.expanded.has(node.id)) this.thesaurusGraph = mergeGlimpse(before, node.id, result)
-      const added = addedNodes(before, this.thesaurusGraph)
-      this.glimpsed = new Map(this.glimpsed).set(node.id, result)
-      this.fillTargets = queueGlimpsed(this.fillTargets, node.id, entry, added)
-      if (entry.level === 2) {
-        this.thirdLevelAdded = new Map(this.thirdLevelAdded).set(entry.origin, (this.thirdLevelAdded.get(entry.origin) ?? 0) + added.length)
-      }
+      this.mergeGlimpseBatch(jobs, results)
       merged = true
-      this.reportProgress({ type: 'glimpse-done' })
     } catch (err) {
-      console.warn('[mf-app] glimpse failed', { nodeId: node.id, word: node.word }, err)
+      console.warn('[mf-app] glimpse failed', { words: jobs.length }, err)
       if (gen === this.graphGen) {
-        this.fillFailed.add(node.id)
-        this.reportProgress({ type: 'glimpse-failed' })
+        for (const { node } of jobs) {
+          this.fillFailed.add(node.id)
+          this.reportProgress({ type: 'glimpse-failed' })
+        }
       }
     } finally {
+      this.endGlimpseBatch(gen)
       if (gen === this.graphGen) {
-        this.filling.delete(node.id)
+        for (const { node } of jobs) this.filling.delete(node.id)
         this.pumpGlimpses()
         if (merged) this.glimpseBatch.arrive(this.filling.size > 0)
       }
+    }
+  }
+
+  private endGlimpseBatch(gen: number): void {
+    const left = (this.glimpseBatchesInFlight.get(gen) ?? 1) - 1
+    if (left > 0) this.glimpseBatchesInFlight.set(gen, left)
+    else this.glimpseBatchesInFlight.delete(gen)
+  }
+
+  /** Merge every result of a landed batch, in the order asked. A word the server
+   *  had no entry for is done with nothing: it is kept as an empty lookup, so it
+   *  is never asked again, not even after a view restored by Back. */
+  private mergeGlimpseBatch(jobs: readonly GlimpseJob[], results: readonly LookupResult[]): void {
+    const byWord = new Map(results.map(r => [r.word.trim().toLowerCase(), r]))
+    for (const { node, entry } of jobs) {
+      const result = byWord.get(node.word.trim().toLowerCase())
+      if (!result) console.debug('[mf-app] glimpse missing', { nodeId: node.id, word: node.word })
+      this.mergeOneGlimpse(node, entry, result ?? { word: node.word, senses: [] })
+      this.reportProgress({ type: 'glimpse-done' })
+    }
+  }
+
+  private mergeOneGlimpse(node: GraphNode, entry: FillEntry, result: LookupResult): void {
+    // A click may have expanded it meanwhile; its lookup is still worth keeping.
+    const before = this.thesaurusGraph
+    if (!this.expanded.has(node.id)) this.thesaurusGraph = mergeGlimpse(before, node.id, result)
+    const added = addedNodes(before, this.thesaurusGraph)
+    this.glimpsed = new Map(this.glimpsed).set(node.id, result)
+    this.fillTargets = queueGlimpsed(this.fillTargets, node.id, entry, added)
+    if (entry.level === 2) {
+      this.thirdLevelAdded = new Map(this.thirdLevelAdded).set(entry.origin, (this.thirdLevelAdded.get(entry.origin) ?? 0) + added.length)
     }
   }
 

@@ -4,21 +4,27 @@ import { it, expect, vi, afterEach } from 'vitest'
 // waits for it for ever: focusing the source word gives up once the load has
 // failed. Its own file, so the module fails here alone.
 
-vi.mock('@/api/client', () => ({
-  lookupWord: vi.fn(async () => ({
+vi.mock('@/api/client', async () => {
+  const { lookupsFrom } = await import('@/fixtures/lookups-from')
+  const lookupWord = vi.fn(async () => ({
     word: 'fire',
     senses: [{
       synset_id: '1', pos: 'noun', definition: 'combustion',
       synonyms: [{ word: 'blaze', synset_id: '1' }],
       relations: { hypernyms: [], hyponyms: [], similar: [], antonyms: [] },
     }],
-  })),
-  fetchForest: vi.fn(),
-  fetchSavedForests: vi.fn(async () => []),
-  streamForest: vi.fn(() => new Promise(() => {})),
-  ApiError: class ApiError extends Error {},
-  ForestError: class ForestError extends Error {},
-}))
+  }))
+  return {
+    lookupWord,
+    lookupWords: vi.fn(lookupsFrom(w => lookupWord(w))),
+    MAX_LOOKUP_WORDS: 100,
+    fetchForest: vi.fn(),
+    fetchSavedForests: vi.fn(async () => []),
+    streamForest: vi.fn(() => new Promise(() => {})),
+    ApiError: class ApiError extends Error {},
+    ForestError: class ForestError extends Error {},
+  }
+})
 
 vi.mock('@/lib/strings', () => ({
   initStrings: vi.fn().mockResolvedValue(undefined),

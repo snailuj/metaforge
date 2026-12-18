@@ -5,19 +5,26 @@ import type { LookupResult, ForestResponse } from '@/types/api'
 // graph on screen, and opening such a link rebuilds it without spending on a forest.
 // Its own file: the client, strings and graph element are mocked as in mf-app.test.ts.
 
-vi.mock('@/api/client', () => ({
-  lookupWord: vi.fn(),
-  fetchForest: vi.fn(),
-  fetchSavedForests: vi.fn(),
-  fetchSavedForest: vi.fn(),
-  streamForest: vi.fn(),
-  ApiError: class ApiError extends Error {
-    constructor(message: string, public status: number) { super(message) }
-  },
-  ForestError: class ForestError extends Error {
-    constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) { super(kind) }
-  },
-}))
+// lookupWords answers through lookupWord, so these tests stub one word at a time.
+vi.mock('@/api/client', async () => {
+  const { lookupsFrom } = await import('@/fixtures/lookups-from')
+  const lookupWord = vi.fn()
+  return {
+    lookupWord,
+    lookupWords: vi.fn(lookupsFrom(w => lookupWord(w))),
+    MAX_LOOKUP_WORDS: 100,
+    fetchForest: vi.fn(),
+    fetchSavedForests: vi.fn(),
+    fetchSavedForest: vi.fn(),
+    streamForest: vi.fn(),
+    ApiError: class ApiError extends Error {
+      constructor(message: string, public status: number) { super(message) }
+    },
+    ForestError: class ForestError extends Error {
+      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) { super(kind) }
+    },
+  }
+})
 
 vi.mock('@/lib/timing', () => ({ startTimer: () => () => {} }))
 
