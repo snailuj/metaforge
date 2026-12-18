@@ -1,12 +1,16 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
-import { customElement, property } from 'lit/decorators.js'
+import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
 import type { ForestEndpoint, ForestResponse } from '@/types/api'
 import { LIVE_SCORE, pathKey, pathTarget, type ForestTarget } from '@/graph/forest'
 import { MAX_HOPS, MIN_HOPS, canBrowse, inFlight, initialForestState, sameTarget, type ForestEvent, type ForestState } from '@/forest/state'
 import { displayLine } from '@/forest/line'
+import type { SheetState } from '@/forest/sheet'
 
 const HOP_OPTIONS = Array.from({ length: MAX_HOPS - MIN_HOPS + 1 }, (_, i) => MIN_HOPS + i)
+
+// What a minimised sheet hides: focus on any of it moves to the handle.
+const HIDDEN_WHEN_MINIMISED = '.controls *, .saved *, .on-graph, .on-graph *, .sheet-toggle, .body *'
 
 /**
  * The metaphor forest panel: the accessible surface for the forest. Every graph
@@ -208,7 +212,7 @@ export class MfForestPanel extends LitElement {
       color: var(--colour-text-secondary);
     }
 
-    .sheet-toggle { display: none; }
+    .sheet-toggle, .sheet-handle { display: none; }
 
     .body {
       flex: 1;
@@ -370,8 +374,8 @@ export class MfForestPanel extends LitElement {
       white-space: nowrap;
     }
 
-    /* Phone: a bottom sheet. The bar (heading, controls, status) is always
-       there, so Forge is one tap away; the list opens on demand. */
+    /* Phone: a bottom sheet in three heights. Minimised keeps the heading and
+       status; Bar adds the controls, so Forge is one tap away; Open adds the list. */
     @media (max-width: 768px) {
       :host {
         position: fixed;
@@ -386,10 +390,47 @@ export class MfForestPanel extends LitElement {
         padding-block-end: env(safe-area-inset-bottom, 0);
       }
 
-      .head { padding-block-start: var(--space-sm, 0.5rem); }
+      .head { padding-block-start: 0.75rem; }
+
+      /* The grip is thin; the button round it is a full touch target. It
+         overlaps the title row's middle, which holds nothing to press. */
+      .sheet-handle {
+        display: block;
+        position: absolute;
+        inset-block-start: 0;
+        inset-inline: 0;
+        margin-inline: auto;
+        inline-size: 4rem;
+        block-size: 2.75rem;
+        padding: 0;
+        background: transparent;
+        border: none;
+        cursor: grab;
+        touch-action: none;
+      }
+
+      .sheet-handle:focus-visible { outline-offset: -2px; }
+
+      .grip {
+        display: block;
+        margin: 0.375rem auto 0;
+        inline-size: 2.25rem;
+        block-size: 0.25rem;
+        border-radius: 0.125rem;
+        background: var(--colour-forest-branch-dim);
+      }
+
+      .sheet-handle:hover .grip { background: var(--colour-forest-branch); }
+
+      .title-row {
+        touch-action: none;
+        user-select: none;
+      }
 
       .sheet-toggle {
         display: inline-block;
+        position: relative;
+        z-index: 1; /* above the handle, should a long label reach under it */
         padding-inline: var(--space-md, 1rem);
         background: transparent;
         color: var(--colour-forest-branch);
@@ -397,21 +438,61 @@ export class MfForestPanel extends LitElement {
         font-size: 0.8rem;
       }
 
-      :host(:not([sheet-open])) .body[data-has-list] { display: none; }
+      :host(:not([sheet-open]):not([dragging])) .body[data-has-list] { display: none; }
+
+      /* Minimised: one row of heading and status, or two if the status is long. */
+      :host([sheet-minimised]:not([dragging])) .controls,
+      :host([sheet-minimised]:not([dragging])) .saved,
+      :host([sheet-minimised]:not([dragging])) .on-graph,
+      :host([sheet-minimised]:not([dragging])) .sheet-toggle,
+      :host([sheet-minimised]:not([dragging])) .body { display: none; }
+
+      :host([sheet-minimised]:not([dragging])) .head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: var(--space-md, 1rem);
+        padding-block-end: var(--space-sm, 0.5rem);
+      }
+
+      :host([sheet-minimised]:not([dragging])) .status {
+        flex: 1 1 auto;
+        margin-block-start: 0;
+      }
+
+      :host([sheet-minimised]:not([dragging])) .alert { flex: 1 1 100%; }
     }
   `
 
   @property({ attribute: false }) state: ForestState = initialForestState()
   @property({ attribute: false }) lit: ReadonlySet<string> | null = null
-  // Phone layout only; ignored by the desktop styles.
-  @property({ type: Boolean, reflect: true, attribute: 'sheet-open' }) sheetOpen = false
+  // Phone layout only; ignored by the desktop styles. Reflected as the
+  // sheet-open (Open) and sheet-minimised attributes.
+  @state() private sheet: SheetState = 'bar'
+  // The height a minimised sheet goes back to.
+  private restoreTo: Exclude<SheetState, 'min'> = 'bar'
+
+  get sheetOpen(): boolean { return this.sheet === 'open' }
+  set sheetOpen(open: boolean) {
+    if (open) this.sheet = 'open'
+    else if (this.sheet === 'open') this.sheet = 'bar'
+  }
 
   private focusPrimaryAfterUpdate = false
   private focusHeadingAfterUpdate = false
 
-  protected willUpdate(changed: PropertyValues<this>): void {
-    if (!changed.has('state')) return
-    const prev = changed.get('state') as ForestState | undefined
+  protected willUpdate(changed: PropertyValues): void {
+    if (changed.has('state')) {
+      const prev = changed.get('state') as ForestState | undefined
+      this.followForest(prev)
+      this.followFocus(prev)
+    }
+    this.toggleAttribute('sheet-open', this.sheet === 'open')
+    this.toggleAttribute('sheet-minimised', this.sheet === 'min')
+  }
+
+  /** The sheet's height follows the forest: a new one opens the list, and none closes it. */
+  private followForest(prev: ForestState | undefined): void {
     const response = this.forestResponse(this.state)
     // A stream's later snapshots and its final forest only add to the first,
     // so they never reopen a sheet the user closed.
@@ -420,6 +501,9 @@ export class MfForestPanel extends LitElement {
     const browsed = this.state.notice === 'browsed'
     if (response && response !== (prev && this.forestResponse(prev)) && !sameStream && !browsed) this.sheetOpen = true
     if (!response) this.sheetOpen = false
+  }
+
+  private followFocus(prev: ForestState | undefined): void {
     // The control that had focus is about to disappear.
     const active = this.shadowRoot?.activeElement
     if (prev && prev.word !== this.state.word && active) this.focusHeadingAfterUpdate = true
@@ -428,7 +512,10 @@ export class MfForestPanel extends LitElement {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: PropertyValues): void {
+    if (changed.has('sheet') && this.sheet === 'min' && this.shadowRoot!.activeElement?.matches(HIDDEN_WHEN_MINIMISED)) {
+      this.shadowRoot!.querySelector<HTMLElement>('[data-testid="forest-sheet-handle"]')?.focus()
+    }
     // Set after render: a select's value only sticks once its options exist.
     const select = this.shadowRoot!.querySelector<HTMLSelectElement>('#forest-steps')
     if (select) select.value = String(this.state.maxHops)
@@ -454,6 +541,16 @@ export class MfForestPanel extends LitElement {
     this.emit({ type: 'cancel' })
     // The prop update that removes Cancel may land after this handler.
     this.focusPrimaryAfterUpdate = true
+  }
+
+  /** Minimise, or go back to the height the sheet had before. */
+  private onHandle(): void {
+    if (this.sheet === 'min') {
+      this.sheet = this.restoreTo
+    } else {
+      this.restoreTo = this.sheet
+      this.sheet = 'min'
+    }
   }
 
   private onKeydown(e: KeyboardEvent): void {
@@ -535,6 +632,18 @@ export class MfForestPanel extends LitElement {
       </div>`
   }
 
+  /** The phone sheet's grab handle: press to minimise or restore. */
+  private renderHandle() {
+    const min = this.sheet === 'min'
+    return html`<button
+      class="sheet-handle"
+      data-testid="forest-sheet-handle"
+      aria-label=${min ? getString('forest-sheet-restore') : getString('forest-sheet-minimise')}
+      aria-expanded=${min ? 'false' : 'true'}
+      @click=${this.onHandle}
+    ><span class="grip" aria-hidden="true"></span></button>`
+  }
+
   private renderItem(e: ForestEndpoint) {
     const target = this.pathTarget(e)
     const pressed = sameTarget(this.state.selection, target)
@@ -595,6 +704,7 @@ export class MfForestPanel extends LitElement {
     return html`
       <section aria-labelledby="forest-heading" @keydown=${this.onKeydown}>
       <div class="head">
+        ${this.renderHandle()}
         <div class="title-row">
           <h2 id="forest-heading" tabindex="-1">${getString('forest-heading')}</h2>
           ${response

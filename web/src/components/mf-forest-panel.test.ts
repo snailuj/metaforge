@@ -408,6 +408,112 @@ describe('MfForestPanel', () => {
     })
   })
 
+  describe('phone sheet: minimise', () => {
+    const device = () => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM
+    beforeEach(() => device().setViewport({ width: 390, height: 844 }))
+    afterEach(() => device().setViewport({ width: 1024, height: 768 }))
+
+    const handle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-handle"]')!
+    const toggle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-toggle"]')!
+    const minimised = () => el.hasAttribute('sheet-minimised')
+    const visible = (sel: string) => { const node = $(sel); return !!node && getComputedStyle(node).display !== 'none' }
+    const press = async (b: HTMLButtonElement) => { b.click(); await el.updateComplete }
+    const escape = async (from: Element) => {
+      from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }))
+      await el.updateComplete
+    }
+    const withList = async () => { await render(loading()); await render(shown()) }
+
+    // Rule: the handle is a real button whose name and expanded state say what a press will do.
+    it('the handle minimises and restores, and says which it will do', async () => {
+      expect(handle().tagName).toBe('BUTTON')
+      expect(handle().getAttribute('aria-label')).toBe('Minimise forest panel')
+      expect(handle().getAttribute('aria-expanded')).toBe('true')
+      expect(minimised()).toBe(false)
+      await press(handle())
+      expect(minimised()).toBe(true)
+      expect(handle().getAttribute('aria-label')).toBe('Show forest panel')
+      expect(handle().getAttribute('aria-expanded')).toBe('false')
+      await press(handle())
+      expect(minimised()).toBe(false)
+      expect(el.hasAttribute('sheet-open')).toBe(false)
+    })
+
+    // Rule: tapping the handle again restores the height the sheet had before it was minimised.
+    it('restores an open sheet to Open, and a bar to Bar', async () => {
+      await withList()
+      expect(el.hasAttribute('sheet-open')).toBe(true)
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, true])
+      await press(toggle())
+      await press(handle())
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+    })
+
+    // Rule: Minimised keeps the heading, status, error and handle, and takes everything else out of view and the tab order.
+    // (Each test reads styles once: happy-dom keeps a shadow element's first computed style through later changes.)
+    const kept = ['h2', '[role="status"]', '[data-testid="forest-sheet-handle"]']
+    const hidden = ['.controls', '[data-testid="forest-saved"]', '.on-graph', '[data-testid="forest-sheet-toggle"]', '[data-testid="forest-body"]']
+    const withSavedList = () => reduceForest(shown(), { type: 'saved-loaded', word: 'patience', maxHops: shown().maxHops, forests: [{ ...forest }, { ...forest }] })
+
+    it('in Bar, shows the heading, status, controls, saved forests, checkbox and list button', async () => {
+      await render(withSavedList())
+      expect(text($('[role="status"]'))).not.toBe('')
+      for (const sel of [...kept, ...hidden]) expect(visible(sel), `${sel} in Bar`).toBe(true)
+    })
+
+    it('minimised, shows only the heading, status and handle', async () => {
+      await render(withSavedList())
+      await press(handle())
+      expect(text($('[role="status"]'))).not.toBe('')
+      for (const sel of kept) expect(visible(sel), `${sel} minimised`).toBe(true)
+      for (const sel of hidden) expect(visible(sel), `${sel} minimised`).toBe(false)
+    })
+
+    it('minimised, still shows an error', async () => {
+      await render(failed(run(shown(), { type: 'forge' }), 'timeout'))
+      await press(handle())
+      expect(minimised()).toBe(true)
+      // Text only: happy-dom matches :empty on any element without child elements, so it reports every alert hidden.
+      expect(text($('[role="alert"]'))).toContain('took too long')
+    })
+
+    it('hides the handle on a desktop', async () => {
+      device().setViewport({ width: 1024, height: 768 })
+      expect($('[data-testid="forest-sheet-handle"]')).not.toBeNull()
+      expect(visible('[data-testid="forest-sheet-handle"]')).toBe(false)
+    })
+
+    // Rule: Escape only ever closes the list; with no list open it does nothing.
+    it('Escape does nothing while minimised or in Bar', async () => {
+      await withList()
+      await press(handle())
+      await escape($('h2')!)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      await press(handle())
+      await escape(primary())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false]) // closed the list
+      await escape(primary())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false]) // a second Escape: still Bar
+      expect(events).toEqual([])
+    })
+
+    // Rule: a control that minimising hides never keeps focus; it goes to the handle.
+    it('moves focus from a control it hides to the handle', async () => {
+      await withList()
+      $<HTMLHeadingElement>('h2')!.focus()
+      await press(handle())
+      expect(el.shadowRoot!.activeElement).toBe($('h2')) // the heading stays, so focus stays
+      await press(handle())
+      primary().focus()
+      await press(handle())
+      expect(el.shadowRoot!.activeElement).toBe(handle())
+    })
+  })
+
   describe('streaming', () => {
     type StreamEvent = Extract<ForestEvent, { type: 'stream' }>['event']
     const stream = (s: ForestState, ...evs: StreamEvent[]) =>

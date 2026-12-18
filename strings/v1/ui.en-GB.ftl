@@ -149,6 +149,8 @@ forest-sheet-show = { $n ->
    *[other] Show { $n } metaphors
   }
 forest-sheet-hide = Hide metaphors
+forest-sheet-minimise = Minimise forest panel
+forest-sheet-restore = Show forest panel
 forest-lookup-missing = “{ $word }” isn’t in the thesaurus. Your forest is unchanged.
 
 ## Source link (bottom left, browse mode)
