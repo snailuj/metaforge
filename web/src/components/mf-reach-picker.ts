@@ -61,7 +61,8 @@ export class MfReachPicker extends LitElement {
       z-index: -1;
       border: 1px solid var(--colour-accent-gold-dim);
       border-radius: 999px;
-      background: var(--colour-panel-deep);
+      /* Opaque, so a word it covers is hidden rather than showing through the rings. */
+      background: var(--colour-bg-secondary);
     }
     .ring {
       position: static;
