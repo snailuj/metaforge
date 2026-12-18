@@ -664,6 +664,19 @@ describe('MfForestPanel', () => {
       expect(sheet()).toBe('bar')
     })
 
+    it('a list that goes during a drag leaves no Open to land on', async () => {
+      await render(loading())
+      await render(shown())
+      await press(toggle())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 200, 300)
+      expect(el.style.height).toBe('600px')
+      await render(run(shown(), { type: 'word-committed', word: 'fire' }))
+      pointer(titleRow(), 'pointerup', 200, 600)
+      await tick()
+      expect(sheet()).toBe('bar')
+    })
+
     // Rule: dragged to Minimised, the handle brings back the height the drag started from.
     it('a drag down to Minimised remembers where it came from', async () => {
       await render(loading())

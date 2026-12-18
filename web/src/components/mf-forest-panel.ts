@@ -657,6 +657,8 @@ export class MfForestPanel extends LitElement {
   }
 
   private async settleSheet(to: SheetState, from: SheetState): Promise<void> {
+    // The list may have gone while the sheet moved; Open needs one.
+    if (to === 'open' && !this.forestResponse(this.state)) to = 'bar'
     if (to === 'min' && from !== 'min') this.restoreTo = from
     this.sheet = to
     await this.updateComplete
