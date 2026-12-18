@@ -1,7 +1,7 @@
 import { LitElement, html, css, nothing, svg, type PropertyValues } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError } from '@/api/client'
-import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, addedNodes, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
+import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, MAX_WORDS_PER_GLIMPSE, addedNodes, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
 import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
@@ -116,6 +116,13 @@ function queueGlimpsed(targets: FillTargets, done: string, entry: FillEntry, add
 
 function streamPaths(s: ForestState): Readonly<Record<string, StreamPath>> | null {
   return s.request.kind === 'streaming' ? s.request.paths : null
+}
+
+/** Spend one place of an origin's level-2 room for this wave; false when none is left. */
+function takeLevel2Room(room: Map<string, number>, origin: string, initial: () => number): boolean {
+  const left = room.get(origin) ?? initial()
+  room.set(origin, left - 1)
+  return left > 0
 }
 
 @customElement('mf-app')
@@ -1065,12 +1072,14 @@ export class MfApp extends LitElement {
     const reach = relationReach(this.thesaurusGraph, this.hiddenRelations)
     const byId = new Map(this.thesaurusGraph.nodes.map(n => [n.id, n]))
     const due: GlimpseJob[] = []
+    const room = new Map<string, number>()
     for (const [id, entry] of this.fillTargets) {
-      if (entry.level >= this.reach || this.thirdLevelFull(entry)) continue // kept for if the reach is raised
+      if (entry.level >= this.reach) continue // kept for if the reach is raised
       if (this.glimpsed.has(id) || this.expanded.has(id) || this.filling.has(id) || this.fillFailed.has(id)) continue
       if (reach && !reach.has(id)) continue // hidden: glimpsed if a toggle reveals it
       const node = byId.get(id)
       if (!node || this.hiddenRarities.has(node.rarity ?? 'unusual')) continue
+      if (entry.level === 2 && !takeLevel2Room(room, entry.origin, () => this.level2Room(entry.origin))) continue
       due.push({ node, entry })
     }
     return due
@@ -1080,9 +1089,18 @@ export class MfApp extends LitElement {
     return MAX_GLIMPSE_BATCHES - (this.glimpseBatchesInFlight.get(this.graphGen) ?? 0)
   }
 
-  /** Has this entry's search or click already filled its share of third-level words? */
-  private thirdLevelFull(entry: FillEntry): boolean {
-    return entry.level === 2 && (this.thirdLevelAdded.get(entry.origin) ?? 0) >= this.thirdLevelCap
+  /** How many more level-2 words of this origin a wave may take. Each can add up
+   *  to MAX_WORDS_PER_GLIMPSE words, so those already in flight count at that
+   *  most, and the cap bounds what a wave adds, not only what earlier waves did.
+   *  Words left over stay queued for a later wave once the real counts are in. */
+  private level2Room(origin: string): number {
+    let inFlight = 0
+    for (const id of this.filling) {
+      const e = this.fillTargets.get(id)
+      if (e?.level === 2 && e.origin === origin) inFlight++
+    }
+    const left = this.thirdLevelCap - (this.thirdLevelAdded.get(origin) ?? 0) - inFlight * MAX_WORDS_PER_GLIMPSE
+    return Math.ceil(left / MAX_WORDS_PER_GLIMPSE)
   }
 
   /** Fetch a wave of glimpses in one request and merge them all in one pass. */

@@ -2453,15 +2453,74 @@ describe('MfApp reach', () => {
       expect(lookedUp()).toEqual([])
     })
 
-    it('looks up the level-2 words while the origin is under the cap', async () => {
-      await start(3, 2)
+    // Room for the five level-2 words is 5 x 8 words (what each could add) beyond the 2 already counted.
+    it('looks up the level-2 words while the origin has room for all of them', async () => {
+      await start(42, 2)
       el.setReach(3)
       await flush()
       expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'f1', 'f2'])
     })
 
+    // Rule: an origin's level-2 lookups never add more words than the cap, whatever the wave size.
+    describe('a wave of many level-2 words', () => {
+      // fire -> pa, pb, pc -> three full words each (pa1..pc3), each of which adds 8 words (3 full, 5 ghosts).
+      const parents = ['pa', 'pb', 'pc']
+      const level2 = parents.flatMap(p => range(p, 3))
+      const wide: Record<string, LookupResult> = {
+        fire: syn('fire', parents),
+        ...Object.fromEntries(parents.map(p => [p, syn(p, [...range(p, 3), ...range(`${p}g`, 5)])])),
+        ...Object.fromEntries(level2.map(w => [w, syn(w, range(`${w}x`, 8))])),
+      }
+      const level2Asked = () => lookedUp().filter(w => level2.includes(w))
+
+      async function startWide(cap: number): Promise<void> {
+        const own = (w: string) => Promise.resolve(wide[w] ?? syn(w, []))
+        vi.mocked(lookupWord).mockImplementation(own)
+        vi.mocked(lookupWords).mockImplementation(lookupsFrom(own))
+        await start(cap)
+        const before = merged().length
+        el.setReach(3)
+        await flush()
+        expect(level2Asked().length).toBeGreaterThan(0) // reached the state: level-2 words were looked up
+        ;(el as any).grown = merged().length - before
+      }
+
+      it('looks up only as many as could fill the cap, and adds no more than the cap', async () => {
+        await startWide(16)
+        expect(level2.length).toBeGreaterThan(16 / 8)
+        expect((el as any).grown).toBeLessThanOrEqual(16)
+        expect((el as any).thirdLevelAdded.get('fire')).toBeLessThanOrEqual(16)
+        expect(level2Asked()).toHaveLength(2)
+      })
+
+      it('counts the words of a wave still in flight at the most they could add', async () => {
+        const own = (w: string) => Promise.resolve(wide[w] ?? syn(w, []))
+        const held: Array<() => void> = []
+        vi.mocked(lookupWord).mockImplementation(own)
+        vi.mocked(lookupWords).mockImplementation(words => words.some(w => level2.includes(w))
+          ? new Promise(r => held.push(() => r({ results: words.map(w => wide[w]), missing: [] })))
+          : lookupsFrom(own)(words))
+        await start(16)
+        el.setReach(3)
+        await flush()
+        expect(level2Asked()).toHaveLength(2) // reached the state: a wave is in flight
+        ;(el as any).pumpGlimpses() // something else wakes the queue meanwhile
+        await flush()
+        expect(level2Asked()).toHaveLength(2)
+        held.forEach(go => go())
+        await flush()
+        expect(level2Asked()).toHaveLength(2) // the 16 words that landed filled the cap
+      })
+
+      it('looks up every one when the cap is larger than they could add together', async () => {
+        await startWide(1000)
+        expect(level2Asked().sort()).toEqual([...level2].sort())
+        expect((el as any).grown).toBe(level2.length * 8)
+      })
+    })
+
     it('starts a new search with an empty count', async () => {
-      await start(2, 2)
+      await start(40, 40)
       await search(el, 'fire')
       await flush()
       clearLookups()

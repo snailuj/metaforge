@@ -274,6 +274,8 @@ export function recentreGraph(graph: GraphData, centreId: string): GraphData {
 
 const GLIMPSE_FULL = 3
 const GLIMPSE_GHOSTS = 5
+/** The most words one glimpse can add to the graph. */
+export const MAX_WORDS_PER_GLIMPSE = GLIMPSE_FULL + GLIMPSE_GHOSTS
 
 /**
  * A glimpse of one node's own synonyms, one level below it: the first `full`
