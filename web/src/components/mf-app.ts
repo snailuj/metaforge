@@ -996,6 +996,7 @@ export class MfApp extends LitElement {
           .placeholder=${getString('search-placeholder')}
           .searchLabel=${getString('search-aria-label')}
           .value=${this.currentWord}
+          .reach=${this.reach}
           @mf-search=${this.handleSearch}
         ></mf-search-bar>
       </div>
@@ -1095,6 +1096,7 @@ export class MfApp extends LitElement {
         .loadingIds=${this.loadingIds}
         .cover=${this.graphCover}
         .homeCandidateId=${this.appState === 'ready' ? this.lastClickedId : null}
+        .pickerReach=${locked ? null : this.reach}
         ?inert=${locked}
         @mf-node-select=${this.handleNodeSelect}
         @mf-node-navigate=${this.handleNodeNavigate}

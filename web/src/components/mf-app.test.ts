@@ -47,6 +47,7 @@ vi.mock('./mf-force-graph', () => {
     // Set by the app as properties; tests read them back.
     homeCandidateId: string | null = null
     loadingIds: ReadonlySet<string> = new Set()
+    pickerReach: number | null = null
   }
   if (!customElements.get('mf-force-graph')) customElements.define('mf-force-graph', StubGraph)
   return { MfForceGraph: StubGraph }
@@ -1915,6 +1916,30 @@ describe('mf-app lookup overlay', () => {
     expect($('mf-lookup-overlay')!.active).toBe(false)
   })
 
+  // Rule: the picker beside the word is not focusable while the graph is locked:
+  // the graph gets no reach for it then. The search box's picker stays usable.
+  it('gives the graph no reach for its picker while locked, and the search box keeps its picker working', async () => {
+    const pending: Array<() => void> = []
+    vi.mocked(lookupWord).mockImplementation(w => w === 'fire'
+      ? Promise.resolve(word('fire', ['blaze', 'flame']))
+      : new Promise(r => pending.push(() => r(word(w, [])))))
+    await mount()
+    await search(el, 'fire')
+    await flush()
+    expect($('mf-force-graph')!.hasAttribute('inert')).toBe(true) // reached the state: locked
+    expect($('mf-force-graph')!.pickerReach).toBeNull()
+    const bar = $('mf-search-bar')!
+    const rings = () => [...bar.shadowRoot!.querySelector('mf-reach-picker')!.shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    rings()[0].click()
+    await flush()
+    expect((el as any).reach).toBe(1)
+    expect($('mf-force-graph')!.pickerReach).toBeNull()
+    pending.splice(0).forEach(go => go())
+    await flush()
+    expect($('mf-force-graph')!.hasAttribute('inert')).toBe(false)
+    expect($('mf-force-graph')!.pickerReach).toBe(1) // the twin: unlocked, it gets the reach
+  })
+
   // Rule: the overlay docks into the Activity button, and its arrival marks that button.
   it('docks into the Activity button and makes it beckon', async () => {
     vi.mocked(lookupWord).mockImplementation(async w => word(w, []))
@@ -2212,6 +2237,28 @@ describe('MfApp reach', () => {
     localStorage.setItem('mf-reach', '1')
     await mount()
     expect(reachState()).toBe(1) // the same loop's valid twin
+  })
+
+  // Rule: both pickers always show the reach mf-app holds, after a change from either one.
+  it('shows the reach it holds in both pickers, after a change from either', async () => {
+    await mountAndSearch(2)
+    const graph = el.shadowRoot!.querySelector('mf-force-graph') as HTMLElement & { pickerReach: number | null }
+    const bar = el.shadowRoot!.querySelector('mf-search-bar')!
+    const barPicker = () => bar.shadowRoot!.querySelector('mf-reach-picker') as HTMLElement & { reach: number; updateComplete: Promise<boolean> }
+    const shown = async () => {
+      await barPicker().updateComplete
+      const checked = [...barPicker().shadowRoot!.querySelectorAll('[role="radio"]')].findIndex(r => r.getAttribute('aria-checked') === 'true') + 1
+      return { held: reachState(), bar: checked, graph: graph.pickerReach }
+    }
+    expect(await shown()).toEqual({ held: 2, bar: 2, graph: 2 })
+    // From the search box's rings.
+    barPicker().shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[2].click()
+    await flush()
+    expect(await shown()).toEqual({ held: 3, bar: 3, graph: 3 })
+    // From the rings beside the word, which sit inside the graph.
+    graph.dispatchEvent(new CustomEvent('mf-reach-change', { detail: { reach: 1 }, bubbles: true, composed: true }))
+    await flush()
+    expect(await shown()).toEqual({ held: 1, bar: 1, graph: 1 })
   })
 
   it('handles the mf-reach-change event: sets, stores, logs and refills the queue', async () => {
