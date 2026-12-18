@@ -48,6 +48,7 @@ import { FOREST_FADE_MS, type ForestNodeInfo } from './forest'
 import { NODE_COLOURS, RARITY_COLOURS, DEFAULT_NODE_COLOUR, FOREST_COLOURS, labelColour, readableOpacity } from './colours'
 import { flickerKey } from './flicker'
 import { LABEL_STYLES, labelScaleAt } from './labels'
+import { bloomAt } from './bloom'
 
 export type GlowMethod = 'full' | 'sprite' | 'off'
 
@@ -229,6 +230,8 @@ export interface FrameInput {
   loadingIds?: ReadonlySet<string> | null
   /** The depth at which a label is drawn at its style's own size. Absent, every label is. */
   labelDepth?: number
+  /** When each word new to the graph starts to bloom, on the `time` clock, by node id (bloom.ts). A word with none is drawn in full. */
+  blooms?: ReadonlyMap<string, number> | null
 }
 
 /** The smallest radius a word is drawn at, in CSS pixels. Applied here, not in a
@@ -415,6 +418,8 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
   const look = wordLook
   thesaurusLook(node, central, ghostAlpha, look)
   if (s.forest) forestWordLook(info, central, s, look)
+  // Scaled after the floor, so a new word grows from nothing; pick reads the same radius.
+  const bloom = bloomAt(s.input.blooms?.get(node.id), s.input.time, s.reducedMotion)
   const selectedId = s.input.selectedForestId
   return {
     id: node.id,
@@ -422,11 +427,11 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
     x: at.x,
     y: at.y,
     depth: at.depth,
-    radius: Math.max(at.radius, MIN_MARK_RADIUS),
+    radius: Math.max(at.radius, MIN_MARK_RADIUS) * bloom.scale,
     kind: look.kind,
     label: node.word,
     colour: look.colour,
-    opacity: look.alpha * NODE_OPACITY,
+    opacity: look.alpha * NODE_OPACITY * bloom.alpha,
     lit: look.fade === 'lit',
     ghost: !!node.ghost,
     selected: !!selectedId && info?.forestId === selectedId,
@@ -434,7 +439,7 @@ function drawWord(node: GraphNode, i: number, info: ForestNodeInfo | undefined, 
     pending: info?.stream === 'pending',
     fading: info?.stream === 'fading',
     mark: role === 'endpoint' && info!.live ? LIVE_MARK : undefined,
-    labelOpacity: labelOpacityOf(node, info, look, ghostAlpha?.label ?? 1, s),
+    labelOpacity: labelOpacityOf(node, info, look, ghostAlpha?.label ?? 1, s) * bloom.label,
     home: central,
     loading: s.input.loadingIds?.has(node.id) ?? false,
     labelScale: labelScaleAt(at.depth, s.input.labelDepth, LABEL_STYLES[look.kind].pill),
@@ -502,6 +507,18 @@ function lineLookOf(link: GraphLink, sourceId: string, targetId: string, s: Scen
   if (link.ghost) look.width = 0.3
 }
 
+/**
+ * How far a line has bloomed in, 0 to 1: as far as the less grown of its two
+ * words (Words-Bloom-In), so lines grow in with their words instead of all at once.
+ */
+function lineBloom(sourceId: string, targetId: string, s: Scene): number {
+  const blooms = s.input.blooms
+  if (!blooms || blooms.size === 0) return 1
+  // bloomAt fills one shared object: read the first share before the second call.
+  const a = bloomAt(blooms.get(sourceId), s.input.time, s.reducedMotion).alpha
+  return Math.min(a, bloomAt(blooms.get(targetId), s.input.time, s.reducedMotion).alpha)
+}
+
 /** Everything a line needs from the build that is not the line itself. */
 interface LineContext {
   s: Scene
@@ -562,7 +579,7 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
     x2: seg.x2,
     y2: seg.y2,
     colour: look.colour,
-    opacity: look.alpha * LINK_OPACITY,
+    opacity: look.alpha * LINK_OPACITY * lineBloom(sourceId, targetId, s),
     width: look.width,
     label: m?.grounds,
     groundAt: lit && m!.grounds.length > 0 ? groundAnchor(a, b, c) : null,
