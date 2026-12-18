@@ -707,6 +707,29 @@ describe('MfForestPanel', () => {
       expect([sheet(), dragging(), el.style.height, settles]).toEqual(['bar', false, '', 1])
     })
 
+    // Rule: with motion allowed, a released sheet slides to its height and only then settles; a press meanwhile is ignored.
+    it('with motion allowed, slides to the height before it settles', async () => {
+      device().settings.device.prefersReducedMotion = 'no-preference'
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+      try {
+        await render(loading())
+        await render(shown())
+        await press(toggle())
+        pointer(titleRow(), 'pointerdown', 700, 0)
+        pointer(titleRow(), 'pointermove', 600, 300)
+        pointer(titleRow(), 'pointerup', 600, 600)
+        expect([dragging(), el.style.height, settles]).toEqual([true, '200px', 0])
+        pointer(titleRow(), 'pointerdown', 600, 610)
+        pointer(titleRow(), 'pointermove', 300, 620)
+        expect(el.style.height).toBe('200px')
+        pointer(titleRow(), 'pointerup', 300, 630)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect([sheet(), dragging(), el.style.height, settles]).toEqual(['bar', false, '', 1])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     // Rule: only the handle and title row drag, and only on a phone.
     it('the list button does not drag, and nothing drags on a desktop', async () => {
       await render(loading())

@@ -18,6 +18,8 @@ const PHONE_QUERY = '(max-width: 768px)'
 const TAP_SLOP_PX = 6
 // Enough recent pointer samples to cover releaseVelocity's window at 120 Hz.
 const MAX_DRAG_SAMPLES = 32
+// The released sheet's slide to its height; the transition in the styles matches.
+const SLIDE_MS = 200
 
 interface SheetDrag {
   pointerId: number
@@ -221,6 +223,10 @@ export class MfForestPanel extends LitElement {
     }
 
     @keyframes spin { to { transform: rotate(360deg); } }
+
+    @media (max-width: 768px) and (prefers-reduced-motion: no-preference) {
+      :host([sliding]) { transition: height 200ms ease-out; } /* SLIDE_MS */
+    }
 
     .intro {
       margin-block-start: var(--space-sm, 0.5rem);
@@ -589,7 +595,7 @@ export class MfForestPanel extends LitElement {
   private onDragStart(e: PointerEvent): void {
     const from = e.target as Element
     if (this.drag || !e.isPrimary || e.button !== 0 || !from.closest('.sheet-handle, .title-row')) return
-    if (from.closest('.sheet-toggle') || !window.matchMedia?.(PHONE_QUERY).matches) return
+    if (from.closest('.sheet-toggle') || this.hasAttribute('sliding') || !window.matchMedia?.(PHONE_QUERY).matches) return
     try {
       (e.currentTarget as Element).setPointerCapture(e.pointerId)
     } catch (err) {
@@ -627,7 +633,23 @@ export class MfForestPanel extends LitElement {
       to = snapSheet(drag.heights, this.dragHeight(drag, e.clientY), releaseVelocity(drag.samples))
     }
     console.debug('[forest-panel] sheet released', { from: drag.from, to, cancelled: e.type !== 'pointerup' })
-    void this.settleSheet(to, drag.from)
+    this.slideTo(to, drag)
+  }
+
+  /** Slide to the height `to` rests at, unless the reader asks for less motion. */
+  private slideTo(to: SheetState, drag: SheetDrag): void {
+    if (!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+      void this.settleSheet(to, drag.from)
+      return
+    }
+    const heights = drag.heights!
+    this.setAttribute('sliding', '')
+    this.getBoundingClientRect() // lay out at the release height, so the change animates
+    this.style.height = `${heights[to] ?? heights.bar}px`
+    setTimeout(() => {
+      this.removeAttribute('sliding')
+      void this.settleSheet(to, drag.from)
+    }, SLIDE_MS)
   }
 
   private dragHeight(drag: SheetDrag, y: number): number {
