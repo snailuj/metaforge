@@ -52,6 +52,14 @@ export class MfSearchBar extends LitElement {
       font-family: var(--font-mono, monospace);
     }
 
+    /* Phone: the search shares the header row with the front-page button and
+       the link control. The keyboard hint goes (phones type on screen), and the
+       box narrows further before the rings wrap, so the row fits from 360 px. */
+    @media (max-width: 768px) {
+      .shortcut-hint { display: none; }
+      input { min-inline-size: 4rem; }
+    }
+
     /* The rings' 44 px boxes reach into the row's padding, so the row keeps its height. */
     mf-reach-picker {
       margin-block: calc(-1 * var(--space-sm, 0.5rem));

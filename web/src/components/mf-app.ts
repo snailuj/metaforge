@@ -12,7 +12,7 @@ import { holdGraphEnabled, reachSetting, storeReach, type Reach } from '@/lib/se
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
-import { DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, buildLink, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
+import { DEFAULT_HIDDEN_RELATIONS, HOME_HASH, MAX_LINK_WORDS, buildLink, isHomeHash, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
 import type { ForestResponse, LookupResult } from '@/types/api'
@@ -22,6 +22,7 @@ import type { MfUndoToast } from './mf-undo-toast'
 import type { MfForceGraph } from './mf-force-graph'
 
 // Import components so they register
+import './mf-nav-header'
 import './mf-search-bar'
 // The graph and its physics load as their own chunk; the search bar and results
 // render without waiting. Lit keeps properties set on <mf-force-graph> before the
@@ -141,15 +142,14 @@ export class MfApp extends LitElement {
       position: relative;
       overflow: hidden;
       background: var(--colour-bg-primary, #1a1a2e);
+      /* The header's height until it is measured; mf-app then publishes the real
+         one, which grows when the search wraps. Everything under it is placed from it. */
+      --header-block-size: 3.5rem;
     }
 
+    /* The header's middle column; the link control is placed from its end edge. */
     .search-container {
-      position: absolute;
-      top: var(--space-md, 1rem);
-      left: 50%;
-      transform: translateX(-50%);
-      width: min(480px, calc(100% - 2rem));
-      z-index: 30;
+      position: relative;
     }
 
     /* Copy link sits just past the search box's end edge, so the box stays
@@ -274,17 +274,12 @@ export class MfApp extends LitElement {
       }
     }
 
-    /* Bottom left, under the results panel (z 10) so it never covers a control.
-       On a phone it rides above the forest sheet (--forest-sheet-height). */
     /* GitHub's mark as a link to the repository, which its brand rules allow.
        Those rules forbid recolouring or reshaping it: white on the dark UI,
-       no words joined to it. Top left on desktop; on phones it rides above the
-       forest sheet, bottom left, clear of the search bar. */
+       no words joined to it. At the end of the header on a wide screen; on a
+       phone (.floating) it rides above the forest sheet, bottom left, under the
+       results panel (z 10) so it never covers a control. */
     .source-link {
-      position: absolute;
-      inset-inline-start: var(--space-md, 1rem);
-      inset-block-start: var(--space-md, 1rem);
-      z-index: 5;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -303,12 +298,11 @@ export class MfApp extends LitElement {
       outline-offset: 2px;
     }
 
-    @media (max-width: 768px) {
-      .source-link {
-        inset-block-start: auto;
-        inset-inline-start: var(--space-sm, 0.5rem);
-        inset-block-end: calc(var(--forest-sheet-height, 0px) + env(safe-area-inset-bottom, 0px));
-      }
+    .source-link.floating {
+      position: absolute;
+      z-index: 5;
+      inset-inline-start: var(--space-sm, 0.5rem);
+      inset-block-end: calc(var(--forest-sheet-height, 0px) + env(safe-area-inset-bottom, 0px));
     }
 
 
@@ -344,7 +338,7 @@ export class MfApp extends LitElement {
 
     .rarity-filters {
       position: absolute;
-      top: calc(var(--space-md, 1rem) + 48px);
+      top: calc(var(--header-block-size) + var(--space-sm, 0.5rem));
       left: 50%;
       transform: translateX(-50%);
       display: flex;
@@ -354,7 +348,7 @@ export class MfApp extends LitElement {
 
     /* The Undo toast sits in the slot under the filters. */
     :host {
-      --recentre-slot-top: calc(var(--space-md, 1rem) + 84px);
+      --recentre-slot-top: calc(var(--header-block-size) + 2.75rem);
     }
 
     mf-undo-toast {
@@ -383,7 +377,7 @@ export class MfApp extends LitElement {
 
     .banner-container {
       position: absolute;
-      top: 0;
+      top: var(--header-block-size);
       left: 0;
       width: 100%;
       z-index: 40;
@@ -493,8 +487,29 @@ export class MfApp extends LitElement {
   // the bottom-corner controls sit above it.
   @state() private graphCover: { top: number; bottom: number } = { top: 0, bottom: 0 }
   private forestSheetObserver: ResizeObserver | null = null
+  private headerObserver: ResizeObserver | null = null
   private observedSheet: Element | null = null
   private handleResize = () => { this.viewportWidth = window.innerWidth }
+
+  protected firstUpdated(): void {
+    this.observeHeader()
+  }
+
+  /** The header grows when its search wraps (a narrow phone, a zoomed page);
+   *  what sits under it is placed from --header-block-size and moves with it. */
+  private observeHeader(): void {
+    const header = this.shadowRoot?.querySelector('mf-nav-header')
+    if (!header || this.headerObserver || typeof ResizeObserver === 'undefined') return
+    this.headerObserver = new ResizeObserver(this.syncHeaderHeight)
+    this.headerObserver.observe(header)
+  }
+
+  private syncHeaderHeight = (): void => {
+    const header = this.shadowRoot?.querySelector('mf-nav-header')
+    if (!header) return
+    this.style.setProperty('--header-block-size', `${Math.round(header.getBoundingClientRect().height)}px`)
+    this.syncForestSheetHeight() // on a phone the graph frames clear of the header
+  }
 
   protected updated(changed: PropertyValues): void {
     if (changed.has('progress')) this.releaseSettled()
@@ -518,11 +533,11 @@ export class MfApp extends LitElement {
 
   private syncForestSheetHeight = (): void => {
     const sheet = this.observedSheet ?? this.shadowRoot?.querySelector('mf-forest-panel')
-    const phone = this.viewportWidth <= PHONE_MAX_WIDTH
+    const phone = this.phone
     const height = sheet && phone ? Math.round(sheet.getBoundingClientRect().height) : 0
     this.style.setProperty('--forest-sheet-height', `${height}px`)
-    // On a phone the search bar and filters cover the graph's top and the sheet its bottom: the graph frames clear of both.
-    const bar = this.shadowRoot?.querySelector('.rarity-filters') ?? this.shadowRoot?.querySelector('.search-container')
+    // On a phone the header and filters cover the graph's top and the sheet its bottom: the graph frames clear of both.
+    const bar = this.shadowRoot?.querySelector('.rarity-filters') ?? this.shadowRoot?.querySelector('mf-nav-header')
     const top = bar && phone ? Math.max(0, Math.round(bar.getBoundingClientRect().bottom - this.getBoundingClientRect().top)) : 0
     if (top !== this.graphCover.top || height !== this.graphCover.bottom) this.graphCover = { top, bottom: height }
   }
@@ -541,6 +556,7 @@ export class MfApp extends LitElement {
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback()
+    if (this.hasUpdated) this.observeHeader() // connected again after a disconnect
     this.addEventListener('mf-reach-change', this.onReachChange) // a reach picker anywhere inside bubbles it here
     void graphLoaded.then(load => { if (!load.ok) this.graphFailed(load.error) })
     await initStrings()
@@ -562,6 +578,8 @@ export class MfApp extends LitElement {
     this.forestSheetObserver?.disconnect()
     this.forestSheetObserver = null
     this.observedSheet = null
+    this.headerObserver?.disconnect()
+    this.headerObserver = null
     window.removeEventListener('popstate', this.handlePopState)
     window.removeEventListener('hashchange', this.handleHashChange)
     window.removeEventListener('resize', this.handleResize)
@@ -572,7 +590,12 @@ export class MfApp extends LitElement {
 
   // The browser already made the entry (a typed URL, or Back to an entry the
   // app holds no view for), so the lookup takes it over rather than pushing.
+  // The front page's address (or none) shows the front page in that entry.
   private handleHashChange = () => {
+    if (isHomeHash(window.location.hash)) {
+      if (this.appState !== 'idle') this.goHome('keep')
+      return
+    }
     const link = parseLink(window.location.hash)
     if (!link || sameLink(link, this.currentLink())) return
     this.stopReplay('the address changed')
@@ -594,6 +617,50 @@ export class MfApp extends LitElement {
     }
     this.saveView()
     this.restoreView(id as string, snapshot)
+  }
+
+  /** The header's link to the front page. Already there, it does nothing. A
+   *  search or link still loading from the front page's own entry keeps that entry. */
+  private handleHome = (): void => {
+    if (this.appState === 'idle') {
+      console.debug('[mf-app] the front page is already showing')
+      return
+    }
+    this.goHome(isHomeHash(window.location.hash) ? 'keep' : 'push')
+  }
+
+  /** Show the empty front page. Whatever was loading or replaying for the view
+   *  left stops, and that view is kept so Back (or Forward) restores it. 'push'
+   *  gives the front page its own entry; 'keep' leaves the entry the browser made. */
+  private goHome(entry: 'push' | 'keep'): void {
+    // A view still being rebuilt from a link is not kept half-built: Back to its entry replays the link whole.
+    if (!this.replaying) this.saveView()
+    this.stopReplay('the front page')
+    ++this.lookupId // a lookup in flight belonged to the view being left
+    ++this.graphGen // so did every glimpse, opened word and home move
+    this.viewId = ''
+    this.viewWord = ''
+    this.currentWord = ''
+    this.result = null
+    this.thesaurusGraph = { nodes: [], links: [] }
+    this.expanded = new Map()
+    this.expanding = new Set()
+    this.unmerged = new Set()
+    this.glimpsed = new Map()
+    this.fillTargets = new Map()
+    this.thirdLevelAdded = new Map()
+    this.filling = new Set()
+    this.fillFailed = new Set()
+    this.lastClickedId = null
+    this.loadingIds = new Set()
+    this.errorMessage = ''
+    this.appState = 'idle'
+    this.undoToast?.hide()
+    this.dispatchForest({ type: 'word-committed', word: '' }) // aborts a forest being forged
+    this.reportProgress({ type: 'view-restored', keepForest: false }) // the activity log starts empty
+    this.recomposeGraph()
+    if (entry === 'push') history.pushState(null, '', HOME_HASH)
+    console.info('[mf-app] front page', { entry })
   }
 
   private saveView(): void {
@@ -1442,20 +1509,7 @@ export class MfApp extends LitElement {
     // Nearby (second- and third-order) words still loading: the graph takes no
     // input and the lookup overlay says what is coming.
     const locked = nearbyProgress(this.progress) !== null
-    const linkable = this.linkState() !== null
     return html`
-      <div class="search-container ${linkable ? 'has-link' : ''}">
-        <mf-search-bar
-          .placeholder=${getString('search-placeholder')}
-          .searchLabel=${getString('search-aria-label')}
-          .value=${this.currentWord}
-          .reach=${this.reach}
-          @mf-search=${this.handleSearch}
-          @input=${this.handleTyping}
-        ></mf-search-bar>
-        ${linkable ? this.renderLinkButton() : nothing}
-      </div>
-
       <div role="status" aria-live="polite" aria-atomic="true">
         ${this.appState === 'loading'
           ? html`
@@ -1534,7 +1588,46 @@ export class MfApp extends LitElement {
         @mf-progress-toggle=${(e: CustomEvent<{ open: boolean }>) => { this.progressOpen = e.detail.open }}
       ></mf-progress-panel>
 
-      <a class="source-link" href=${SOURCE_URL} target="_blank" rel="noopener noreferrer"
+      ${this.phone ? this.renderSourceLink(false) : nothing}
+    `
+  }
+
+  private get phone(): boolean {
+    return this.viewportWidth <= PHONE_MAX_WIDTH
+  }
+
+  /** The bar across the top: the link to the front page, the search with its
+   *  link control, and on a wide screen the source link. */
+  private renderHeader() {
+    const linkable = this.linkState() !== null
+    return html`
+      <mf-nav-header
+        .name=${getString('nav-home')}
+        .label=${getString('nav-home-label')}
+        .current=${this.appState === 'idle'}
+        @mf-home=${this.handleHome}
+      >
+        <div class="search-container ${linkable ? 'has-link' : ''}">
+          <mf-search-bar
+            .placeholder=${getString('search-placeholder')}
+            .searchLabel=${getString('search-aria-label')}
+            .value=${this.currentWord}
+            .reach=${this.reach}
+            @mf-search=${this.handleSearch}
+            @input=${this.handleTyping}
+          ></mf-search-bar>
+          ${linkable ? this.renderLinkButton() : nothing}
+        </div>
+        ${this.phone ? nothing : this.renderSourceLink(true)}
+      </mf-nav-header>
+    `
+  }
+
+  /** GitHub's mark: at the end of the header, or on a phone at the foot of the page. */
+  private renderSourceLink(inHeader: boolean) {
+    return html`
+      <a class="source-link ${inHeader ? '' : 'floating'}" slot=${inHeader ? 'end' : nothing}
+        href=${SOURCE_URL} target="_blank" rel="noopener noreferrer"
         aria-label="${getString('source-link')} ${getString('source-link-new-tab')}"
         title=${getString('source-link')}
         ><svg aria-hidden="true" viewBox="0 0 16 16" width="24" height="24"><path d=${GITHUB_MARK} /></svg></a>
@@ -1592,6 +1685,8 @@ export class MfApp extends LitElement {
 
   render() {
     return html`
+      ${this.renderHeader()}
+
       ${this.graphError || this.errorMessage
         ? html`<div class="banner-container"><mf-error-banner .message=${this.graphError || this.errorMessage}></mf-error-banner></div>`
         : ''}
