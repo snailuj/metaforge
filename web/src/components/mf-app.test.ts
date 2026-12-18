@@ -47,6 +47,7 @@ vi.mock('./mf-force-graph', () => {
     // Set by the app as properties; tests read them back.
     homeCandidateId: string | null = null
     loadingIds: ReadonlySet<string> = new Set()
+    pickerReach: number | null = null
   }
   if (!customElements.get('mf-force-graph')) customElements.define('mf-force-graph', StubGraph)
   return { MfForceGraph: StubGraph }
@@ -1915,6 +1916,30 @@ describe('mf-app lookup overlay', () => {
     expect($('mf-lookup-overlay')!.active).toBe(false)
   })
 
+  // Rule: the picker beside the word is not focusable while the graph is locked:
+  // the graph gets no reach for it then. The search box's picker stays usable.
+  it('gives the graph no reach for its picker while locked, and the search box keeps its picker working', async () => {
+    const pending: Array<() => void> = []
+    vi.mocked(lookupWord).mockImplementation(w => w === 'fire'
+      ? Promise.resolve(word('fire', ['blaze', 'flame']))
+      : new Promise(r => pending.push(() => r(word(w, [])))))
+    await mount()
+    await search(el, 'fire')
+    await flush()
+    expect($('mf-force-graph')!.hasAttribute('inert')).toBe(true) // reached the state: locked
+    expect($('mf-force-graph')!.pickerReach).toBeNull()
+    const bar = $('mf-search-bar')!
+    const rings = () => [...bar.shadowRoot!.querySelector('mf-reach-picker')!.shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    rings()[0].click()
+    await flush()
+    expect((el as any).reach).toBe(1)
+    expect($('mf-force-graph')!.pickerReach).toBeNull()
+    pending.splice(0).forEach(go => go())
+    await flush()
+    expect($('mf-force-graph')!.hasAttribute('inert')).toBe(false)
+    expect($('mf-force-graph')!.pickerReach).toBe(1) // the twin: unlocked, it gets the reach
+  })
+
   // Rule: the overlay docks into the Activity button, and its arrival marks that button.
   it('docks into the Activity button and makes it beckon', async () => {
     vi.mocked(lookupWord).mockImplementation(async w => word(w, []))
@@ -1981,6 +2006,28 @@ describe('MfApp browse graph', () => {
   })
 })
 
+// Rule: the reach picker's words are plain: no jargon such as hops, levels or
+// depth, and the graph's key help names the rings beside a clicked word.
+describe('Reach-Picker-Reads-Plainly', () => {
+  const bundle = new FluentBundle('en-GB', { useIsolating: false })
+  bundle.addResource(new FluentResource(ftl))
+  const say = (id: string) => bundle.formatPattern(bundle.getMessage(id)!.value!)
+
+  it('uses the approved words, with no jargon in them or in the key help', () => {
+    expect(['reach-label', 'reach-close', 'reach-neighbours', 'reach-further'].map(say))
+      .toEqual(['How far to reach', 'Close words', 'Their neighbours', 'One step further'])
+    for (const id of ['reach-label', 'reach-close', 'reach-neighbours', 'reach-further', 'graph-keys']) {
+      expect(say(id), id).not.toMatch(/\b(hops?|levels?|depth|radius|degrees?)\b/i)
+    }
+  })
+
+  it('describes both controls beside a clicked word in the key help', () => {
+    const keys = say('graph-keys')
+    expect(keys).toMatch(/crown/i)
+    expect(keys).toMatch(/\brings\b[^.]*how far to reach/i)
+  })
+})
+
 // Rule: the button that makes a word the home star reads as choosing a home,
 // never as moving the view back. Its label avoids "centre" and shares no word
 // with the Return button, and its failure and undo messages name the same thing.
@@ -2004,6 +2051,341 @@ describe('Home-Star-Reads-Apart-From-Return', () => {
 
   it('the old Build around button has no string left behind', () => {
     expect(bundle.getMessage('recentre-button')).toBeUndefined()
+  })
+})
+
+describe('MfApp reach', () => {
+  let el: MfApp
+  let fakeHistory: ReturnType<typeof installFakeHistory>
+
+  const syn = (w: string, synonyms: string[], rel: { hypernyms?: string[]; hyponyms?: string[] } = {}): LookupResult => ({
+    word: w,
+    senses: [{
+      synset_id: `${w}-s`, pos: 'noun', definition: w,
+      synonyms: synonyms.map(x => ({ word: x, synset_id: `${x}-s` })),
+      relations: {
+        hypernyms: (rel.hypernyms ?? []).map(x => ({ word: x, synset_id: `${x}-s` })),
+        hyponyms: (rel.hyponyms ?? []).map(x => ({ word: x, synset_id: `${x}-s` })),
+        similar: [], antonyms: [],
+      },
+    }],
+  })
+  const range = (p: string, n: number) => Array.from({ length: n }, (_, i) => `${p}${i + 1}`)
+  // fire -> blaze, flame (level 1) -> b1-b3 in full, b4-b8 ghosts, f1, f2 (level 2) -> b1a, b1b ... (level 3).
+  const dict: Record<string, LookupResult> = {
+    fire: syn('fire', ['blaze', 'flame'], { hypernyms: ['heat'], hyponyms: ['bonfire'] }),
+    blaze: syn('blaze', range('b', 9)),
+    flame: syn('flame', ['f1', 'f2']),
+    b1: syn('b1', ['b1a', 'b1b']), b2: syn('b2', ['b2a', 'b2b']), b3: syn('b3', ['b3a', 'b3b', 'b3c', 'b3d', 'b3e']),
+    f1: syn('f1', ['f1a', 'f1b']), f2: syn('f2', ['f2a', 'f2b']),
+    b4: syn('b4', ['c1']), c1: syn('c1', ['c1a']),
+  }
+  const lookup = (w: string) => Promise.resolve(dict[w] ?? syn(w, []))
+  const lookedUp = () => vi.mocked(lookupWord).mock.calls.map(c => c[0])
+  const ids = () => ((el as any).graphData.nodes as Array<{ id: string }>).map(n => n.id)
+  // Glimpses reach graphData in batches while others are in flight; the merged graph is current at once.
+  const merged = () => ((el as any).thesaurusGraph.nodes as Array<{ id: string }>).map(n => n.id)
+  const flush = async () => { for (let i = 0; i < 6; i++) await settle(el) }
+  const reachState = () => (el as any).reach as number
+
+  async function mount(): Promise<void> {
+    el = new MfApp()
+    document.body.appendChild(el)
+    await settle(el)
+  }
+  async function mountAndSearch(reach?: number): Promise<void> {
+    if (reach !== undefined) localStorage.setItem('mf-reach', String(reach))
+    await mount()
+    await search(el, 'fire')
+    await flush()
+  }
+
+  beforeEach(() => {
+    history.replaceState(null, '', '#')
+    localStorage.removeItem('mf-reach')
+    fakeHistory = installFakeHistory()
+    vi.mocked(lookupWord).mockReset()
+    vi.mocked(lookupWord).mockImplementation(lookup)
+  })
+
+  afterEach(() => {
+    document.body.removeChild(el)
+    fakeHistory.restore()
+    vi.restoreAllMocks()
+    localStorage.removeItem('mf-reach')
+    history.replaceState(null, '', '#')
+  })
+
+  // Rule: a word is looked up only while its level is below the reach.
+  it('looks up nothing past the searched word at reach 1', async () => {
+    await mountAndSearch(1)
+    expect(reachState()).toBe(1)
+    expect(ids()).toContain('blaze') // reached the search's own words
+    expect(lookedUp()).toEqual(['fire'])
+    expect(ids()).not.toContain('b1')
+  })
+
+  it('looks up the search words, and not their synonyms, at reach 2', async () => {
+    await mountAndSearch(2)
+    expect(reachState()).toBe(2)
+    expect(lookedUp().sort()).toEqual(['blaze', 'fire', 'flame'])
+    expect(ids()).toEqual(expect.arrayContaining(['b1', 'b3', 'f1']))
+    expect(ids()).not.toContain('b1a')
+  })
+
+  it('looks up the full level-2 words, but no ghost and no level-3 word, at reach 3', async () => {
+    await mountAndSearch(3)
+    expect(reachState()).toBe(3)
+    expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'blaze', 'f1', 'f2', 'fire', 'flame'])
+    expect(ids()).toEqual(expect.arrayContaining(['b1a', 'f2b'])) // what level 2 added
+    expect(ids()).not.toContain('b4a')
+  })
+
+  // Rule: a word on the graph is never removed or redrawn by a change of reach.
+  it('lowering the reach leaves every word on the graph as it was', async () => {
+    await mountAndSearch(3)
+    const before = (el as any).graphData.nodes as unknown[]
+    expect(before.length).toBeGreaterThan(15) // the level-3 words are there
+    el.setReach(1)
+    await flush()
+    const after = (el as any).graphData.nodes as unknown[]
+    expect(after).toEqual(before)
+    after.forEach((n, i) => expect(n).toBe(before[i])) // the same objects, so no redraw
+  })
+
+  it('raising the reach keeps every word already on the graph and adds the new ones', async () => {
+    await mountAndSearch(2)
+    const before = (el as any).graphData.nodes as unknown[]
+    const beforeIds = ids()
+    el.setReach(3)
+    await flush()
+    const after = (el as any).graphData.nodes as unknown[]
+    expect(ids()).toEqual(expect.arrayContaining(['b1a'])) // reached the raised state
+    expect(ids().slice(0, beforeIds.length)).toEqual(beforeIds)
+    before.forEach((n, i) => expect(after[i]).toBe(n))
+  })
+
+  // Rule: a raised reach looks up each newly reachable word once, and no word is ever looked up twice.
+  it('raising the reach looks up each newly reachable word once', async () => {
+    await mountAndSearch(1)
+    expect(lookedUp()).toEqual(['fire'])
+    el.setReach(2)
+    await flush()
+    expect(lookedUp().sort()).toEqual(['blaze', 'fire', 'flame'])
+    el.setReach(3)
+    await flush()
+    expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'blaze', 'f1', 'f2', 'fire', 'flame'])
+    el.setReach(1)
+    el.setReach(3)
+    el.setReach(2)
+    el.setReach(3)
+    await flush()
+    expect(lookedUp()).toHaveLength(new Set(lookedUp()).size)
+    expect(lookedUp()).toHaveLength(8)
+  })
+
+  // Rule: lowering the reach mid-search starts nothing past the new limit and lets in-flight lookups merge.
+  describe('lowering mid-search', () => {
+    let pending: Map<string, () => void>
+    beforeEach(async () => {
+      pending = new Map()
+      // The level-2 words hang until released: 4 start, the fifth waits for a slot.
+      vi.mocked(lookupWord).mockImplementation(w => /^[bf]\d$/.test(w)
+        ? new Promise(r => pending.set(w, () => r(dict[w])))
+        : lookup(w))
+      await mountAndSearch(3)
+      expect([...pending.keys()].sort()).toEqual(['b1', 'b2', 'b3', 'f1']) // reached the state: f2 is queued
+    })
+
+    it('starts no new lookup once the reach drops, and the lookups in flight still merge', async () => {
+      el.setReach(2)
+      pending.forEach(go => go())
+      await flush()
+      expect(lookedUp()).not.toContain('f2')
+      expect(ids()).toEqual(expect.arrayContaining(['b1a', 'b3b', 'f1a'])) // in flight, so merged
+    })
+
+    it('starts the queued lookup when the reach stays at 3', async () => {
+      pending.forEach(go => go())
+      await flush()
+      expect(lookedUp()).toContain('f2')
+    })
+  })
+
+  // Rule: a click's words are level 1, so they are looked up at reach 2 and 3 even if the search owed them at level 2.
+  it('looks up the words a click opens once the reach is 2, and not at reach 1', async () => {
+    await mountAndSearch(1)
+    expect(lookedUp()).toEqual(['fire'])
+    await select(el, 'blaze')
+    await flush()
+    expect(ids()).toContain('b9') // the click opened blaze
+    expect(lookedUp()).toEqual(['fire', 'blaze'])
+    document.body.removeChild(el)
+    vi.mocked(lookupWord).mockClear()
+    await mountAndSearch(2)
+    await select(el, 'blaze')
+    await flush()
+    expect(lookedUp()).toEqual(expect.arrayContaining(['b1', 'b4', 'b9']))
+  })
+
+  // Rule: the reach survives a new search and a reload, and a stored value outside 1 to 3 reads as 2.
+  it('keeps the reach across a new search', async () => {
+    await mountAndSearch(2)
+    el.setReach(3)
+    await flush()
+    vi.mocked(lookupWord).mockClear()
+    await search(el, 'fire')
+    await flush()
+    expect(reachState()).toBe(3)
+    expect(lookedUp()).toContain('b1') // a level-2 word, looked up only at reach 3
+  })
+
+  it('stores the reach, and a fresh app reads it back', async () => {
+    await mountAndSearch(2)
+    el.setReach(3)
+    expect(localStorage.getItem('mf-reach')).toBe('3')
+    document.body.removeChild(el)
+    await mount()
+    expect(reachState()).toBe(3)
+  })
+
+  it('reads a stored value outside 1 to 3 as 2', async () => {
+    for (const bad of ['0', '4', 'x']) {
+      localStorage.setItem('mf-reach', bad)
+      await mount()
+      expect(reachState()).toBe(2)
+      document.body.removeChild(el)
+    }
+    localStorage.setItem('mf-reach', '1')
+    await mount()
+    expect(reachState()).toBe(1) // the same loop's valid twin
+  })
+
+  // Rule: both pickers always show the reach mf-app holds, after a change from either one.
+  it('shows the reach it holds in both pickers, after a change from either', async () => {
+    await mountAndSearch(2)
+    const graph = el.shadowRoot!.querySelector('mf-force-graph') as HTMLElement & { pickerReach: number | null }
+    const bar = el.shadowRoot!.querySelector('mf-search-bar')!
+    const barPicker = () => bar.shadowRoot!.querySelector('mf-reach-picker') as HTMLElement & { reach: number; updateComplete: Promise<boolean> }
+    const shown = async () => {
+      await barPicker().updateComplete
+      const checked = [...barPicker().shadowRoot!.querySelectorAll('[role="radio"]')].findIndex(r => r.getAttribute('aria-checked') === 'true') + 1
+      return { held: reachState(), bar: checked, graph: graph.pickerReach }
+    }
+    expect(await shown()).toEqual({ held: 2, bar: 2, graph: 2 })
+    // From the search box's rings.
+    barPicker().shadowRoot!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[2].click()
+    await flush()
+    expect(await shown()).toEqual({ held: 3, bar: 3, graph: 3 })
+    // From the rings beside the word, which sit inside the graph.
+    graph.dispatchEvent(new CustomEvent('mf-reach-change', { detail: { reach: 1 }, bubbles: true, composed: true }))
+    await flush()
+    expect(await shown()).toEqual({ held: 1, bar: 1, graph: 1 })
+  })
+
+  it('handles the mf-reach-change event: sets, stores, logs and refills the queue', async () => {
+    await mountAndSearch(1)
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    el.dispatchEvent(new CustomEvent('mf-reach-change', { detail: { reach: 2 } }))
+    await flush()
+    expect(reachState()).toBe(2)
+    expect(localStorage.getItem('mf-reach')).toBe('2')
+    expect(info.mock.calls.some(c => String(c[0]).includes('[mf-app] reach'))).toBe(true)
+    expect(lookedUp()).toEqual(expect.arrayContaining(['blaze', 'flame']))
+  })
+
+  // Rule: a view restored by Back brings its own queue, so a later raise reaches that view's words.
+  it('restores a view with its queue of unlooked-up words', async () => {
+    await mountAndSearch(2)
+    await search(el, 'water')
+    await flush()
+    history.back()
+    await flush()
+    expect(ids()).toContain('b1')
+    vi.mocked(lookupWord).mockClear()
+    el.setReach(3)
+    await flush()
+    expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'f1', 'f2'])
+  })
+
+  // Rule: once an origin's level-2 glimpses have added the cap's worth of words, its other level-2 words wait.
+  describe('third-level cap', () => {
+    let pending: Map<string, () => void>
+
+    // b1, b2, b3 and f1 hang, so f2 queues; the cap is set before the search starts.
+    async function start(cap: number): Promise<void> {
+      pending = new Map()
+      vi.mocked(lookupWord).mockImplementation(w => /^(b[123]|f[12])$/.test(w)
+        ? new Promise(r => pending.set(w, () => r(dict[w])))
+        : lookup(w))
+      localStorage.setItem('mf-reach', '3')
+      await mount()
+      ;(el as any).thirdLevelCap = cap
+      await search(el, 'fire')
+      await flush()
+      expect([...pending.keys()].sort()).toEqual(['b1', 'b2', 'b3', 'f1']) // f2 is queued behind them
+    }
+
+    it('stops starting level-2 lookups once a glimpse has added the cap', async () => {
+      await start(2)
+      pending.get('b1')!() // adds b1a and b1b: 2 words, the cap
+      await flush()
+      expect(merged()).toEqual(expect.arrayContaining(['b1a', 'b1b'])) // it landed, and freed a slot
+      expect(lookedUp()).not.toContain('f2')
+    })
+
+    it('starts the queued level-2 lookup when the cap is not yet reached', async () => {
+      await start(3)
+      pending.get('b1')!() // adds 2 words, one short of the cap
+      await flush()
+      expect(merged()).toEqual(expect.arrayContaining(['b1a', 'b1b']))
+      expect(lookedUp()).toContain('f2')
+    })
+
+    it('counts ghosts as well as full words', async () => {
+      await start(5)
+      pending.get('b3')!() // adds b3a-b3c in full and b3d, b3e as ghosts: 5 words, the cap
+      await flush()
+      expect(merged()).toEqual(expect.arrayContaining(['b3c', 'b3e']))
+      expect(lookedUp()).not.toContain('f2')
+    })
+
+    it('starts a new search with an empty count', async () => {
+      await start(2)
+      pending.get('b1')!()
+      await flush()
+      expect(lookedUp()).not.toContain('f2') // the cap held it back, so the count is at the cap
+      pending.clear()
+      await search(el, 'fire')
+      await flush()
+      expect([...pending.keys()].sort()).toEqual(['b1', 'b2', 'b3', 'f1']) // level-2 lookups start again
+    })
+
+    it('brings the count back with a restored view', async () => {
+      await start(2)
+      pending.get('b1')!()
+      await flush()
+      await search(el, 'water') // its own empty count
+      await flush()
+      vi.mocked(lookupWord).mockClear()
+      history.back()
+      await flush()
+      expect(ids()).toContain('b1')
+      expect(lookedUp().filter(w => /^[bf]\d$/.test(w))).toEqual([]) // fire's level-2 words are still held back
+    })
+
+    it('counts per origin: a click starts its own count', async () => {
+      await start(2)
+      pending.get('b1')!()
+      await flush()
+      expect(lookedUp()).not.toContain('f2') // the search's origin is capped
+      el.shadowRoot!.querySelector('mf-force-graph')!.dispatchEvent(new CustomEvent('mf-node-select', {
+        detail: (el as any).thesaurusGraph.nodes.find((n: any) => n.id === 'b4'), bubbles: true, composed: true,
+      }))
+      await flush()
+      expect(lookedUp()).toEqual(expect.arrayContaining(['c1', 'c1a'])) // c1a is level 2 under the click
+      expect(lookedUp()).not.toContain('f2')
+    })
   })
 })
 

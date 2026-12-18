@@ -1,7 +1,10 @@
-import { LitElement, html, css, nothing } from 'lit'
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { autocompleteWord, type AutocompleteSuggestion } from '@/api/client'
 import { SUGGEST_MODE } from '@/config'
+import type { Reach } from '@/lib/settings'
+import './mf-reach-picker'
+import type { MfReachPicker } from './mf-reach-picker'
 
 const DEBOUNCE_MS = 200
 const MIN_SUGGEST_LENGTH = 3
@@ -17,6 +20,7 @@ export class MfSearchBar extends LitElement {
 
     .search-wrapper {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: var(--space-sm, 0.5rem);
       padding: var(--space-sm, 0.5rem) var(--space-md, 1rem);
@@ -28,6 +32,8 @@ export class MfSearchBar extends LitElement {
 
     input {
       flex: 1;
+      /* Below this the rings wrap to a line of their own: narrower than 320 px, as at high zoom. */
+      min-inline-size: 6rem;
       background: transparent;
       border: none;
       outline: none;
@@ -44,6 +50,15 @@ export class MfSearchBar extends LitElement {
       color: var(--colour-text-muted, #6b6560);
       font-size: 0.75rem;
       font-family: var(--font-mono, monospace);
+    }
+
+    /* The rings' 44 px boxes reach into the row's padding, so the row keeps its height. */
+    mf-reach-picker {
+      margin-block: calc(-1 * var(--space-sm, 0.5rem));
+      margin-inline-start: auto;
+      margin-inline-end: calc(-1 * var(--space-sm, 0.5rem));
+      padding-inline-start: var(--space-xs, 0.25rem);
+      border-inline-start: var(--hud-border);
     }
 
     .suggestions {
@@ -139,6 +154,8 @@ export class MfSearchBar extends LitElement {
   @property() searchLabel = 'Search for a word'
 
   @property() value = ''
+  /** The reach the app holds, shown by the rings at the end of the row. */
+  @property({ type: Number }) reach: Reach = 2
   @state() private suggestions: AutocompleteSuggestion[] = []
   @state() private selectedIndex = -1
 
@@ -147,6 +164,14 @@ export class MfSearchBar extends LitElement {
   connectedCallback(): void {
     super.connectedCallback()
     document.addEventListener('keydown', this.handleGlobalKeydown)
+  }
+
+  updated(changed: PropertyValues<this>): void {
+    // The app passes the bar new words when the strings file loads. The rings read
+    // that file themselves and drew before it loaded, so they draw again now.
+    if (changed.has('searchLabel') && changed.get('searchLabel') !== undefined) {
+      this.renderRoot.querySelector<MfReachPicker>('mf-reach-picker')?.requestUpdate()
+    }
   }
 
   disconnectedCallback(): void {
@@ -225,10 +250,10 @@ export class MfSearchBar extends LitElement {
   }
 
   private handleFocusOut = () => {
-    // Delay closing so that click events on suggestions fire first
+    // Delay closing so that click events on suggestions fire first. Focus that
+    // leaves the input, for the page or for the reach rings, ends the typing.
     requestAnimationFrame(() => {
-      const active = this.shadowRoot?.activeElement
-      if (!active) {
+      if (this.shadowRoot?.activeElement !== this.inputEl) {
         this.closeSuggestions()
       }
     })
@@ -351,6 +376,7 @@ export class MfSearchBar extends LitElement {
           aria-activedescendant=${this.selectedIndex >= 0 ? `suggestion-${this.selectedIndex}` : ''}
         />
         <span class="shortcut-hint">/</span>
+        <mf-reach-picker .reach=${this.reach}></mf-reach-picker>
       </div>
       ${this.renderSuggestions()}
     `

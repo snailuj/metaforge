@@ -15,6 +15,8 @@ vi.mock('@/api/client', async () => {
 
 // Import after mock setup
 import { MfSearchBar } from './mf-search-bar'
+import { initStrings, resetStrings } from '@/lib/strings'
+import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 
 const TEST_SUGGESTIONS: AutocompleteSuggestion[] = [
   { word: 'fire', definition: 'the event of something burning', sense_count: 21, rarity: 'common' },
@@ -383,5 +385,82 @@ describe('MfSearchBar', () => {
     expect(input.value).toBe('')
     vi.advanceTimersByTime(500)
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  // --- The reach picker at the end of the row ---
+
+  const picker = () => el.shadowRoot!.querySelector('.search-wrapper mf-reach-picker') as HTMLElement & { reach: number } | null
+  const rings = () => [...(picker()?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
+
+  // Rule: the search box always holds the reach picker, last in its row, showing the reach it is given.
+  it('ends its row with the reach picker, showing the reach it is given', async () => {
+    const row = el.shadowRoot!.querySelector('.search-wrapper')!
+    expect(row.lastElementChild?.tagName).toBe('MF-REACH-PICKER')
+    for (const reach of [3, 1] as const) {
+      el.reach = reach
+      await el.updateComplete
+      await (picker() as unknown as { updateComplete: Promise<boolean> }).updateComplete
+      expect(picker()!.reach).toBe(reach)
+      expect(rings().map(r => r.getAttribute('aria-checked'))).toEqual([1, 2, 3].map(n => String(n === reach)))
+    }
+  })
+
+  // Rule: a ring chosen in the search box asks its owner, outside the search box, for that reach.
+  it('lets a ring chosen in the row ask for its reach outside the search box', async () => {
+    el.reach = 2
+    await el.updateComplete
+    await (picker() as unknown as { updateComplete: Promise<boolean> }).updateComplete
+    const got: number[] = []
+    const hear = (e: Event) => got.push((e as CustomEvent<{ reach: number }>).detail.reach)
+    document.addEventListener('mf-reach-change', hear)
+    try {
+      rings()[0].click()
+      expect(got).toEqual([1])
+    } finally {
+      document.removeEventListener('mf-reach-change', hear)
+    }
+  })
+
+  // Rule: the suggestions belong to the typing; focus moving to the rings closes them.
+  it('closes the suggestions when focus moves to the reach picker', async () => {
+    mockAutocomplete.mockResolvedValue(TEST_SUGGESTIONS)
+    await typeAndDebounce(el, 'fir')
+    expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(3)
+    const input = el.shadowRoot!.querySelector('input')!
+    input.focus()
+    rings()[1].focus()
+    expect(el.shadowRoot!.activeElement).toBe(picker()) // reached the state: focus is on a ring
+    vi.advanceTimersByTime(20)
+    await el.updateComplete
+    expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(0)
+  })
+
+  // Rule: the rings show the strings file's words once it loads, though they
+  // drew themselves before it did. The app passes the bar its own words then.
+  it("draws the rings' words again when the app passes the words of the loaded strings file", async () => {
+    resetStrings()
+    expect(rings()[0].getAttribute('aria-label')).toBe('reach-close') // before: the id
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve(ftl) }))
+    try {
+      await initStrings()
+      el.searchLabel = 'Search the thesaurus'
+      await el.updateComplete
+      await (picker() as unknown as { updateComplete: Promise<boolean> }).updateComplete
+      expect(rings().map(r => r.getAttribute('aria-label'))).toEqual(['Close words', 'Their neighbours', 'One step further'])
+    } finally {
+      vi.unstubAllGlobals()
+      resetStrings()
+    }
+  })
+
+  it('keeps the suggestions while focus stays in the input', async () => {
+    mockAutocomplete.mockResolvedValue(TEST_SUGGESTIONS)
+    await typeAndDebounce(el, 'fir')
+    const input = el.shadowRoot!.querySelector('input')!
+    input.focus()
+    el.shadowRoot!.querySelector('.search-wrapper')!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    vi.advanceTimersByTime(20)
+    await el.updateComplete
+    expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(3)
   })
 })

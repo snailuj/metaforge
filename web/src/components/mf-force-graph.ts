@@ -10,8 +10,9 @@
 //
 // Rest when settled: an animation frame is asked for only while something moves
 // (the layout ticks, the camera glides, a drag's turn is still being paid out, a
-// direction key is held, a fade runs, a label eases in or out, a word shows its
-// loading ring, or forest motion runs). Otherwise a change asks for one frame and the canvas
+// direction key is held, a fade runs, a label eases in or out, a word new to the
+// graph blooms in (Words-Bloom-In, bloom.ts), a word shows its loading ring, or
+// forest motion runs). Otherwise a change asks for one frame and the canvas
 // rests. An unjudged link's flicker changes only when a spell ends, so a timer
 // wakes the loop then, for one frame. A pointer move is picked against the last
 // frame and draws only on a change.
@@ -170,7 +171,7 @@ import { createCamera, fitDistance, glideTo, look, move, orbit, resize, setCover
 import { createCoast } from '@/graph/coast'
 import {
   buildFrame, flickerKey, isVisible, motionRate, motionRun, MOTION_QUIET_MS, SPARK_MS,
-  type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod,
+  type DrawEdge, type DrawNode, type Frame, type FrameFilters, type FrameInput, type GlowMethod, type LabelBox,
 } from '@/graph/frame'
 import { createLabelMemory, placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
@@ -178,6 +179,7 @@ import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/re
 import { pick, pickEdge } from '@/graph/pick'
 import { attachInput, speedsFor, type InputHandle } from '@/graph/input'
 import { ghostFadesFor } from '@/graph/ghost-fade'
+import { newcomers, pruneBlooms, staggerStarts } from '@/graph/bloom'
 import { stepFlicker, STREAM_TICK_MS, type FlickerSpell } from '@/graph/flicker'
 import { copyWord, emit, emitWordSelect, forestFramePadding, forestHoverGate, forestLanded, linkTarget, FOREST_FRAME_AT_MS } from '@/graph/events'
 import { createFrameTimer, summarise, type FrameTimer } from '@/lib/frame-timer'
@@ -185,6 +187,9 @@ import { FRAME_BUDGET_MS } from '@/perf/verdict'
 import { loadWasmBytes } from '@/perf/wasm-source'
 import { timingOn } from '@/lib/timing'
 import { getString } from '@/lib/strings'
+import type { Reach } from '@/lib/settings'
+import type { MfReachPicker } from './mf-reach-picker'
+import './mf-reach-picker'
 
 /** What the element needs from the layout (graph/layout.ts). Tests pass a fake. */
 export type GraphLayout = Pick<Layout, 'setGraph' | 'tick' | 'positions' | 'indexOf' | 'releaseHeld' | 'size'> & { holdOnArrival: boolean }
@@ -234,6 +239,46 @@ const GROUP_MARGIN = 14
 const REAIM_SHARE = 0.03
 /** The home button's size, and the space between it and its word, CSS pixels. */
 const HOME_BUTTON = { size: 44, gap: 2 } as const
+/** The reach picker beside it: three 44 px rings, and the space either side of it, CSS pixels. */
+const REACH_PICKER = { width: 3 * 44, height: 44, gap: 2 } as const
+
+/** Where the home button goes for a drawn word, and whether that is over the word. */
+export type HomeSpot = { x: number; y: number; above: boolean; node: DrawNode }
+
+/** Over the word, or under it when its label sits over it. Null when the word is not drawn. */
+function homeSpot(n: DrawNode | undefined, view: { width: number; height: number }): HomeSpot | null {
+  if (!n || n.opacity <= 0 || n.x < 0 || n.x > view.width || n.y < 0 || n.y > view.height) return null
+  const box = n.labelBox
+  const labelOver = !!box && box.y + box.h <= n.y
+  const off = n.radius + HOME_BUTTON.gap
+  const x = Math.round(Math.min(view.width - HOME_BUTTON.size, Math.max(0, n.x - HOME_BUTTON.size / 2)))
+  const y = Math.round(labelOver ? n.y + off : n.y - off - HOME_BUTTON.size)
+  return { x, y, above: !labelOver, node: n }
+}
+
+const overlaps = (x: number, y: number, w: number, h: number, b: LabelBox): boolean =>
+  x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h
+
+/**
+ * The reach picker's place in the home button's row: on the side away from the
+ * word's label (after the button, when the label is over or under the word), or
+ * the other side when that one has no room. Moved further from the word if it
+ * would still cover the label.
+ */
+export function besideHome(spot: HomeSpot, width: number): { x: number; y: number } {
+  const { node: n, above } = spot
+  const label = n.labelBox
+  const after = spot.x + HOME_BUTTON.size + REACH_PICKER.gap
+  const before = spot.x - REACH_PICKER.gap - REACH_PICKER.width
+  const labelAfter = !!label && label.x + label.w / 2 > n.x + 1
+  const fitsAfter = after + REACH_PICKER.width <= width
+  const x = labelAfter ? (before >= 0 || !fitsAfter ? before : after) : (fitsAfter || before < 0 ? after : before)
+  let y = spot.y
+  if (label && overlaps(x, y, REACH_PICKER.width, REACH_PICKER.height, label)) {
+    y = above ? label.y - REACH_PICKER.gap - REACH_PICKER.height : label.y + label.h + REACH_PICKER.gap
+  }
+  return { x: Math.round(x), y: Math.round(y) }
+}
 
 /** What a guided move keeps in view: every shown word round one word, or a named group. */
 type Framing = { kind: 'word'; id: string } | { kind: 'words'; ids: readonly string[] }
@@ -332,6 +377,17 @@ export class MfForceGraph extends LitElement {
     .make-home.shown {
       visibility: visible;
     }
+    /* Moved by the frame loop in canvas pixels, which run left to right, so it is
+       anchored at the left; inside, the rings follow the page's direction. */
+    .reach-beside {
+      position: absolute;
+      inset-block-start: 0;
+      left: 0;
+      visibility: hidden;
+    }
+    .reach-beside.shown {
+      visibility: visible;
+    }
     .make-home span {
       display: grid;
       place-items: center;
@@ -390,6 +446,9 @@ export class MfForceGraph extends LitElement {
   @property({ attribute: false }) cover: { top: number; bottom: number } | null = null
   /** The word offered as the next home (the last one clicked): it wears the home button. */
   @property({ attribute: false }) homeCandidateId: string | null = null
+  /** The reach shown by the picker beside the home button. Null shows no picker: the
+   *  app passes null while the graph is locked for loading, so it is not there to focus. */
+  @property({ attribute: false }) pickerReach: Reach | null = null
 
   /** Set before the element connects; read once, when it first renders. */
   deps: Partial<CanvasGraphDeps> = {}
@@ -431,10 +490,22 @@ export class MfForceGraph extends LitElement {
   private readonly lookOwed = createCoast()
   private readonly paid = { a: 0, b: 0 }
   private labelMemory = createLabelMemory()
+  // Words-Bloom-In (bloom.ts): the ids on the graph at the last feed, the words
+  // new to it waiting for their first frame, and when each word still blooming
+  // started. A finished bloom is dropped, so the map holds only words growing now.
+  private bloomSeen = new Set<string>()
+  private bloomWave: string[] = []
+  private readonly blooms = new Map<string, number>()
   /** The player has moved the camera since the last guided move. */
   private playerMoved = false
   private homeButton: HTMLButtonElement | null = null
   private homeShownAt = ''
+  private reachPicker: MfReachPicker | null = null
+  private pickerShownAt = ''
+  // Focus in the reach picker, last heard: a lock takes the picker away without
+  // the player moving focus, so focus is owed to it when it comes back.
+  private pickerHeldFocus = false
+  private pickerOwedFocus = false
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
   /** The first framing distance: where ghosts are faintest (ghost-fade.ts). */
@@ -555,6 +626,10 @@ export class MfForceGraph extends LitElement {
     this.orbitOwed.clear()
     this.lookOwed.clear()
     this.labelMemory = createLabelMemory()
+    // A fresh layout places every word anew, so every word blooms again.
+    this.bloomSeen = new Set()
+    this.bloomWave = []
+    this.blooms.clear()
     this.d = { ...defaultDeps(), ...this.deps }
     this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
     try {
@@ -641,6 +716,8 @@ export class MfForceGraph extends LitElement {
     this.lookOwed.clear()
     this.homeButton = null
     this.homeShownAt = ''
+    this.reachPicker = null
+    this.pickerShownAt = ''
   }
 
   /** The graph cannot run. The caller shows why; only a reload can help. */
@@ -702,11 +779,7 @@ export class MfForceGraph extends LitElement {
     }
     // After the feed above, so the last arrival's warm-up still ran held.
     if (changed.has('loading') && !this.loading) this.layout?.releaseHeld('loading finished')
-    const button = this.renderRoot.querySelector<HTMLButtonElement>('.make-home')
-    if (button !== this.homeButton) {
-      this.homeButton = button
-      this.homeShownAt = ''
-    }
+    this.findHomeControls()
     this.hoverDirty = true
     this.requestDraw()
   }
@@ -724,6 +797,7 @@ export class MfForceGraph extends LitElement {
       console.error(`[${TAG}] the layout refused the graph; the last one stays`, err)
       return
     }
+    this.noteArrivals(nodes)
     this.layoutRunning = true
     const central = this.central()
     if (central && central.id !== this.centralId) {
@@ -735,6 +809,18 @@ export class MfForceGraph extends LitElement {
       this.frameOn({ kind: 'word', id: central.id }, { turn: FLYBY_TURN, again: true })
     }
     this.requestDraw()
+  }
+
+  /**
+   * Queue the words new to the graph to bloom. They start on the next frame
+   * drawn, not now, so a slow first frame cannot skip part of the growth.
+   */
+  private noteArrivals(nodes: readonly GraphNode[]): void {
+    const wave = newcomers(nodes, this.bloomSeen)
+    this.bloomSeen = new Set(nodes.map(n => n.id))
+    if (wave.length === 0) return
+    console.debug(`[${TAG}] new words bloom in`, { count: wave.length })
+    this.bloomWave = this.bloomWave.concat(wave)
   }
 
   private positionOf = (node: { id: string }, out: Vec3): boolean => {
@@ -1203,7 +1289,7 @@ export class MfForceGraph extends LitElement {
     if (this.hoverDirty) this.resolveHover()
     // Before the flicker step, so a spark a change allows is thrown in the same frame.
     this.stepMotion(now, dt)
-    moving = this.stepStream(now) || moving
+    moving = this.stepTimed(now) || moving
 
     // The lowest rung drops the glow only while the picture moves: a still
     // picture is drawn once, so it can afford sprite glow.
@@ -1255,6 +1341,21 @@ export class MfForceGraph extends LitElement {
   /** A loading ring turns, so the picture changes every frame while one is drawn. */
   private ringTurns(frame: Frame): boolean {
     return !this.reducedMotion && !!this.loadingIds && this.loadingIds.size > 0 && frame.nodes.some(n => n.loading)
+  }
+
+  /** What changes with the clock alone: the forest's stream and the words still blooming. True while either does. */
+  private stepTimed(now: number): boolean {
+    const streaming = this.stepStream(now)
+    return this.stepBlooms(now) || streaming
+  }
+
+  /** Start the words waiting for their first frame, as one wave, and forget finished blooms. True while a word still blooms. */
+  private stepBlooms(now: number): boolean {
+    if (this.bloomWave.length > 0) {
+      staggerStarts(this.bloomWave, now, this.blooms)
+      this.bloomWave = []
+    }
+    return pruneBlooms(this.blooms, now, this.reducedMotion)
   }
 
   /** Steps the flicker no more often than the old renderer did. True while a
@@ -1393,35 +1494,70 @@ export class MfForceGraph extends LitElement {
     input.hoverId = this.hoverId
     input.loadingIds = this.loadingIds
     input.labelDepth = this.focusDepth
+    input.blooms = this.blooms
     return input
   }
 
+  /** Pick up the home button and the reach picker after a render made or removed them. */
+  private findHomeControls(): void {
+    const button = this.renderRoot.querySelector<HTMLButtonElement>('.make-home')
+    if (button !== this.homeButton) {
+      this.homeButton = button
+      this.homeShownAt = ''
+    }
+    const picker = this.renderRoot.querySelector<MfReachPicker>('.reach-beside')
+    if (picker !== this.reachPicker) {
+      this.reachPicker = picker
+      this.pickerShownAt = ''
+      this.pickerOwedFocus = picker !== null && this.pickerHeldFocus
+    }
+  }
+
   /**
-   * Put the home button by the candidate word as this frame drew it: over the
-   * word, or under it when its label sits over it. Hidden when the word is not
-   * drawn. Writes a style only when the place changed, so a still graph writes none.
+   * Put the home button by the candidate word as this frame drew it (homeSpot),
+   * and the reach picker beside it (besideHome). Both hide when the word is not
+   * drawn. Writes a style only when a place changed, so a still graph writes none.
    */
   private placeHomeButton(frame: Frame): void {
-    const button = this.homeButton
-    if (!button) return
     const id = this.homeCandidateId
-    let at = ''
-    if (id !== null) {
-      const n = frame.nodes.find(d => d.id === id)
-      if (n && n.opacity > 0 && n.x >= 0 && n.x <= this.camera.width && n.y >= 0 && n.y <= this.camera.height) {
-        const box = n.labelBox
-        const labelOver = !!box && box.y + box.h <= n.y
-        const off = n.radius + HOME_BUTTON.gap
-        const x = Math.round(Math.min(this.camera.width - HOME_BUTTON.size, Math.max(0, n.x - HOME_BUTTON.size / 2)))
-        const y = Math.round(labelOver ? n.y + off : n.y - off - HOME_BUTTON.size)
-        at = `translate(${x}px, ${y}px)`
-      }
+    const spot = id === null ? null : homeSpot(frame.nodes.find(d => d.id === id), this.camera)
+    const button = this.homeButton
+    const at = spot ? `translate(${spot.x}px, ${spot.y}px)` : ''
+    if (button && at !== this.homeShownAt) {
+      this.homeShownAt = at
+      button.classList.toggle('shown', at !== '')
+      if (at) button.style.transform = at
     }
-    if (at === this.homeShownAt) return
-    this.homeShownAt = at
-    button.classList.toggle('shown', at !== '')
-    if (at) button.style.transform = at
+    this.placeReachPicker(spot)
   }
+
+  /** The picker's words go on the side of it away from the word. */
+  private placeReachPicker(spot: HomeSpot | null): void {
+    const picker = this.reachPicker
+    if (!picker) return
+    const place = spot ? besideHome(spot, this.camera.width) : null
+    const at = place ? `translate(${place.x}px, ${place.y}px)` : ''
+    const key = `${at}|${spot?.above}`
+    if (key === this.pickerShownAt) return
+    this.pickerShownAt = key
+    picker.classList.toggle('shown', at !== '')
+    if (at) picker.style.transform = at
+    picker.captionAbove = spot?.above ?? false
+    if (at && this.pickerOwedFocus) this.returnPickerFocus(picker)
+  }
+
+  /** Once the picker is back on screen; not if the player has put focus somewhere since. */
+  private returnPickerFocus(picker: MfReachPicker): void {
+    this.pickerOwedFocus = false
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    console.debug(`[${TAG}] focus back to the reach picker after the lock`)
+    picker.focusChosen()
+  }
+
+  private readonly onPickerFocusIn = (): void => { this.pickerHeldFocus = true }
+  // Focus that went somewhere is the player's move; focus that went nowhere was taken.
+  private readonly onPickerFocusOut = (e: FocusEvent): void => { if (e.relatedTarget) this.pickerHeldFocus = false }
 
   /** Re-read the ghosts' fades only when the camera or the layout moved. */
   private updateGhostFades(layoutStepped: boolean): void {
@@ -1490,6 +1626,10 @@ export class MfForceGraph extends LitElement {
         ? html`<button class="make-home" type="button" title=${offer} aria-label=${offer} @click=${this.onMakeHome}>
             <span><svg aria-hidden="true" viewBox="0 0 20 14" width="18" height="13"><path d="M2 12.5V3.5l4 4 4-6 4 6 4-4v9z" /></svg></span>
           </button>`
+        : nothing}
+      ${offer && this.pickerReach !== null
+        ? html`<mf-reach-picker class="reach-beside" plate .reach=${this.pickerReach}
+            @focusin=${this.onPickerFocusIn} @focusout=${this.onPickerFocusOut}></mf-reach-picker>`
         : nothing}
     `
   }

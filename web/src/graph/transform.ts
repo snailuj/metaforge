@@ -322,6 +322,12 @@ export function mergeGlimpse(
   return { nodes: [...graph.nodes, ...nodes], links: [...graph.links, ...links] }
 }
 
+/** The nodes `after` holds that `before` lacked, ghosts included, in graph order. */
+export function addedNodes(before: GraphData, after: GraphData): GraphNode[] {
+  const had = new Set(before.nodes.map(n => n.id))
+  return after.nodes.filter(n => !had.has(n.id))
+}
+
 /**
  * Make ghosts full. Each changed node is a fresh object (its label must be
  * rebuilt), so links touching one are rebuilt with string endpoints that d3

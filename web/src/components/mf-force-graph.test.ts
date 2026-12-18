@@ -1,10 +1,12 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { GraphData } from '@/graph/types'
 import { FOREST_FADE_MS, FOREST_RING } from '@/graph/forest'
 import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapAt, VIEW, type Mounted } from './testing/canvas-graph-harness'
 import { pick } from '@/graph/pick'
-import { MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS } from '@/graph/frame'
-import { FLYBY_TURN } from './mf-force-graph'
+import { MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS, type FrameInput } from '@/graph/frame'
+import { BLOOM_MS, LABEL_FROM, WAVE_GAP_MS, WAVE_SPAN_MS } from '@/graph/bloom'
+import { besideHome, FLYBY_TURN } from './mf-force-graph'
+import type { DrawNode } from '@/graph/frame'
 import { mulberry32 } from '@/lib/random'
 
 vi.mock('@/lib/strings', () => ({
@@ -1724,6 +1726,197 @@ describe('Home-Star-Is-Set-At-The-Word', () => {
   })
 })
 
+describe('Reach-Picker-Beside-The-Word', () => {
+  type Box = { x: number; y: number; w: number; h: number }
+  const crown = (mm: Mounted) => mm.el.shadowRoot!.querySelector<HTMLButtonElement>('.make-home')
+  const picker = (mm: Mounted) => mm.el.shadowRoot!.querySelector<HTMLElement & { reach: number; updateComplete: Promise<boolean> }>('mf-reach-picker')
+  const rings = (mm: Mounted) => [...(picker(mm)?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
+  /** The box a frame-placed control covers: its transform, and its size in CSS pixels. */
+  const boxOf = (e: HTMLElement, w: number, h: number): Box => {
+    const [x, y] = e.style.transform.match(/-?\d+(\.\d+)?/g)!.map(Number)
+    return { x, y, w, h }
+  }
+  const overlap = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+  async function offer(id: string, pickerReach: 1 | 2 | 3 | null = 2): Promise<void> {
+    m = await mountCanvasGraph({ graphData: fire, homeCandidateId: id, pickerReach })
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+  }
+
+  // Rule: beside the offered word, the picker sits in the crown's row, touching
+  // neither the crown nor the word's label, and shows the reach it is given.
+  it("sits in the crown's row, clear of the crown and of the word's label, for every word offered", async () => {
+    for (const id of ['blaze', 'flame', 'ember']) {
+      await offer(id, 3)
+      const p = picker(m)!
+      expect(p.classList.contains('shown')).toBe(true)
+      const rings3 = boxOf(p, 132, 44)
+      const c = boxOf(crown(m)!, 44, 44)
+      const label = m.el.__test_frame!.nodes.find(n => n.id === id)!.labelBox
+      expect(label).not.toBeNull() // reached the state: the word has a label to keep clear of
+      expect(overlap(rings3, c)).toBe(false)
+      expect(overlap(rings3, label!)).toBe(false)
+      expect(Math.abs(rings3.y - c.y)).toBeLessThan(1) // the crown's row
+      expect(Math.min(Math.abs(rings3.x - (c.x + 44)), Math.abs(c.x - (rings3.x + 132)))).toBeLessThan(8) // beside it
+      await p.updateComplete
+      expect(p.reach).toBe(3)
+      expect(rings(m).map(r => r.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true'])
+      m.el.remove()
+    }
+  })
+
+  // The same rule at the edges, on hand-placed words: a 44 px crown at (x, y) over a
+  // word at (wx, 300) in an 800 px view, with its label where each case puts it.
+  describe('besideHome', () => {
+    const spotFor = (wx: number, label: Box | null, above = true) => ({
+      x: wx - 22, y: above ? 250 : 306, above,
+      node: { x: wx, y: 300, radius: 4, labelBox: label } as unknown as DrawNode,
+    })
+    const clear = (spot: ReturnType<typeof spotFor>) => {
+      const p = besideHome(spot, 800)
+      const box = { x: p.x, y: p.y, w: 132, h: 44 }
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + 132).toBeLessThanOrEqual(800)
+      expect(overlap(box, { x: spot.x, y: spot.y, w: 44, h: 44 })).toBe(false)
+      if (spot.node.labelBox) expect(overlap(box, spot.node.labelBox)).toBe(false)
+      return p.x > spot.x ? 'after' : 'before'
+    }
+    const right = (wx: number): Box => ({ x: wx + 10, y: 290, w: 60, h: 20 })
+    const left = (wx: number): Box => ({ x: wx - 70, y: 290, w: 60, h: 20 })
+
+    it('goes on the side away from a label beside the word', () => {
+      expect(clear(spotFor(400, right(400)))).toBe('before')
+      expect(clear(spotFor(400, left(400)))).toBe('after')
+    })
+
+    it('goes after the crown for a label over or under the word, or none', () => {
+      expect(clear(spotFor(400, { x: 370, y: 312, w: 60, h: 20 }))).toBe('after') // under: the crown is over the word
+      expect(clear(spotFor(400, { x: 370, y: 268, w: 60, h: 20 }, false))).toBe('after') // over: the crown is under it
+      expect(clear(spotFor(400, null))).toBe('after')
+    })
+
+    it('takes the other side, kept clear of the label, where its own side has no room', () => {
+      expect(clear(spotFor(100, right(100)))).toBe('after') // no room before
+      expect(clear(spotFor(760, left(760)))).toBe('before') // no room after
+      expect(clear(spotFor(760, null, false))).toBe('before')
+    })
+  })
+
+  it('puts its words on the side away from the word', async () => {
+    await offer('blaze')
+    const p = picker(m)!
+    const word = screenOf(m.el, 'blaze')
+    const above = boxOf(p, 132, 44).y < word.y
+    expect(p.hasAttribute('caption-above')).toBe(above)
+  })
+
+  // Rule: the picker beside the word hides with the crown.
+  it('offers no picker for no word or the central word, and hides it with the crown for a word not drawn', async () => {
+    await offer('fire')
+    expect(crown(m)).toBeNull()
+    expect(picker(m)).toBeNull()
+    m.el.homeCandidateId = null
+    await m.el.updateComplete
+    expect(picker(m)).toBeNull()
+    m.el.homeCandidateId = 'flame'
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(picker(m)!.classList.contains('shown')).toBe(true) // the twin: a drawn word shows it
+    m.el.hiddenRarities = new Set(['rare']) as never
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(crown(m)!.classList.contains('shown')).toBe(false)
+    expect(picker(m)!.classList.contains('shown')).toBe(false)
+  })
+
+  // Rule: the picker beside the word is not focusable while the graph is locked:
+  // the app passes no reach then, and the picker is not there to focus.
+  it('has nothing to focus while it is given no reach, and comes back when given one', async () => {
+    await offer('blaze', null)
+    expect(crown(m)).not.toBeNull() // reached the state: a word is offered
+    expect(picker(m)).toBeNull()
+    expect(m.el.shadowRoot!.querySelectorAll('[role="radio"]').length).toBe(0)
+    m.el.pickerReach = 1
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(picker(m)!.classList.contains('shown')).toBe(true)
+    m.el.pickerReach = null
+    await m.el.updateComplete
+    expect(picker(m)).toBeNull()
+    m.el.pickerReach = 3 // and again, in the same place as before
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(picker(m)!.classList.contains('shown')).toBe(true)
+  })
+
+  // Rule: focus taken away with the picker by a lock comes back to it when it
+  // returns, unless the player has put focus somewhere since.
+  describe('focus across a lock', () => {
+    const ringFocused = (mm: Mounted) => mm.el.shadowRoot!.activeElement === picker(mm)
+      ? picker(mm)!.shadowRoot!.activeElement?.getAttribute('aria-label') ?? null
+      : null
+    async function lockAndReturn(during?: () => void): Promise<void> {
+      m!.el.pickerReach = null
+      await m!.el.updateComplete
+      expect(picker(m!)).toBeNull() // reached the state: the lock took the picker away
+      during?.()
+      m!.el.pickerReach = 3
+      await m!.el.updateComplete
+      await picker(m!)!.updateComplete
+      m!.frames.runUntilIdle()
+    }
+
+    it('gives focus back to the current ring when the picker returns', async () => {
+      await offer('blaze', 2)
+      await picker(m)!.updateComplete
+      rings(m)[1].focus()
+      expect(ringFocused(m)).toBe('reach-neighbours')
+      await lockAndReturn()
+      expect(ringFocused(m)).toBe('reach-further')
+    })
+
+    it('leaves focus where the player put it during the lock', async () => {
+      await offer('blaze', 2)
+      await picker(m)!.updateComplete
+      rings(m)[1].focus()
+      const elsewhere = document.createElement('button')
+      document.body.appendChild(elsewhere)
+      try {
+        await lockAndReturn(() => elsewhere.focus())
+        expect(document.activeElement).toBe(elsewhere)
+        expect(ringFocused(m)).toBeNull()
+      } finally {
+        elsewhere.remove()
+      }
+    })
+
+    it('does not take focus for a picker the player had left before the lock', async () => {
+      await offer('blaze', 2)
+      await picker(m)!.updateComplete
+      rings(m)[1].focus()
+      crown(m)!.focus() // left for the crown
+      crown(m)!.blur()
+      await lockAndReturn()
+      expect(ringFocused(m)).toBeNull()
+    })
+  })
+
+  // Rule: a ring chosen beside the word asks the app, outside the graph, for that reach.
+  it('lets a ring chosen beside the word ask for its reach outside the graph', async () => {
+    await offer('blaze', 2)
+    await picker(m)!.updateComplete
+    const got: number[] = []
+    const hear = (e: Event) => got.push((e as CustomEvent<{ reach: number }>).detail.reach)
+    document.addEventListener('mf-reach-change', hear)
+    try {
+      rings(m)[2].click()
+      expect(got).toEqual([3])
+    } finally {
+      document.removeEventListener('mf-reach-change', hear)
+    }
+  })
+})
+
 describe('Labels-Hold-Their-Place, in the element', () => {
   it('sizes labels by depth once the view is off the flat face-on one', async () => {
     m = await mountCanvasGraph({ graphData: fire })
@@ -1741,12 +1934,232 @@ describe('Labels-Hold-Their-Place, in the element', () => {
     }
     m.el.graphData = grown
     await m.el.updateComplete
-    m.frames.run(2)
-    const spark = m.el.__test_frame!.nodes.find(n => n.id === 'spark')!
+    // The label waits while its word blooms (Words-Bloom-In), then eases in.
+    const sparkNow = () => m!.el.__test_frame!.nodes.find(n => n.id === 'spark')!
+    m.frames.run(1)
+    for (let i = 0; i < 30 && !sparkNow().labelBox; i++) m.frames.run(1)
+    m.frames.run(1)
+    const spark = sparkNow()
     expect(spark.labelBox).not.toBeNull()
     expect(spark.labelFade).toBeGreaterThan(0)
     expect(spark.labelFade).toBeLessThan(1)
     m.frames.runUntilIdle()
     expect(m.el.__test_frame!.nodes.find(n => n.id === 'spark')!.labelFade).toBe(1)
+  })
+})
+
+describe('Words-Bloom-In, in the element', () => {
+  let buildFull: typeof import('@/graph/frame').buildFrame
+  beforeAll(async () => {
+    buildFull = (await vi.importActual<typeof import('@/graph/frame')>('@/graph/frame')).buildFrame
+  })
+  /** Each word of the last frame, beside how it would be drawn in full: the same frame's input with no blooms. */
+  const drawnAndFull = (mm: Mounted) => {
+    const input = built[built.length - 1].input as FrameInput
+    const full = new Map(buildFull({ ...input, blooms: null }).nodes.map(n => [n.id, n]))
+    return mm.el.__test_frame!.nodes.map(n => ({ n, full: full.get(n.id)! }))
+  }
+  /** `base` with new words hung off blaze, in the order given. */
+  const withWave = (base: GraphData, ids: readonly string[]): GraphData => ({
+    nodes: [...base.nodes, ...ids.map(id => ({ id, word: id, relationType: 'synonym' as const, val: 2, rarity: 'common' as const, order: 2 }))],
+    links: [...base.links, ...ids.map(id => ({ source: 'blaze', target: id, relationType: 'synonym' as const, order: 2 }))],
+  })
+  /** Runs frames one at a time until none is asked for, calling `each` after every one. */
+  const eachFrame = (mm: Mounted, each: () => void, limit = 1000) => {
+    for (let ran = 0; mm.frames.pending > 0; ran++) {
+      if (ran >= limit) throw new Error(`frames still asked for after ${limit}`)
+      mm.frames.run(1)
+      each()
+    }
+  }
+  const isOld = (id: string) => fire.nodes.some(n => n.id === id)
+
+  // Rule: a word drawn for the first time starts smaller than full size and
+  // grows, never shrinking, to full size by the end of its bloom. The first
+  // graph of a search is the main case.
+  it('grows every word of the first graph from nothing to full size', async () => {
+    m = await mountCanvasGraph({ graphData: fire }, { settle: false })
+    m.frames.run(1)
+    const first = drawnAndFull(m)
+    expect(first.map(w => w.n.id).sort()).toEqual(['blaze', 'ember', 'fire', 'flame'])
+    for (const { n, full } of first) {
+      expect(full.radius).toBeGreaterThan(0)
+      expect(n.radius).toBeLessThan(full.radius)
+    }
+    const share = new Map<string, number>()
+    eachFrame(m, () => {
+      for (const { n, full } of drawnAndFull(m)) {
+        const now = n.radius / full.radius
+        expect(now).toBeGreaterThanOrEqual((share.get(n.id) ?? 0) - 1e-9)
+        share.set(n.id, now)
+      }
+    })
+    for (const { n, full } of drawnAndFull(m)) {
+      expect(n.radius).toBe(full.radius)
+      expect(n.opacity).toBe(full.opacity)
+    }
+  })
+
+  // Rule: a word already on the graph never shrinks or regrows when new words
+  // arrive. The new words of the same change do bloom, so the case is reached.
+  it('never shrinks or fades a word already on the graph when new words arrive', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = withWave(fire, ['spark', 'glow'])
+    await m.el.updateComplete
+    let newGrew = false
+    eachFrame(m, () => {
+      for (const { n, full } of drawnAndFull(m)) {
+        if (isOld(n.id)) {
+          expect(n.radius).toBe(full.radius)
+          expect(n.opacity).toBe(full.opacity)
+        } else if (n.radius < full.radius) newGrew = true
+      }
+    })
+    expect(newGrew).toBe(true)
+  })
+
+  /** When each word of a wave was first drawn at all, on the harness clock. */
+  const firstDrawn = async (ids: readonly string[]) => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = withWave(fire, ids)
+    await m.el.updateComplete
+    const seen = new Map<string, number>()
+    eachFrame(m, () => {
+      for (const n of m!.el.__test_frame!.nodes) if (n.opacity > 0 && !seen.has(n.id)) seen.set(n.id, m!.clock.t)
+    })
+    return ids.map(id => seen.get(id)!)
+  }
+
+  // Rule: words of one wave start in arrival order and the whole wave starts
+  // within WAVE_SPAN_MS. The ids run against their arrival order, so a wave
+  // started by id would fail.
+  it('starts the words of a big wave in arrival order, all within the span', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `w${String(29 - i).padStart(2, '0')}`)
+    const times = await firstDrawn(ids)
+    for (let i = 1; i < times.length; i++) expect(times[i]).toBeGreaterThanOrEqual(times[i - 1])
+    const spread = times[times.length - 1] - times[0]
+    expect(spread).toBeLessThanOrEqual(WAVE_SPAN_MS + 16)
+    // Negative twin: not one batch.
+    expect(spread).toBeGreaterThan(WAVE_SPAN_MS - 100)
+  })
+
+  // Negative twin: a small wave is not squeezed; its words start WAVE_GAP_MS apart.
+  it('starts the words of a small wave WAVE_GAP_MS apart', async () => {
+    const times = await firstDrawn(['spark', 'glow', 'cinder'])
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(WAVE_GAP_MS - 16)
+    expect(times[1] - times[0]).toBeLessThanOrEqual(WAVE_GAP_MS + 16)
+    expect(times[2] - times[0]).toBeGreaterThanOrEqual(2 * WAVE_GAP_MS - 16)
+    expect(times[2] - times[0]).toBeLessThanOrEqual(2 * WAVE_GAP_MS + 16)
+  })
+
+  // Rule: with reduced motion a new word's size is full from its first frame
+  // and only its opacity eases. Twin of the first test, where it starts small.
+  it('under reduced motion draws a new word full size from its first frame and only fades it in', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
+    m = await mountCanvasGraph({ graphData: fire }, { settle: false })
+    m.frames.run(1)
+    for (const { n, full } of drawnAndFull(m)) {
+      expect(n.radius).toBe(full.radius)
+      expect(n.opacity).toBeLessThan(full.opacity)
+    }
+    let fading = false
+    eachFrame(m, () => {
+      for (const { n, full } of drawnAndFull(m)) {
+        expect(n.radius).toBe(full.radius)
+        if (n.opacity > 0 && n.opacity < full.opacity) fading = true
+      }
+    })
+    expect(fading).toBe(true)
+    for (const { n, full } of drawnAndFull(m)) expect(n.opacity).toBe(full.opacity)
+    vi.unstubAllGlobals()
+  })
+
+  // Rule: the render loop keeps running while a bloom is active and rests after it ends.
+  it('keeps drawing while new words bloom, then rests', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = withWave(fire, ['spark', 'glow'])
+    await m.el.updateComplete
+    const from = m.clock.t
+    m.frames.runUntilIdle()
+    // The fake layout rests after a few steps; the second word's bloom ends 440 ms in.
+    expect(m.clock.t - from).toBeGreaterThanOrEqual(WAVE_GAP_MS + BLOOM_MS)
+    expect(m.frames.pending).toBe(0)
+    const asked = m.frames.requested
+    vi.advanceTimersByTime(5000)
+    expect(m.frames.requested).toBe(asked)
+  })
+
+  // Negative twin: a change that brings no new word rests as soon as the layout does.
+  it('rests as soon as the layout does when a change brings no new word', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = { nodes: fire.nodes, links: [...fire.links, { source: 'blaze', target: 'flame', relationType: 'synonym', order: 2 }] }
+    await m.el.updateComplete
+    const from = m.clock.t
+    m.frames.runUntilIdle()
+    expect(m.layout.setGraphCalls).toBe(2)
+    expect(m.clock.t - from).toBeLessThan(BLOOM_MS / 2)
+  })
+
+  // Rule: a new word's label waits until its mark is most of the way grown, then eases in.
+  it('holds a new word\'s label until its mark is most grown, then eases it in', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = withWave(fire, ['spark'])
+    await m.el.updateComplete
+    let opened: { share: number; fade: number } | null = null
+    eachFrame(m, () => {
+      const w = drawnAndFull(m!).find(x => x.n.id === 'spark')!
+      const share = w.n.radius / w.full.radius
+      if (share < LABEL_FROM - 1e-9) expect(w.n.labelBox).toBeNull()
+      else if (!opened && w.n.labelBox) opened = { share, fade: w.n.labelFade }
+    })
+    expect(opened).not.toBeNull()
+    expect(opened!.share).toBeGreaterThanOrEqual(LABEL_FROM - 1e-9)
+    expect(opened!.fade).toBeGreaterThan(0)
+    expect(opened!.fade).toBeLessThan(1)
+    expect(m.el.__test_frame!.nodes.find(n => n.id === 'spark')!.labelFade).toBe(1)
+  })
+
+  const homeButton = (mm: Mounted) => mm.el.shadowRoot!.querySelector<HTMLButtonElement>('.make-home')
+
+  /** How far the home button sits from its word, CSS pixels, as placeOf in Home-Star-Is-Set-At-The-Word reads it. */
+  const crownOffset = (mm: Mounted, id: string) => {
+    const [x, y] = homeButton(mm)!.style.transform.match(/-?\d+(\.\d+)?/g)!.map(Number)
+    const word = screenOf(mm.el, id)
+    return { dx: x + 22 - word.x, dy: y + 22 - word.y }
+  }
+
+  // Rule: blooming words never make the home crown flicker: beside a word
+  // already on the graph it stays shown, at the same offset, while new words
+  // bloom (the camera may still re-aim at the new words; the crown follows)...
+  it('keeps the home crown shown and in place beside an old word while new words bloom', async () => {
+    m = await mountCanvasGraph({ graphData: fire, homeCandidateId: 'blaze' })
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(homeButton(m)!.classList.contains('shown')).toBe(true)
+    const before = crownOffset(m, 'blaze')
+    m.el.graphData = withWave(fire, ['spark', 'glow'])
+    await m.el.updateComplete
+    let frames = 0
+    eachFrame(m, () => {
+      frames++
+      expect(homeButton(m!)!.classList.contains('shown')).toBe(true)
+      const now = crownOffset(m!, 'blaze')
+      expect(Math.abs(now.dx - before.dx)).toBeLessThanOrEqual(1)
+      expect(Math.abs(now.dy - before.dy)).toBeLessThanOrEqual(1)
+    })
+    expect(frames).toBeGreaterThan((WAVE_GAP_MS + BLOOM_MS) / 16 - 2)
+  })
+
+  // ...and beside a word that is itself blooming it shows once and stays.
+  it('shows the home crown once, and for good, beside a word that is blooming', async () => {
+    m = await mountCanvasGraph({ graphData: fire })
+    m.el.graphData = withWave(fire, ['spark', 'glow'])
+    m.el.homeCandidateId = 'glow'
+    await m.el.updateComplete
+    const states: boolean[] = []
+    eachFrame(m, () => { states.push(homeButton(m!)!.classList.contains('shown')) })
+    const turns = states.filter((v, i) => i > 0 && v !== states[i - 1]).length
+    expect(states.at(-1)).toBe(true)
+    expect(turns).toBeLessThanOrEqual(1)
   })
 })
