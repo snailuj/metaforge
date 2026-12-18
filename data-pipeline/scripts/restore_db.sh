@@ -34,4 +34,15 @@ sqlite3 "$DB_FILE" < "$SQL_FILE"
 sqlite3 "$DB_FILE" "CREATE INDEX IF NOT EXISTS idx_lemmas_synset_id ON lemmas(synset_id);"
 echo "Ensured index idx_lemmas_synset_id on lemmas(synset_id)."
 
+# /thesaurus/lookups filters relations by source_synset IN (...) AND
+# relation_type IN (...). With only the single-column indexes the planner picks
+# idx_relations_type and scans every relation of those types (906 ms for 68
+# words; 129 ms with this index and ANALYZE).
+sqlite3 "$DB_FILE" "CREATE INDEX IF NOT EXISTS idx_relations_source_type ON relations(source_synset, relation_type);"
+echo "Ensured index idx_relations_source_type on relations(source_synset, relation_type)."
+
+# A restored db has no sqlite_stat1, so the planner cannot tell the indexes apart.
+sqlite3 "$DB_FILE" "ANALYZE;"
+echo "Ran ANALYZE."
+
 echo "Done. Restored $(sqlite3 "$DB_FILE" "SELECT count(*) FROM sqlite_master WHERE type='table';") tables."
