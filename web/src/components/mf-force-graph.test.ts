@@ -10,6 +10,7 @@ import type { DrawNode } from '@/graph/frame'
 import { mulberry32 } from '@/lib/random'
 
 vi.mock('@/lib/strings', () => ({
+  onStringsLoaded: () => () => {},
   getString: (id: string, args?: Record<string, string>) => (id === 'graph-return' ? `Return to ${args?.word}` : id),
 }))
 

@@ -1,6 +1,7 @@
 import { LitElement, html, svg, css, nothing } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 import type { Reach } from '@/lib/settings'
 
 // How far a search or a clicked word reaches: a dot (the word) and three rings
@@ -39,6 +40,9 @@ function rightToLeft(start: Node): boolean {
 
 @customElement('mf-reach-picker')
 export class MfReachPicker extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       display: inline-block;

@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 import { initialProgress, isBusy, type ProgressLine, type ProgressState } from '@/progress/model'
 import { label, lineText, summaryText } from '@/progress/text'
 
@@ -39,6 +40,9 @@ function writeOpen(open: boolean): void {
  */
 @customElement('mf-progress-panel')
 export class MfProgressPanel extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       position: absolute;

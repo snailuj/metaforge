@@ -63,6 +63,7 @@ vi.mock('./mf-force-graph', () => {
 
 // Mock the strings module
 vi.mock('@/lib/strings', () => ({
+  onStringsLoaded: () => () => {},
   initStrings: vi.fn().mockResolvedValue(undefined),
   getString: vi.fn((id: string, args?: Record<string, string | number>) => {
     if (id === 'results-word-not-found' && args?.word) return `Not found: ${args.word}`

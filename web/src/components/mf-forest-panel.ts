@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 import type { ForestEndpoint, ForestResponse } from '@/types/api'
 import { LIVE_SCORE, pathKey, pathTarget, type ForestTarget } from '@/graph/forest'
 import { MAX_HOPS, MIN_HOPS, canBrowse, inFlight, initialForestState, sameTarget, type ForestEvent, type ForestState } from '@/forest/state'
@@ -38,6 +39,9 @@ interface SheetDrag {
  */
 @customElement('mf-forest-panel')
 export class MfForestPanel extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       position: absolute;

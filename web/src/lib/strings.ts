@@ -1,6 +1,17 @@
 import { FluentBundle, FluentResource } from '@fluent/bundle'
 
 let bundle: FluentBundle | null = null
+const loadListeners = new Set<() => void>()
+
+/**
+ * Call `listener` each time a strings file finishes loading. Components that
+ * render before the fetch resolves show raw ids until something re-renders
+ * them, so they subscribe here (see StringsController). Returns an unsubscribe.
+ */
+export function onStringsLoaded(listener: () => void): () => void {
+  loadListeners.add(listener)
+  return () => loadListeners.delete(listener)
+}
 
 /**
  * Fetch and parse the Fluent strings file.
@@ -20,6 +31,7 @@ export async function initStrings(locale = 'en-GB'): Promise<void> {
   if (errors.length) {
     console.error('Fluent parse errors:', errors)
   }
+  for (const listener of loadListeners) listener()
 }
 
 /** Reset the bundle — for testing only. */

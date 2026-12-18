@@ -44,6 +44,7 @@ vi.mock('./mf-force-graph', () => {
 })
 
 vi.mock('@/lib/strings', () => ({
+  onStringsLoaded: () => () => {},
   initStrings: vi.fn().mockResolvedValue(undefined),
   getString: vi.fn((id: string) => id),
 }))
