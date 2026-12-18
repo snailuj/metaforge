@@ -813,7 +813,7 @@ describe('MfApp re-centre and navigation history', () => {
     expect(lookupWord).not.toHaveBeenCalled() // blaze's lookup is reused
     expect((el.shadowRoot!.querySelector('mf-results-panel') as any).result.word).toBe('blaze')
     expect((el.shadowRoot!.querySelector('mf-search-bar') as any).value).toBe('blaze')
-    expect(location.hash).toBe('#/word/blaze')
+    expect(location.hash).toBe('#/word/blaze?from=fire&open=blaze') // the link names the first word and what was opened
     expect(recentreButton()).toBeNull() // the target is now the source
   })
 
@@ -870,7 +870,7 @@ describe('MfApp re-centre and navigation history', () => {
     expect(central()).toBe('fire')
     expect(nodeIds()).toEqual(before)
     expect((el as any).currentWord).toBe('fire')
-    expect(location.hash).toBe('#/word/fire')
+    expect(location.hash).toBe('#/word/fire?open=blaze') // the restored view had blaze open
     expect(lookupWord).not.toHaveBeenCalled() // restored, not refetched
   })
 
@@ -2386,5 +2386,244 @@ describe('MfApp reach', () => {
       expect(lookedUp()).toEqual(expect.arrayContaining(['c1', 'c1a'])) // c1a is level 2 under the click
       expect(lookedUp()).not.toContain('f2')
     })
+  })
+})
+
+describe('MfApp copy link', () => {
+  let el: MfApp
+  let writeText: ReturnType<typeof vi.fn>
+  const button = () => el.shadowRoot!.querySelector<HTMLButtonElement>('button.link-button')
+  const toastShow = () => vi.spyOn(el.shadowRoot!.querySelector('mf-toast')!, 'show')
+
+  /** Phones are a coarse pointer; navigator.share exists only where the test says. */
+  function device({ coarse = false, share }: { coarse?: boolean; share?: (data: ShareData) => Promise<void> } = {}): void {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: coarse && q.includes('coarse'), addEventListener: () => {}, removeEventListener: () => {} }))
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true, writable: true })
+  }
+
+  beforeEach(async () => {
+    window.location.hash = ''
+    writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true, writable: true })
+    device()
+    el = new MfApp()
+    document.body.appendChild(el)
+    await el.updateComplete
+    await new Promise(r => setTimeout(r, 0))
+    await el.updateComplete
+    useLookups({ fire: mockResult, blaze: blazeLookup })
+  })
+
+  afterEach(() => {
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    delete (navigator as { clipboard?: unknown }).clipboard
+    delete (navigator as { share?: unknown }).share
+    window.location.hash = ''
+  })
+
+  // Rule: the control is there only while a graph that a link can rebuild is on screen.
+  it('shows no control before a graph is on screen, and a named button once it is', async () => {
+    expect((el as any).appState).toBe('idle')
+    expect(button()).toBeNull()
+    vi.mocked(lookupWord).mockRejectedValueOnce(new Error('offline'))
+    await search(el, 'fire')
+    expect((el as any).appState).toBe('error')
+    expect(button()).toBeNull()
+
+    await search(el, 'fire')
+    expect((el as any).appState).toBe('ready')
+    expect(button()).not.toBeNull()
+    expect(button()!.type).toBe('button')
+    expect(button()!.textContent!.trim()).toBe('link-copy')
+    // It sits with the search box.
+    expect(button()!.closest('.search-container')).not.toBeNull()
+  })
+
+  // Rule: a press copies the very link that rebuilds the graph on screen, and says so.
+  it('copies exactly currentLinkUrl() and confirms it in a toast', async () => {
+    await search(el, 'fire')
+    await select(el, 'blaze')
+    const url = el.currentLinkUrl()
+    // Not a bare search: the opened word is in the link.
+    expect(url).toMatch(/#\/word\/fire\?open=blaze$/)
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledWith(url)
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
+
+  // Rule: when the link cannot hold every opened word, the visitor is told how many it brings back.
+  it('says the link brings back only the first 50 words when it had to leave some out', async () => {
+    const { getString } = await import('@/lib/strings')
+    await search(el, 'fire')
+    const opened = Array.from({ length: 51 }, (_, i) => `word${i}`)
+    ;(el as any).expanded = new Map([['fire', mockResult], ...opened.map(w => [w, { word: w, senses: [] }] as const)])
+    const url = el.currentLinkUrl()
+    expect(decodeURIComponent(url.split('open=')[1]).split(',')).toEqual(opened.slice(0, 50))
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledWith(url)
+    expect(getString).toHaveBeenCalledWith('link-copied-partial', { count: 50 })
+    expect(shown).toHaveBeenCalledWith('link-copied-partial', 5000, 'status')
+    expect(shown).not.toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
+
+  // Rule: any failure to copy is announced as an alert that names a way to get the link by hand.
+  it.each([
+    ['the browser refuses the copy', () => writeText.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))],
+    ['the page cannot reach the clipboard', () => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })],
+  ])('shows the copy-failed alert when %s', async (_case, fail) => {
+    await search(el, 'fire')
+    expect(button()).not.toBeNull()
+    fail()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(shown).toHaveBeenCalledTimes(1)
+    expect(shown).toHaveBeenCalledWith('link-copy-failed', 5000, 'alert')
+    expect(warn).toHaveBeenCalledWith('[mf-app] could not copy the link', expect.anything())
+  })
+
+  // Rule: a press while a copy is still under way starts nothing; a press after it ends copies again.
+  it('takes no second press while a copy is under way, and copies again once it ends', async () => {
+    await search(el, 'fire')
+    let finish: () => void = () => {}
+    writeText.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    expect(button()!.getAttribute('aria-disabled')).toBe('false')
+    button()!.click()
+    await settle(el)
+    expect(button()!.getAttribute('aria-disabled')).toBe('true')
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledTimes(1)
+
+    finish()
+    await settle(el)
+    expect(button()!.getAttribute('aria-disabled')).toBe('false')
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
+
+  // Rule: on a touch phone that can share, the link goes to the share sheet and
+  // never the clipboard; any other device copies it, whether or not it can share.
+  it.each([
+    { coarse: true, canShare: true, shares: true },
+    { coarse: false, canShare: true, shares: false },
+    { coarse: true, canShare: false, shares: false },
+  ])('coarse pointer $coarse, share sheet $canShare: shares $shares', async ({ coarse, canShare, shares }) => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    device({ coarse, share: canShare ? share : undefined })
+    await search(el, 'fire')
+    await select(el, 'blaze')
+    const url = el.currentLinkUrl()
+    expect(url).toContain('open=blaze')
+    expect(button()!.textContent!.trim()).toBe(shares ? 'link-share' : 'link-copy')
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    if (shares) {
+      expect(share).toHaveBeenCalledWith({ url })
+      expect(writeText).not.toHaveBeenCalled()
+      // The share sheet is the confirmation; a full link needs no note.
+      expect(shown).not.toHaveBeenCalled()
+    } else {
+      expect(share).not.toHaveBeenCalled()
+      expect(writeText).toHaveBeenCalledWith(url)
+    }
+  })
+
+  // Rule: closing the share sheet is the visitor's choice, so the page says nothing and copies nothing.
+  it('shows nothing when the visitor closes the share sheet', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('Share canceled', 'AbortError'))
+    device({ coarse: true, share })
+    await search(el, 'fire')
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(share).toHaveBeenCalledTimes(1)
+    expect(debug).toHaveBeenCalled()
+    expect(shown).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    expect(button()!.getAttribute('aria-disabled')).toBe('false')
+  })
+
+  // Rule: if the share sheet cannot open, the visitor still gets the link, copied.
+  it('copies the link instead when the share sheet fails to open', async () => {
+    const share = vi.fn().mockRejectedValue(new DOMException('no gesture', 'NotAllowedError'))
+    device({ coarse: true, share })
+    await search(el, 'fire')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(share).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalled()
+    expect(writeText).toHaveBeenCalledWith(el.currentLinkUrl())
+    expect(shown).toHaveBeenCalledWith('link-copied', 5000, 'status')
+  })
+
+  // Rule: a shared link that leaves out opened words says how many it brings back, as a copied one does.
+  it('notes the 50-word limit after sharing a link that had to leave words out', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    device({ coarse: true, share })
+    await search(el, 'fire')
+    ;(el as any).expanded = new Map([['fire', mockResult], ...Array.from({ length: 51 }, (_, i) => [`w${i}`, { word: `w${i}`, senses: [] }] as const)])
+    const shown = toastShow()
+    button()!.click()
+    await settle(el)
+    expect(share).toHaveBeenCalledWith({ url: el.currentLinkUrl() })
+    expect(shown).toHaveBeenCalledWith('link-shared-partial', 5000, 'status')
+  })
+
+  // Rule: the control can be reached and seen by keyboard, is big enough to tap,
+  // moves only for visitors who allow motion, and takes its colours from the tokens.
+  it('has a visible focus ring, a 44px target, guarded motion and token colours', () => {
+    const css = (MfApp.styles as { cssText: string }).cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+    const rules = [...css.matchAll(/([^{}]*\.link-button[^{}]*)\{([^}]*)\}/g)].map(m => ({ sel: m[1].trim(), body: m[2] }))
+    const rule = (sel: string) => rules.find(r => r.sel === sel)?.body ?? ''
+    expect(rule('.link-button:focus-visible')).toMatch(/outline:\s*2px solid var\(--colour-accent-gold\)/)
+    expect(rule('.link-button')).toMatch(/min-inline-size:\s*2\.75rem/)
+    expect(rule('.link-button')).toMatch(/block-size:\s*2\.75rem/)
+    for (const r of rules) expect(r.body, r.sel).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i)
+    const guard = css.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.link-button\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(guard).toMatch(/transition:/)
+    const moving = rules.filter(r => /transition|animation/.test(r.body))
+    expect(moving).toHaveLength(1)
+    expect(guard).toContain(moving[0].body.trim())
+  })
+})
+
+// Rule: everything the link control says is plain words a visitor knows, with
+// no technical terms, and the failure names a way to get the link by hand.
+describe('Link-Control-Speaks-Plainly', () => {
+  const bundle = new FluentBundle('en-GB', { useIsolating: false })
+  bundle.addResource(new FluentResource(ftl))
+  const say = (id: string) => bundle.formatPattern(bundle.getMessage(id)!.value!, { count: 50 })
+  const ids = ['link-copy', 'link-share', 'link-copied', 'link-copied-partial', 'link-shared-partial', 'link-copy-failed']
+
+  it('words each message as agreed', () => {
+    expect(say('link-copy')).toBe('Copy link')
+    expect(say('link-share')).toBe('Share link')
+    expect(say('link-copied')).toBe('Link copied.')
+    expect(say('link-copied-partial')).toBe('Link copied. It brings back the first 50 words you opened.')
+    expect(say('link-shared-partial')).toBe('This link brings back the first 50 words you opened.')
+    expect(say('link-copy-failed')).toBe('Couldn’t copy the link. Copy it from the address bar instead.')
+  })
+
+  it('uses no technical terms', () => {
+    for (const id of ids) {
+      expect(say(id), id).not.toMatch(/\b(url|uri|clipboard|hash|deep|node|graph|recipe|truncat|lexeme|synset|api)\w*/i)
+    }
   })
 })

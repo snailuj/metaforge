@@ -67,6 +67,7 @@ export interface ForestStats {
 }
 
 export interface ForestResponse {
+  id?: number // the saved row's id; absent for a forest that was never saved
   source: string
   max_hops: number
   model: string

@@ -82,11 +82,15 @@ export function initialForestState(word = '', maxHops = DEFAULT_MAX_HOPS): Fores
   }
 }
 
-/** Saved forests come back through JSON, so they match the shown one by content. */
+/** Saved forests come back through JSON, so they match the shown one by id when
+ *  both carry one, else by content. */
 function savedIndexOf(saved: readonly ForestResponse[], content: ForestContent): number | null {
   if (content.kind !== 'forest') return null
-  const key = JSON.stringify(content.response)
-  const i = saved.findIndex(f => f === content.response || JSON.stringify(f) === key)
+  const shown = content.response
+  const key = JSON.stringify(shown)
+  const same = (f: ForestResponse) =>
+    f === shown || (f.id !== undefined && shown.id !== undefined ? f.id === shown.id : JSON.stringify(f) === key)
+  const i = saved.findIndex(same)
   return i < 0 ? null : i
 }
 
@@ -191,6 +195,23 @@ export function reduceForest(s: ForestState, e: ForestEvent): ForestState {
         notice: 'browsed',
       }
     }
+  }
+}
+
+/** A saved forest laid over the graph by a link: no forge, so no request and no new seq. */
+export interface OpenedEvent { type: 'opened'; response: ForestResponse }
+
+/** reduceForest plus the events the app raises itself. A separate function so the
+ *  panel's reducer, already past the complexity limit, does not grow. */
+export function reduceForestApp(s: ForestState, e: ForestEvent | OpenedEvent): ForestState {
+  if (e.type !== 'opened') return reduceForest(s, e)
+  if (inFlight(s) || e.response.endpoints.length === 0) return s
+  const maxHops = Math.min(MAX_HOPS, Math.max(MIN_HOPS, Math.round(e.response.max_hops)))
+  return {
+    ...s, ...NO_HIGHLIGHT, maxHops, onGraph: true, notice: null,
+    request: { kind: 'idle' },
+    content: { kind: 'forest', response: e.response },
+    saved: [], savedIndex: null, // the list follows (loadSaved) and places this forest
   }
 }
 

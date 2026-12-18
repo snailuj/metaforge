@@ -47,6 +47,18 @@ graph-relation-hyponym = Hyponyms
 graph-relation-hypernym = Hypernyms
 graph-relation-similar = Similar
 
+## Opening a shared link
+deep-link-words-missing = Some words from this link are no longer nearby.
+deep-link-forest-missing = The forest from this link is no longer saved.
+
+## Sharing the graph (the button beside the search box)
+link-copy = Copy link
+link-share = Share link
+link-copied = Link copied.
+link-copied-partial = Link copied. It brings back the first { $count } words you opened.
+link-shared-partial = This link brings back the first { $count } words you opened.
+link-copy-failed = Couldn’t copy the link. Copy it from the address bar instead.
+
 ## Graph navigation (the home star, and Undo)
 home-make = Make { $word } the home star
 recentre-failed = Couldn’t make “{ $word }” the home star. Try again in a moment.
