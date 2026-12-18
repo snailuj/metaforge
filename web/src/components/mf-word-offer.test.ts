@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('@/lib/strings', () => ({
   getString: vi.fn((id: string, args?: Record<string, string | number>) =>
-    id === 'wotd-offer-link' ? `Try it with ${args?.word}` : id === 'wotd-offer-rest' ? ', our word of the day.' : id),
+    id === 'wotd-offer-link' ? `Try it with ${args?.word}` : id === 'wotd-offer-rest' ? ', the Metaforge word of the day.' : id),
 }))
 
 import './mf-word-offer'
@@ -46,7 +46,7 @@ describe('mf-word-offer', () => {
     expect(offer()!.hasAttribute('aria-hidden')).toBe(false)
     expect(link()!.tabIndex).toBe(0)
     expect(link()!.textContent!.trim()).toBe('Try it with ember')
-    expect(offer()!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Try it with ember, our word of the day.')
+    expect(offer()!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Try it with ember, the Metaforge word of the day.')
   })
 
   it('waits 8 seconds by default, so a visitor here to think is left alone', () => {
