@@ -21,7 +21,7 @@
 - Clean separation of concerns — `client.ts` handles transport, `transform.ts` maps types, `colours.ts` isolates palette, each component owns rendering
 - Robust error handling in API client (`client.ts:28-31`) — gracefully handles non-JSON error bodies
 - 90 tests passing across 9 files; clever 3D graph Proxy mock strategy
-- Double-lookup race guard (`mf-app.ts:148`) well-tested at `mf-app.test.ts:182-207`
+- Double-lookup race guard (`mf-app.ts:151`) well-tested at `mf-app.test.ts:217-242`
 - Good accessibility foundations — `aria-live`, `role="region"`, `role="button"`, keyboard Enter on word chips
 - Proper WebGL cleanup in `mf-force-graph.ts:158-171`
 - Fluent string files byte-identical (correctly synced)
@@ -33,7 +33,7 @@
 #### Important
 
 **I-1. Stale response race in `doLookup`**
-- `mf-app.ts:185-204` — If user types "fire" then "water" quickly, the slower "fire" response can overwrite "water" results
+- `mf-app.ts:188-207` — If user types "fire" then "water" quickly, the slower "fire" response can overwrite "water" results
 - Fix: Track a request counter; discard responses from superseded lookups
 
 **I-2. Autocomplete dropdown doesn't close on outside click/blur**
@@ -45,7 +45,7 @@
 - Fix: Add `id` attrs to `<li>` items, set `aria-activedescendant` on input
 
 **I-4. `showCommon`/`showUnusual`/`showRare` are public — should be `private`**
-- `mf-app.ts:113-115` — Inconsistent with all other `@state()` fields which are `private`
+- `mf-app.ts:116-118` — Inconsistent with all other `@state()` fields which are `private`
 - Fix: Add `private` modifier
 
 **I-5. Word chip tooltip says "Click" but interaction is double-click**
@@ -53,7 +53,7 @@
 - Fix: Change string to "Double-click" or change interaction to `@click`
 
 **I-6. `hiddenRarities` Set causes unnecessary re-renders**
-- `mf-force-graph.ts:36` — Computed getter in `mf-app.ts:119-125` creates a new `Set` every render, always failing Lit's `===` identity check
+- `mf-force-graph.ts:36` — Computed getter in `mf-app.ts:122-128` creates a new `Set` every render, always failing Lit's `===` identity check
 - Fix: Memoise the Set reference or use `hasChanged` option
 
 #### Minor

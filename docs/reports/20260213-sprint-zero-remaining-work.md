@@ -14,7 +14,7 @@ Of the 35 findings (2 Critical, 14 Important, 19 Minor) plus 19 recommendations 
 
 | # | Issue | File(s) | Fix |
 |---|-------|---------|-----|
-| **C1** | **Double-lookup race** — `setWordHash` fires `hashchange` → second `doLookup` on every search. No guard in `handleHashChange`. | `mf-app.ts:144-149, 192` | Compare `word` against `this.result?.word` (or a `currentWord` field) and bail if equal. |
+| **C1** | **Double-lookup race** — `setWordHash` fires `hashchange` → second `doLookup` on every search. No guard in `handleHashChange`. | `mf-app.ts:147-152, 192` | Compare `word` against `this.result?.word` (or a `currentWord` field) and bail if equal. |
 
 ## Important
 
