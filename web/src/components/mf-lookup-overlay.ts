@@ -47,8 +47,8 @@ export class MfLookupOverlay extends LitElement {
       align-items: center;
       gap: var(--space-sm, 0.5rem);
       text-align: center;
-      /* A veil, not a plate, and no blur: the graph building behind stays in view. */
-      background: var(--colour-panel-veil, rgba(14, 22, 42, 0.3));
+      /* Mostly solid, with no blur: the graph building behind still shows through. */
+      background: var(--colour-panel-veil, rgba(14, 22, 42, 0.7));
       border: 1px solid var(--colour-forest-branch-faint);
       border-radius: var(--hud-radius, 4px);
       box-shadow: 0 0 2.5rem var(--colour-forest-root-glow-faint, rgba(212, 175, 55, 0.12));
