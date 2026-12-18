@@ -2,7 +2,19 @@ metaforge.julianit.me {
     # Shared access-log block defined in /etc/caddy/Caddyfile; every site imports it.
     import access_log
     # Compress API JSON and static files; one directive covers every handle below.
-    encode zstd gzip
+    # Types are listed so the forest's event stream (text/event-stream) is never
+    # compressed: an encoder can hold back streamed events.
+    encode zstd gzip {
+        match {
+            header Content-Type application/json*
+            header Content-Type application/javascript*
+            header Content-Type application/wasm*
+            header Content-Type text/html*
+            header Content-Type text/css*
+            header Content-Type text/plain*
+            header Content-Type image/svg+xml*
+        }
+    }
     handle /thesaurus/* {
         reverse_proxy 127.0.0.1:8080
     }

@@ -2,7 +2,8 @@
 
 Rule: each Caddy site file declares `encode zstd gzip` exactly once, directly
 in the site block (not inside a handle), so every route is covered and no
-route is configured separately. /thesaurus/lookups returns about 524 KB of
+route is configured separately. Its match list never includes the forest's
+event stream, because an encoder can hold back streamed events. /thesaurus/lookups returns about 524 KB of
 JSON that gzips to 79 KB.
 """
 from pathlib import Path
@@ -30,4 +31,13 @@ def depth_of_encode_lines(text):
 @pytest.mark.parametrize("path", SITE_FILES)
 def test_site_block_encodes_once_at_site_level(path):
     found = depth_of_encode_lines((ROOT / path).read_text())
-    assert found == [(1, "encode zstd gzip")]
+    assert found == [(1, "encode zstd gzip {")]
+
+
+@pytest.mark.parametrize("path", SITE_FILES)
+def test_encode_compresses_json_but_not_the_event_stream(path):
+    text = (ROOT / path).read_text()
+    block = text.split("encode zstd gzip {", 1)[1].split("\n    }", 1)[0]
+    assert "header Content-Type application/json*" in block
+    assert "event-stream" not in block
+    assert "text/*" not in block
