@@ -32,8 +32,8 @@ export class MfSearchBar extends LitElement {
 
     input {
       flex: 1;
-      /* Below this the rings wrap to a line of their own (a narrow phone at high zoom). */
-      min-inline-size: 7rem;
+      /* Below this the rings wrap to a line of their own: narrower than 320 px, as at high zoom. */
+      min-inline-size: 6rem;
       background: transparent;
       border: none;
       outline: none;
