@@ -53,9 +53,11 @@ const defaultForestKeepalive = 10 * time.Second
 // ForestCache is a best-effort store of finished forests (forestcache.Store).
 type ForestCache interface {
 	Random(ctx context.Context, word string, maxHops int) (forest.Forest, bool, error)
-	Add(ctx context.Context, word string, maxHops int, f forest.Forest) error
+	Add(ctx context.Context, word string, maxHops int, f forest.Forest) (int64, error)
 	Full(ctx context.Context, word string, maxHops int) (bool, error)
 	List(ctx context.Context, word string, maxHops int) ([]forest.Forest, error)
+	// ByID opens one saved forest, live or retired, for a link that names it.
+	ByID(ctx context.Context, id int64) (forest.Forest, bool, error)
 }
 
 // ForestLedger keeps every forest request for good (llmlog.Store).
@@ -240,7 +242,7 @@ func (h *ForestHandler) HandleForest(w http.ResponseWriter, r *http.Request) {
 
 	if h.Cache != nil {
 		w.Header().Set("X-Forest-Cache", cacheState)
-		h.store(r.Context(), word, maxHops, result)
+		result.ID = h.store(r.Context(), word, maxHops, result)
 	}
 	if costKnown {
 		w.Header().Set("X-Forest-Cost-USD", strconv.FormatFloat(cost, 'f', 6, 64))
@@ -409,7 +411,7 @@ func (h *ForestHandler) streamForest(ctx context.Context, w http.ResponseWriter,
 		sse.event("error", map[string]string{"error": "metaphor forest generation failed", "kind": kind})
 	default:
 		if h.Cache != nil {
-			h.store(ctx, word, maxHops, result)
+			result.ID = h.store(ctx, word, maxHops, result)
 		}
 		sse.event("done", result)
 	}
@@ -480,27 +482,38 @@ func (s *sseWriter) flush() {
 	}
 }
 
-// store adds a forest worth serving again. Failures are logged, never
-// returned: the caller already has its forest.
-func (h *ForestHandler) store(ctx context.Context, word string, maxHops int, f forest.Forest) {
+// store adds a forest worth serving again and returns its saved id, or 0
+// when it skipped or failed: an unsaved forest has no id for a link to name.
+// Failures are logged, never returned: the caller already has its forest.
+func (h *ForestHandler) store(ctx context.Context, word string, maxHops int, f forest.Forest) int64 {
 	if len(f.Endpoints) == 0 {
 		slog.Info("forest: empty forest not cached", "word", word, "max_hops", maxHops)
-		return
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), forestCacheWriteTimeout)
 	defer cancel()
-	if err := h.Cache.Add(ctx, word, maxHops, f); err != nil {
+	id, err := h.Cache.Add(ctx, word, maxHops, f)
+	if err != nil {
 		slog.Error("forest: cache write failed", "word", word, "max_hops", maxHops, "err", err)
-		return
+		return 0
 	}
-	slog.Info("forest: cached", "word", word, "max_hops", maxHops, "endpoints", len(f.Endpoints))
+	slog.Info("forest: cached", "word", word, "max_hops", maxHops, "forest_id", id, "endpoints", len(f.Endpoints))
+	return id
 }
 
 // HandleSaved handles GET /forge/forest/saved?word=<word>&max_hops=<1..5>:
-// the word's pool of saved forests, newest first, as {"forests": [...]}.
-// It only reads the cache, so it needs no API key, limiter slot or budget.
-// No cache answers an empty list: there is nothing to browse.
+// the word's pool of saved forests, newest first, as {"forests": [...]}, each
+// carrying its id. It only reads the cache, so it needs no API key, limiter
+// slot or budget. No cache answers an empty list: there is nothing to browse.
+//
+// With id=<positive integer> it answers {"forests": [f]} for that one saved
+// forest instead, live or retired, and ignores word and max_hops: 404 when no
+// row has that id or no cache is configured, 400 when the id is malformed.
 func (h *ForestHandler) HandleSaved(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("id") {
+		h.handleSavedByID(w, r)
+		return
+	}
 	word, err := forest.ParseSourceWord(r.URL.Query().Get("word"))
 	if err != nil {
 		slog.Warn("forest saved: invalid word", "err", err)
@@ -525,6 +538,40 @@ func (h *ForestHandler) HandleSaved(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slog.Info("forest saved: listed", "word", word, "max_hops", maxHops, "forests", len(forests))
+	writeSavedForests(w, word, forests)
+}
+
+// handleSavedByID answers a share link: the one forest it names, never a new one.
+func (h *ForestHandler) handleSavedByID(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("id")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 {
+		slog.Warn("forest saved: invalid id", "id", raw)
+		writeForestError(w, http.StatusBadRequest, "invalid 'id' parameter: must be a positive integer")
+		return
+	}
+	if h.Cache == nil {
+		slog.Info("forest saved: id requested but no cache is configured", "forest_id", id)
+		writeForestError(w, http.StatusNotFound, "no saved forest with that id")
+		return
+	}
+	f, found, err := h.Cache.ByID(r.Context(), id)
+	if err != nil {
+		slog.Error("forest saved: cache read failed", "forest_id", id, "err", err)
+		writeForestError(w, http.StatusInternalServerError, "saved forests could not be read")
+		return
+	}
+	if !found {
+		slog.Info("forest saved: no such forest", "forest_id", id)
+		writeForestError(w, http.StatusNotFound, "no saved forest with that id")
+		return
+	}
+	slog.Info("forest saved: opened by id", "forest_id", id, "word", f.Source, "endpoints", len(f.Endpoints))
+	writeSavedForests(w, "", []forest.Forest{f})
+}
+
+// writeSavedForests answers {"forests": [...]}; word names the request in logs.
+func writeSavedForests(w http.ResponseWriter, word string, forests []forest.Forest) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(struct {

@@ -6,6 +6,8 @@
 // PATH is the file the API units read from METAFORGE_FOREST_CACHE, for
 // example <worktree>/data-pipeline/output/forest_cache.db. The server can keep
 // running: the file is in WAL mode, and a cleared pool simply refills.
+// stats counts retired forests (set aside from the pool, still reachable by
+// link) apart from the total; clear deletes them too.
 // clear needs at least one of -word, -before or -all; filters combine with
 // AND, and -before clears rows created before that date (UTC).
 package main
@@ -88,9 +90,9 @@ func printStats(ctx context.Context, store *forestcache.Store, out io.Writer) er
 		_, err := fmt.Fprintln(out, "forest cache is empty")
 		return err
 	}
-	fmt.Fprintf(out, "%-16s %6s  %-20s  %s\n", "version", "rows", "oldest", "newest")
+	fmt.Fprintf(out, "%-16s %6s %8s  %-20s  %s\n", "version", "rows", "retired", "oldest", "newest")
 	for _, v := range stats {
-		fmt.Fprintf(out, "%-16s %6d  %-20s  %s\n", v.Version, v.Rows, v.Oldest, v.Newest)
+		fmt.Fprintf(out, "%-16s %6d %8d  %-20s  %s\n", v.Version, v.Rows, v.Retired, v.Oldest, v.Newest)
 	}
 	return nil
 }

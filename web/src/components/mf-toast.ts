@@ -1,5 +1,7 @@
-import { LitElement, html, css } from 'lit'
+import { LitElement, html, css, nothing } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
+
+export type ToastTone = 'status' | 'alert'
 
 @customElement('mf-toast')
 export class MfToast extends LitElement {
@@ -21,20 +23,35 @@ export class MfToast extends LitElement {
       font-family: var(--font-body, serif);
       font-size: 0.9rem;
       opacity: 0;
-      transition: opacity 0.2s ease;
     }
 
     .toast.visible {
       opacity: 1;
     }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .toast { transition: opacity 0.2s ease; }
+    }
+
+    .vh {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   `
 
   @state() private message = ''
   @state() private visible = false
+  @state() private tone: ToastTone = 'status'
   private hideTimer: ReturnType<typeof setTimeout> | null = null
 
-  show(message: string, duration = 1500) {
+  /** 'alert' is for failures: read out at once instead of politely. */
+  show(message: string, duration = 1500, tone: ToastTone = 'status') {
     this.message = message
+    this.tone = tone
     this.visible = true
 
     if (this.hideTimer) clearTimeout(this.hideTimer)
@@ -49,8 +66,13 @@ export class MfToast extends LitElement {
   }
 
   render() {
+    // Both live regions stay in the page so a change to either is announced;
+    // an alert is painted in the one toast but read only from its own region.
+    const alert = this.tone === 'alert'
     return html`
-      <div class="toast ${this.visible ? 'visible' : ''}" role="status" aria-live="polite">${this.message}</div>
+      <div class="toast ${this.visible ? 'visible' : ''}" role="status" aria-live="polite"
+        aria-hidden=${alert ? 'true' : nothing}>${this.message}</div>
+      <div class="vh" role="alert">${alert && this.visible ? this.message : ''}</div>
     `
   }
 }
