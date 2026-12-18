@@ -2006,6 +2006,28 @@ describe('MfApp browse graph', () => {
   })
 })
 
+// Rule: the reach picker's words are plain: no jargon such as hops, levels or
+// depth, and the graph's key help names the rings beside a clicked word.
+describe('Reach-Picker-Reads-Plainly', () => {
+  const bundle = new FluentBundle('en-GB', { useIsolating: false })
+  bundle.addResource(new FluentResource(ftl))
+  const say = (id: string) => bundle.formatPattern(bundle.getMessage(id)!.value!)
+
+  it('uses the approved words, with no jargon in them or in the key help', () => {
+    expect(['reach-label', 'reach-close', 'reach-neighbours', 'reach-further'].map(say))
+      .toEqual(['How far to reach', 'Close words', 'Their neighbours', 'One step further'])
+    for (const id of ['reach-label', 'reach-close', 'reach-neighbours', 'reach-further', 'graph-keys']) {
+      expect(say(id), id).not.toMatch(/\b(hops?|levels?|depth|radius|degrees?)\b/i)
+    }
+  })
+
+  it('describes both controls beside a clicked word in the key help', () => {
+    const keys = say('graph-keys')
+    expect(keys).toMatch(/crown/i)
+    expect(keys).toMatch(/\brings\b[^.]*how far to reach/i)
+  })
+})
+
 // Rule: the button that makes a word the home star reads as choosing a home,
 // never as moving the view back. Its label avoids "centre" and shares no word
 // with the Return button, and its failure and undo messages name the same thing.

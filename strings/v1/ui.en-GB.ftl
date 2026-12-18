@@ -62,7 +62,7 @@ reach-further = One step further
 
 ## Canvas graph (the mf-canvas-graph renderer)
 graph-label = Word graph
-graph-keys = Drag to turn the graph around the current word. Move with W, A, S and D or the arrow keys. Hold Shift and drag, or hold Shift and press an arrow key, to look around. The home star, the word the graph is built around, wears a crown. Open a word and a crown button appears beside it, which makes that word the home star. Every word is also listed in the panel.
+graph-keys = Drag to turn the graph around the current word. Move with W, A, S and D or the arrow keys. Hold Shift and drag, or hold Shift and press an arrow key, to look around. The home star, the word the graph is built around, wears a crown. Open a word and two controls appear beside it: a crown button, which makes that word the home star, and three rings, which set how far to reach for more words. Every word is also listed in the panel.
 graph-return = Return to { $word }
 graph-load-failed = The graph could not load. Reload the page to try again.
 
