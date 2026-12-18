@@ -121,3 +121,11 @@ export function sameLink(a: ParsedLink | null, b: ParsedLink | null): boolean {
 export function isPlainLink(l: ParsedLink): boolean {
   return l.from === null && l.open.length === 0 && l.hidden === null && l.forest === null
 }
+
+/** The front page's own address: no word, no graph. */
+export const HOME_HASH = '#/'
+
+/** Whether an address means the front page. A visit that starts with no hash is on it too. */
+export function isHomeHash(hash: string): boolean {
+  return hash === HOME_HASH || hash === '' || hash === '#'
+}

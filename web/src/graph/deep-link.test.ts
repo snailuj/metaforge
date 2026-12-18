@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { buildLink, parseLink, sameLink, isPlainLink, DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, type LinkState } from './deep-link'
+import { buildLink, parseLink, sameLink, isPlainLink, isHomeHash, HOME_HASH, DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, type LinkState } from './deep-link'
 import type { Rarity, RelationType } from './types'
 
 const base: LinkState = {
@@ -133,5 +133,15 @@ describe('isPlainLink', () => {
     expect(isPlainLink(parseLink('#/word/fire')!)).toBe(true)
     for (const q of ['from=a', 'open=a', 'hide=', 'forest=3']) expect(isPlainLink(parseLink(`#/word/fire?${q}`)!)).toBe(false)
     expect(isPlainLink(parseLink('#/word/fire?zz=1&forest=0')!)).toBe(true) // ignored parts do not count
+  })
+})
+
+describe('isHomeHash', () => {
+  // The front page has one address of its own, and an address with no hash at all means the same page.
+  it('is true for the front page\'s own address and an empty one, and false for anything else', () => {
+    expect(HOME_HASH).toBe('#/')
+    for (const hash of ['#/', '', '#']) expect(isHomeHash(hash), hash).toBe(true)
+    for (const hash of ['#/word/fire', '#/word/', '#//', '#/x', '#word']) expect(isHomeHash(hash), hash).toBe(false)
+    expect(parseLink(HOME_HASH)).toBeNull() // never read as a word's link
   })
 })
