@@ -536,6 +536,9 @@ export class MfApp extends LitElement {
     const phone = this.phone
     const height = sheet && phone ? Math.round(sheet.getBoundingClientRect().height) : 0
     this.style.setProperty('--forest-sheet-height', `${height}px`)
+    // A dragged sheet moves every frame; the camera re-frames once it settles
+    // (mf-forest-sheet-settle calls this again).
+    if (sheet?.hasAttribute('dragging')) return
     // On a phone the header and filters cover the graph's top and the sheet its bottom: the graph frames clear of both.
     const bar = this.shadowRoot?.querySelector('.rarity-filters') ?? this.shadowRoot?.querySelector('mf-nav-header')
     const top = bar && phone ? Math.max(0, Math.round(bar.getBoundingClientRect().bottom - this.getBoundingClientRect().top)) : 0
@@ -1573,6 +1576,7 @@ export class MfApp extends LitElement {
             .lit=${this.forestLit}
             @mf-forest-event=${this.handleForestEvent}
             @mf-forest-lookup=${this.handleForestLookup}
+            @mf-forest-sheet-settle=${this.syncForestSheetHeight}
           ></mf-forest-panel>`
         : ''}
 

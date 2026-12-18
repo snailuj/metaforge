@@ -1,12 +1,33 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
-import { customElement, property } from 'lit/decorators.js'
+import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
 import type { ForestEndpoint, ForestResponse } from '@/types/api'
 import { LIVE_SCORE, pathKey, pathTarget, type ForestTarget } from '@/graph/forest'
 import { MAX_HOPS, MIN_HOPS, canBrowse, inFlight, initialForestState, sameTarget, type ForestEvent, type ForestState } from '@/forest/state'
 import { displayLine } from '@/forest/line'
+import { clampSheetHeight, releaseVelocity, snapSheet, type DragSample, type SheetHeights, type SheetState } from '@/forest/sheet'
 
 const HOP_OPTIONS = Array.from({ length: MAX_HOPS - MIN_HOPS + 1 }, (_, i) => MIN_HOPS + i)
+
+// What a minimised sheet hides: focus on any of it moves to the handle.
+const HIDDEN_WHEN_MINIMISED = '.controls *, .saved *, .on-graph, .on-graph *, .sheet-toggle, .body *'
+
+// The phone layout's breakpoint, as in the styles below.
+const PHONE_QUERY = '(max-width: 768px)'
+// A press that moves less than this is a tap, so the handle's click still works.
+const TAP_SLOP_PX = 6
+// Enough recent pointer samples to cover releaseVelocity's window at 120 Hz.
+const MAX_DRAG_SAMPLES = 32
+// The released sheet's slide to its height; the transition in the styles matches.
+const SLIDE_MS = 200
+
+interface SheetDrag {
+  pointerId: number
+  startY: number
+  from: SheetState
+  samples: DragSample[]
+  heights: SheetHeights | null  // measured once the press becomes a drag
+}
 
 /**
  * The metaphor forest panel: the accessible surface for the forest. Every graph
@@ -203,12 +224,16 @@ export class MfForestPanel extends LitElement {
 
     @keyframes spin { to { transform: rotate(360deg); } }
 
+    @media (max-width: 768px) and (prefers-reduced-motion: no-preference) {
+      :host([sliding]) { transition: height 200ms ease-out; } /* SLIDE_MS */
+    }
+
     .intro {
       margin-block-start: var(--space-sm, 0.5rem);
       color: var(--colour-text-secondary);
     }
 
-    .sheet-toggle { display: none; }
+    .sheet-toggle, .sheet-handle { display: none; }
 
     .body {
       flex: 1;
@@ -370,8 +395,8 @@ export class MfForestPanel extends LitElement {
       white-space: nowrap;
     }
 
-    /* Phone: a bottom sheet. The bar (heading, controls, status) is always
-       there, so Forge is one tap away; the list opens on demand. */
+    /* Phone: a bottom sheet in three heights. Minimised keeps the heading and
+       status; Bar adds the controls, so Forge is one tap away; Open adds the list. */
     @media (max-width: 768px) {
       :host {
         position: fixed;
@@ -386,10 +411,45 @@ export class MfForestPanel extends LitElement {
         padding-block-end: env(safe-area-inset-bottom, 0);
       }
 
-      .head { padding-block-start: var(--space-sm, 0.5rem); }
+      .head { padding-block-start: 0.75rem; }
+
+      /* The grip is thin; the button round it is a full touch target. It
+         overlaps the title row's middle, which holds nothing to press. */
+      .sheet-handle {
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        position: absolute;
+        inset-block-start: 0;
+        inset-inline: 0;
+        margin-inline: auto;
+        inline-size: 4rem;
+        block-size: 2.75rem;
+        padding: 0.375rem 0 0;
+        background: transparent;
+        border: none;
+        cursor: grab;
+        touch-action: none;
+      }
+
+      .sheet-handle:focus-visible { outline-offset: -2px; }
+
+      .grip {
+        inline-size: 2.25rem;
+        block-size: 0.25rem;
+        border-radius: 0.125rem;
+        background: var(--colour-forest-branch);
+      }
+
+      .title-row {
+        touch-action: none;
+        user-select: none;
+      }
 
       .sheet-toggle {
         display: inline-block;
+        position: relative;
+        z-index: 1; /* above the handle, should a long label reach under it */
         padding-inline: var(--space-md, 1rem);
         background: transparent;
         color: var(--colour-forest-branch);
@@ -397,29 +457,88 @@ export class MfForestPanel extends LitElement {
         font-size: 0.8rem;
       }
 
-      :host(:not([sheet-open])) .body[data-has-list] { display: none; }
+      /* While dragged the sheet shows everything it could, clipped to the
+         height the finger sets (inline, border-box, as measured). */
+      :host([dragging]) {
+        box-sizing: border-box;
+        max-height: none;
+        overflow: hidden;
+      }
+
+      :host(:not([sheet-open]):not([dragging])) .body[data-has-list] { display: none; }
+
+      /* Minimised: one row of heading and status, or two if the status is long. */
+      :host([sheet-minimised]:not([dragging])) .controls,
+      :host([sheet-minimised]:not([dragging])) .saved,
+      :host([sheet-minimised]:not([dragging])) .on-graph,
+      :host([sheet-minimised]:not([dragging])) .sheet-toggle,
+      :host([sheet-minimised]:not([dragging])) .body { display: none; }
+
+      :host([sheet-minimised]:not([dragging])) .head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: var(--space-md, 1rem);
+        padding-block-end: var(--space-sm, 0.5rem);
+      }
+
+      :host([sheet-minimised]:not([dragging])) .status {
+        flex: 1 1 auto;
+        margin-block-start: 0;
+      }
+
+      :host([sheet-minimised]:not([dragging])) .alert { flex: 1 1 100%; }
     }
   `
 
   @property({ attribute: false }) state: ForestState = initialForestState()
   @property({ attribute: false }) lit: ReadonlySet<string> | null = null
-  // Phone layout only; ignored by the desktop styles.
-  @property({ type: Boolean, reflect: true, attribute: 'sheet-open' }) sheetOpen = false
+  // Phone layout only; ignored by the desktop styles. Reflected as the
+  // sheet-open (Open) and sheet-minimised attributes.
+  @state() private sheet: SheetState = 'bar'
+  // The height a minimised sheet goes back to.
+  private restoreTo: Exclude<SheetState, 'min'> = 'bar'
+
+  get sheetOpen(): boolean { return this.sheet === 'open' }
+  set sheetOpen(open: boolean) {
+    if (open) this.sheet = 'open'
+    else if (this.sheet === 'open') this.sheet = 'bar'
+  }
+
+  private drag: SheetDrag | null = null
+  private swallowClick = false
 
   private focusPrimaryAfterUpdate = false
   private focusHeadingAfterUpdate = false
 
-  protected willUpdate(changed: PropertyValues<this>): void {
-    if (!changed.has('state')) return
-    const prev = changed.get('state') as ForestState | undefined
+  protected willUpdate(changed: PropertyValues): void {
+    if (changed.has('state')) {
+      const prev = changed.get('state') as ForestState | undefined
+      this.followForest(prev)
+      this.followFocus(prev)
+    }
+    this.toggleAttribute('sheet-open', this.sheet === 'open')
+    this.toggleAttribute('sheet-minimised', this.sheet === 'min')
+  }
+
+  /** The sheet's height follows the forest: one you forged opens the list
+   *  (unless the sheet is minimised), and losing the list closes it. */
+  private followForest(prev: ForestState | undefined): void {
     const response = this.forestResponse(this.state)
     // A stream's later snapshots and its final forest only add to the first,
     // so they never reopen a sheet the user closed.
     const sameStream = prev?.request.kind === 'streaming' && !!prev.request.snapshot && !!this.forestResponse(prev)
-    // Browsing swaps the forest in place: the sheet keeps whatever the user chose.
-    const browsed = this.state.notice === 'browsed'
-    if (response && response !== (prev && this.forestResponse(prev)) && !sameStream && !browsed) this.sheetOpen = true
-    if (!response) this.sheetOpen = false
+    // Only a forge you started is "forged": browsing and a link's forest arrive
+    // with nothing in flight, and the sheet keeps whatever the user chose.
+    const forged = !!prev && inFlight(prev) && !sameStream && response !== this.forestResponse(prev)
+    if (response && forged && this.sheet !== 'min') this.sheet = 'open'
+    if (!response) {
+      this.sheetOpen = false
+      this.restoreTo = 'bar'
+    }
+  }
+
+  private followFocus(prev: ForestState | undefined): void {
     // The control that had focus is about to disappear.
     const active = this.shadowRoot?.activeElement
     if (prev && prev.word !== this.state.word && active) this.focusHeadingAfterUpdate = true
@@ -428,7 +547,10 @@ export class MfForestPanel extends LitElement {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: PropertyValues): void {
+    if (changed.has('sheet') && this.sheet === 'min' && this.shadowRoot!.activeElement?.matches(HIDDEN_WHEN_MINIMISED)) {
+      this.shadowRoot!.querySelector<HTMLElement>('[data-testid="forest-sheet-handle"]')?.focus()
+    }
     // Set after render: a select's value only sticks once its options exist.
     const select = this.shadowRoot!.querySelector<HTMLSelectElement>('#forest-steps')
     if (select) select.value = String(this.state.maxHops)
@@ -454,6 +576,108 @@ export class MfForestPanel extends LitElement {
     this.emit({ type: 'cancel' })
     // The prop update that removes Cancel may land after this handler.
     this.focusPrimaryAfterUpdate = true
+  }
+
+  /** Minimise, or go back to the height the sheet had before. */
+  private onHandle(): void {
+    if (this.swallowClick) return
+    if (this.sheet === 'min') {
+      this.sheet = this.restoreTo
+    } else {
+      this.restoreTo = this.sheet
+      this.sheet = 'min'
+    }
+  }
+
+  /** A press on the handle or title row, on a phone, may become a drag. */
+  private onDragStart(e: PointerEvent): void {
+    const from = e.target as Element
+    if (this.drag || !e.isPrimary || e.button !== 0 || !from.closest('.sheet-handle, .title-row')) return
+    if (from.closest('.sheet-toggle') || this.hasAttribute('sliding') || !window.matchMedia?.(PHONE_QUERY).matches) return
+    this.drag = { pointerId: e.pointerId, startY: e.clientY, from: this.sheet, samples: [{ t: performance.now(), y: e.clientY }], heights: null }
+  }
+
+  private onDragMove(e: PointerEvent): void {
+    const drag = this.drag
+    if (!drag || e.pointerId !== drag.pointerId) return
+    if (!drag.heights) {
+      if (Math.abs(drag.startY - e.clientY) < TAP_SLOP_PX) return
+      // Captured only now: a tap keeps the browser's click on the button pressed.
+      try {
+        (e.currentTarget as Element).setPointerCapture(e.pointerId)
+      } catch (err) {
+        console.debug('[forest-panel] no pointer capture for the sheet drag', err)
+      }
+      drag.heights = this.measureHeights()
+      this.setAttribute('dragging', '')
+      console.debug('[forest-panel] sheet drag', { from: drag.from, heights: drag.heights })
+    }
+    drag.samples.push({ t: performance.now(), y: e.clientY })
+    if (drag.samples.length > MAX_DRAG_SAMPLES) drag.samples.shift()
+    this.style.height = `${this.dragHeight(drag, e.clientY)}px`
+  }
+
+  /** Release snaps to a height; a cancelled drag goes back to where it started. */
+  private onDragEnd(e: PointerEvent): void {
+    const drag = this.drag
+    if (!drag || e.pointerId !== drag.pointerId) return
+    this.drag = null
+    if (!drag.heights) return // a tap: the handle's own click does the rest
+    // A mouse drag that ends on the handle also clicks it; that click is no press.
+    this.swallowClick = true
+    setTimeout(() => { this.swallowClick = false })
+    let to = drag.from
+    if (e.type === 'pointerup') {
+      drag.samples.push({ t: performance.now(), y: e.clientY })
+      to = snapSheet(drag.heights, this.dragHeight(drag, e.clientY), releaseVelocity(drag.samples))
+    }
+    console.debug('[forest-panel] sheet released', { from: drag.from, to, cancelled: e.type !== 'pointerup' })
+    this.slideTo(to, drag)
+  }
+
+  /** Slide to the height `to` rests at, unless the reader asks for less motion. */
+  private slideTo(to: SheetState, drag: SheetDrag): void {
+    if (!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+      void this.settleSheet(to, drag.from)
+      return
+    }
+    const heights = drag.heights!
+    this.setAttribute('sliding', '')
+    this.getBoundingClientRect() // lay out at the release height, so the change animates
+    this.style.height = `${heights[to] ?? heights.bar}px`
+    setTimeout(() => {
+      this.removeAttribute('sliding')
+      void this.settleSheet(to, drag.from)
+    }, SLIDE_MS)
+  }
+
+  private dragHeight(drag: SheetDrag, y: number): number {
+    const heights = drag.heights!
+    return clampSheetHeight(heights, (heights[drag.from] ?? heights.bar) + drag.startY - y)
+  }
+
+  private async settleSheet(to: SheetState, from: SheetState): Promise<void> {
+    // The list may have gone while the sheet moved; Open needs one.
+    if (to === 'open' && !this.forestResponse(this.state)) to = 'bar'
+    if (to === 'min' && from !== 'min') this.restoreTo = from
+    this.sheet = to
+    await this.updateComplete
+    this.style.removeProperty('height')
+    this.removeAttribute('dragging')
+    this.dispatchEvent(new CustomEvent('mf-forest-sheet-settle', { bubbles: true, composed: true }))
+  }
+
+  /** Each height the sheet can rest at now, measured by laying it out in that
+   *  state: a few forced layouts, once per drag. Open only with a list. */
+  private measureHeights(): SheetHeights {
+    const layOut = (state: SheetState) => {
+      this.toggleAttribute('sheet-open', state === 'open')
+      this.toggleAttribute('sheet-minimised', state === 'min')
+      return this.getBoundingClientRect().height
+    }
+    const heights = { min: layOut('min'), bar: layOut('bar'), open: this.forestResponse(this.state) ? layOut('open') : null }
+    layOut(this.sheet)
+    return heights
   }
 
   private onKeydown(e: KeyboardEvent): void {
@@ -535,6 +759,18 @@ export class MfForestPanel extends LitElement {
       </div>`
   }
 
+  /** The phone sheet's grab handle: press to minimise or restore. */
+  private renderHandle() {
+    const min = this.sheet === 'min'
+    return html`<button
+      class="sheet-handle"
+      data-testid="forest-sheet-handle"
+      aria-label=${min ? getString('forest-sheet-restore') : getString('forest-sheet-minimise')}
+      aria-expanded=${min ? 'false' : 'true'}
+      @click=${this.onHandle}
+    ><span class="grip" aria-hidden="true"></span></button>`
+  }
+
   private renderItem(e: ForestEndpoint) {
     const target = this.pathTarget(e)
     const pressed = sameTarget(this.state.selection, target)
@@ -594,7 +830,14 @@ export class MfForestPanel extends LitElement {
 
     return html`
       <section aria-labelledby="forest-heading" @keydown=${this.onKeydown}>
-      <div class="head">
+      <div
+        class="head"
+        @pointerdown=${this.onDragStart}
+        @pointermove=${this.onDragMove}
+        @pointerup=${this.onDragEnd}
+        @pointercancel=${this.onDragEnd}
+      >
+        ${this.renderHandle()}
         <div class="title-row">
           <h2 id="forest-heading" tabindex="-1">${getString('forest-heading')}</h2>
           ${response

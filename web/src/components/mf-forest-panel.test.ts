@@ -3,7 +3,7 @@ import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 import type { ForestResponse } from '@/types/api'
 import patience from '@/fixtures/forest-patience.json'
 import { initStrings } from '@/lib/strings'
-import { initialForestState, reduceForest, type ForestEvent, type ForestState } from '@/forest/state'
+import { initialForestState, reduceForest, reduceForestApp, type ForestEvent, type ForestState } from '@/forest/state'
 import { MfForestPanel } from './mf-forest-panel'
 import { pathKey, pathTarget } from '@/graph/forest'
 const key = (id: string) => pathKey(forest.endpoints.find(e => e.id === id)!)
@@ -405,6 +405,376 @@ describe('MfForestPanel', () => {
       await el.updateComplete
       expect(toggle.getAttribute('aria-expanded')).toBe('false')
       expect(text(toggle)).toBe('Show 9 metaphors')
+    })
+  })
+
+  describe('phone sheet: minimise', () => {
+    const device = () => (window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM
+    beforeEach(() => device().setViewport({ width: 390, height: 844 }))
+    afterEach(() => device().setViewport({ width: 1024, height: 768 }))
+
+    const handle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-handle"]')!
+    const toggle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-toggle"]')!
+    const minimised = () => el.hasAttribute('sheet-minimised')
+    const visible = (sel: string) => { const node = $(sel); return !!node && getComputedStyle(node).display !== 'none' }
+    const press = async (b: HTMLButtonElement) => { b.click(); await el.updateComplete }
+    const escape = async (from: Element) => {
+      from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }))
+      await el.updateComplete
+    }
+    const withList = async () => { await render(loading()); await render(shown()) }
+
+    // Rule: the handle is a real button whose name and expanded state say what a press will do.
+    it('the handle minimises and restores, and says which it will do', async () => {
+      expect(handle().tagName).toBe('BUTTON')
+      expect(handle().getAttribute('aria-label')).toBe('Minimise forest panel')
+      expect(handle().getAttribute('aria-expanded')).toBe('true')
+      expect(minimised()).toBe(false)
+      await press(handle())
+      expect(minimised()).toBe(true)
+      expect(handle().getAttribute('aria-label')).toBe('Show forest panel')
+      expect(handle().getAttribute('aria-expanded')).toBe('false')
+      await press(handle())
+      expect(minimised()).toBe(false)
+      expect(el.hasAttribute('sheet-open')).toBe(false)
+    })
+
+    // Rule: tapping the handle again restores the height the sheet had before it was minimised.
+    it('restores an open sheet to Open, and a bar to Bar', async () => {
+      await withList()
+      expect(el.hasAttribute('sheet-open')).toBe(true)
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, true])
+      await press(toggle())
+      await press(handle())
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+    })
+
+    // Rule: Minimised keeps the heading, status, error and handle, and takes everything else out of view and the tab order.
+    // (Each test reads styles once: happy-dom keeps a shadow element's first computed style through later changes.)
+    const kept = ['h2', '[role="status"]', '[data-testid="forest-sheet-handle"]']
+    const hidden = ['.controls', '[data-testid="forest-saved"]', '.on-graph', '[data-testid="forest-sheet-toggle"]', '[data-testid="forest-body"]']
+    const withSavedList = () => reduceForest(shown(), { type: 'saved-loaded', word: 'patience', maxHops: shown().maxHops, forests: [{ ...forest }, { ...forest }] })
+
+    it('open, shows the heading, status, controls, saved forests, checkbox, list button and list', async () => {
+      await render(loading())
+      await render(withSavedList())
+      expect(el.hasAttribute('sheet-open')).toBe(true)
+      expect(text($('[role="status"]'))).not.toBe('')
+      for (const sel of [...kept, ...hidden]) expect(visible(sel), `${sel} open`).toBe(true)
+    })
+
+    it('minimised from Open, shows only the heading, status and handle', async () => {
+      await render(loading())
+      await render(withSavedList())
+      await press(handle())
+      expect(text($('[role="status"]'))).not.toBe('')
+      for (const sel of kept) expect(visible(sel), `${sel} minimised`).toBe(true)
+      for (const sel of hidden) expect(visible(sel), `${sel} minimised`).toBe(false)
+    })
+
+    it('minimised, still shows an error', async () => {
+      await render(failed(run(shown(), { type: 'forge' }), 'timeout'))
+      await press(handle())
+      expect(minimised()).toBe(true)
+      // Text only: happy-dom matches :empty on any element without child elements, so it reports every alert hidden.
+      expect(text($('[role="alert"]'))).toContain('took too long')
+    })
+
+    it('hides the handle on a desktop', async () => {
+      device().setViewport({ width: 1024, height: 768 })
+      expect($('[data-testid="forest-sheet-handle"]')).not.toBeNull()
+      expect(visible('[data-testid="forest-sheet-handle"]')).toBe(false)
+    })
+
+    // Rule: Escape only ever closes the list; with no list open it does nothing.
+    it('Escape does nothing while minimised or in Bar', async () => {
+      await withList()
+      await press(handle())
+      await escape($('h2')!)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      await press(handle())
+      await escape(primary())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false]) // closed the list
+      await escape(primary())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false]) // a second Escape: still Bar
+      expect(events).toEqual([])
+    })
+
+    // Rule: only a forest you forged opens the list, and never from Minimised; the status still says what came.
+    it('a forest forged while minimised leaves it minimised, and the handle restores the height it had', async () => {
+      await render(loading())
+      await press(handle())
+      await render(shown())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      expect(text($('[role="status"]'))).toContain('Found 9 metaphors')
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+      // baseline: the same forest forged in Bar opens the list
+      await render(loading())
+      await render(shown())
+      expect(el.hasAttribute('sheet-open')).toBe(true)
+    })
+
+    it('a forest that arrives without a press leaves the height as it is', async () => {
+      const opened = reduceForestApp(start(), { type: 'opened', response: forest })
+      expect(opened.content.kind).toBe('forest')
+      await render(opened)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+      await press(handle())
+      const saved = reduceForest(opened, { type: 'saved-loaded', word: 'patience', maxHops: opened.maxHops, forests: [{ ...forest }, { ...forest }] })
+      await render(saved)
+      await render(run(saved, { type: 'browse', step: 1 }))
+      expect(text($('[role="status"]'))).toContain('Saved forest')
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+    })
+
+    it('a panel that first renders with a forest already there starts in Bar', async () => {
+      const fresh = new MfForestPanel()
+      fresh.state = shown()
+      document.body.appendChild(fresh)
+      await fresh.updateComplete
+      expect(fresh.shadowRoot!.querySelectorAll('[data-testid="forest-item"]')).toHaveLength(9)
+      expect([fresh.hasAttribute('sheet-minimised'), fresh.hasAttribute('sheet-open')]).toEqual([false, false])
+      fresh.remove()
+    })
+
+    // Rule: Open needs a list; when the word changes, an open sheet drops to Bar and a minimised one stays put.
+    it('a new word drops Open to Bar, and leaves Minimised minimised with Bar to come back to', async () => {
+      const newWord = run(shown(), { type: 'word-committed', word: 'fire' })
+      await withList()
+      await render(newWord)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+      await withList()
+      await press(handle())
+      await render(newWord)
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([true, false])
+      await press(handle())
+      expect([minimised(), el.hasAttribute('sheet-open')]).toEqual([false, false])
+    })
+
+    // Rule: a control that minimising hides never keeps focus; it goes to the handle.
+    it('moves focus from a control it hides to the handle', async () => {
+      await withList()
+      $<HTMLHeadingElement>('h2')!.focus()
+      await press(handle())
+      expect(el.shadowRoot!.activeElement).toBe($('h2')) // the heading stays, so focus stays
+      await press(handle())
+      primary().focus()
+      await press(handle())
+      expect(el.shadowRoot!.activeElement).toBe(handle())
+    })
+  })
+
+  describe('phone sheet: drag', () => {
+    type Device = { setViewport(v: { width: number; height: number }): void; settings: { device: { prefersReducedMotion: string } } }
+    const device = () => (window as unknown as { happyDOM: Device }).happyDOM
+    let now = 0
+    let settles = 0
+
+    beforeEach(() => {
+      device().setViewport({ width: 390, height: 844 })
+      device().settings.device.prefersReducedMotion = 'reduce'
+      now = 0
+      settles = 0
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+      el.addEventListener('mf-forest-sheet-settle', () => { settles++ })
+      // The heights a phone lays each state out at.
+      el.getBoundingClientRect = () => ({ height: el.hasAttribute('sheet-minimised') ? 56 : el.hasAttribute('sheet-open') ? 600 : 200 }) as DOMRect
+    })
+
+    afterEach(() => {
+      device().setViewport({ width: 1024, height: 768 })
+      device().settings.device.prefersReducedMotion = 'no-preference'
+      vi.restoreAllMocks()
+    })
+
+    const pointer = (target: Element, type: string, y: number, at: number) => {
+      now = at
+      target.dispatchEvent(new PointerEvent(type, { clientY: y, pointerId: 1, isPrimary: true, button: 0, bubbles: true, composed: true }))
+    }
+    const titleRow = () => $('.title-row')!
+    const handle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-handle"]')!
+    const toggle = () => $<HTMLButtonElement>('[data-testid="forest-sheet-toggle"]')!
+    const press = async (b: HTMLButtonElement) => { b.click(); await el.updateComplete }
+    const tick = () => new Promise(r => setTimeout(r, 0))
+    const sheet = () => el.hasAttribute('sheet-minimised') ? 'min' : el.hasAttribute('sheet-open') ? 'open' : 'bar'
+    const dragging = () => el.hasAttribute('dragging')
+
+    // Rule: a slow drag follows the finger between Minimised and the tallest height, then rests on the nearest height, once.
+    it('a slow drag follows the finger within the heights and settles on the nearest', async () => {
+      await render(loading())
+      await render(shown())
+      await press(toggle())
+      expect(sheet()).toBe('bar')
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 697, 10)
+      expect(dragging()).toBe(false) // under the slop, still a tap
+      pointer(titleRow(), 'pointermove', 690, 20)
+      expect(dragging()).toBe(true)
+      expect(el.style.height).toBe('210px')
+      pointer(titleRow(), 'pointermove', 0, 300)
+      expect(el.style.height).toBe('600px')
+      pointer(titleRow(), 'pointermove', 900, 600)
+      expect(el.style.height).toBe('56px')
+      pointer(titleRow(), 'pointermove', 350, 900)
+      expect(el.style.height).toBe('550px')
+      expect(settles).toBe(0)
+      pointer(titleRow(), 'pointerup', 350, 1200)
+      await tick()
+      expect([sheet(), dragging(), el.style.height, settles]).toEqual(['open', false, '', 1])
+    })
+
+    // Rule: a quick flick moves one height in its direction; the same move made slowly does not.
+    it('a flick moves one height in its direction', async () => {
+      await render(loading())
+      await render(shown())
+      await press(toggle())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 690, 10)
+      pointer(titleRow(), 'pointerup', 680, 20)
+      await tick()
+      expect(sheet()).toBe('open')
+      await press(toggle())
+      pointer(titleRow(), 'pointerdown', 300, 1000)
+      pointer(titleRow(), 'pointermove', 310, 1010)
+      pointer(titleRow(), 'pointerup', 320, 1020)
+      await tick()
+      expect(sheet()).toBe('min')
+      await press(handle())
+      expect(sheet()).toBe('bar')
+      pointer(titleRow(), 'pointerdown', 700, 2000)
+      pointer(titleRow(), 'pointermove', 680, 2200)
+      pointer(titleRow(), 'pointerup', 680, 2400)
+      await tick()
+      expect(sheet()).toBe('bar')
+    })
+
+    // Rule: without a list there is no Open: a drag up stops at Bar.
+    it('without a list, a drag up stops at Bar', async () => {
+      await render(start())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 100, 300)
+      expect(el.style.height).toBe('200px')
+      pointer(titleRow(), 'pointerup', 100, 600)
+      await tick()
+      expect(sheet()).toBe('bar')
+    })
+
+    it('a list that goes during a drag leaves no Open to land on', async () => {
+      await render(loading())
+      await render(shown())
+      await press(toggle())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 200, 300)
+      expect(el.style.height).toBe('600px')
+      await render(run(shown(), { type: 'word-committed', word: 'fire' }))
+      pointer(titleRow(), 'pointerup', 200, 600)
+      await tick()
+      expect(sheet()).toBe('bar')
+    })
+
+    // Rule: dragged to Minimised, the handle brings back the height the drag started from.
+    it('a drag down to Minimised remembers where it came from', async () => {
+      await render(loading())
+      await render(shown())
+      pointer(titleRow(), 'pointerdown', 300, 0)
+      pointer(titleRow(), 'pointermove', 800, 300)
+      pointer(titleRow(), 'pointerup', 800, 600)
+      await tick()
+      expect(sheet()).toBe('min')
+      await press(handle())
+      expect(sheet()).toBe('open')
+    })
+
+    // Rule: a tap on the handle is a press; a drag that starts on it is not also a press.
+    it('a tap on the handle presses it, and a drag from it does not', async () => {
+      await render(start())
+      pointer(handle(), 'pointerdown', 20, 0)
+      pointer(handle(), 'pointermove', 23, 10)
+      pointer(handle(), 'pointerup', 23, 20)
+      expect([dragging(), settles]).toEqual([false, 0])
+      await press(handle()) // the click the tap makes
+      expect(sheet()).toBe('min')
+      pointer(handle(), 'pointerdown', 800, 100)
+      pointer(handle(), 'pointermove', 700, 400)
+      expect(dragging()).toBe(true)
+      pointer(handle(), 'pointerup', 700, 700)
+      handle().click() // the click a mouse drag ends with
+      await tick()
+      expect(sheet()).toBe('bar')
+      await press(handle())
+      expect(sheet()).toBe('min') // the next press works
+    })
+
+    // Rule: a press that stays a tap never captures the pointer, so the browser
+    // clicks the button that was pressed; only a drag captures it.
+    it('captures the pointer for a drag, never for a tap', async () => {
+      const capture = vi.spyOn(HTMLElement.prototype, 'setPointerCapture').mockImplementation(() => {})
+      await render(start())
+      pointer(handle(), 'pointerdown', 20, 0)
+      pointer(handle(), 'pointermove', 23, 10)
+      pointer(handle(), 'pointerup', 23, 20)
+      expect(capture).not.toHaveBeenCalled()
+      pointer(handle(), 'pointerdown', 20, 100)
+      pointer(handle(), 'pointermove', 60, 110)
+      expect(capture).toHaveBeenCalledTimes(1)
+      pointer(handle(), 'pointerup', 60, 400)
+    })
+
+    it('a cancelled drag puts the sheet back where it was', async () => {
+      await render(start())
+      pointer(titleRow(), 'pointerdown', 700, 0)
+      pointer(titleRow(), 'pointermove', 600, 50)
+      expect(dragging()).toBe(true)
+      pointer(titleRow(), 'pointercancel', 600, 60)
+      await tick()
+      expect([sheet(), dragging(), el.style.height, settles]).toEqual(['bar', false, '', 1])
+    })
+
+    // Rule: with motion allowed, a released sheet slides to its height and only then settles; a press meanwhile is ignored.
+    it('with motion allowed, slides to the height before it settles', async () => {
+      device().settings.device.prefersReducedMotion = 'no-preference'
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+      try {
+        await render(loading())
+        await render(shown())
+        await press(toggle())
+        pointer(titleRow(), 'pointerdown', 700, 0)
+        pointer(titleRow(), 'pointermove', 600, 300)
+        pointer(titleRow(), 'pointerup', 600, 600)
+        expect([dragging(), el.style.height, settles]).toEqual([true, '200px', 0])
+        pointer(titleRow(), 'pointerdown', 600, 610)
+        pointer(titleRow(), 'pointermove', 300, 620)
+        expect(el.style.height).toBe('200px')
+        pointer(titleRow(), 'pointerup', 300, 630)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect([sheet(), dragging(), el.style.height, settles]).toEqual(['bar', false, '', 1])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    // Rule: only the handle and title row drag, and only on a phone.
+    it('the list button does not drag, and nothing drags on a desktop', async () => {
+      await render(loading())
+      await render(shown())
+      pointer(toggle(), 'pointerdown', 700, 0)
+      pointer(toggle(), 'pointermove', 500, 10)
+      expect(dragging()).toBe(false)
+      pointer(toggle(), 'pointerup', 500, 20)
+      device().setViewport({ width: 1024, height: 768 })
+      pointer(titleRow(), 'pointerdown', 700, 100)
+      pointer(titleRow(), 'pointermove', 500, 110)
+      expect(dragging()).toBe(false)
+      pointer(titleRow(), 'pointerup', 500, 120)
+      device().setViewport({ width: 390, height: 844 })
+      pointer(titleRow(), 'pointerdown', 700, 200)
+      pointer(titleRow(), 'pointermove', 500, 210)
+      expect(dragging()).toBe(true) // baseline: the same drag on a phone
     })
   })
 

@@ -256,6 +256,31 @@ describe('MfApp', () => {
     expect(el.style.getPropertyValue('--forest-sheet-height')).toBe('0px')
   })
 
+  // Rule: the bottom-corner controls follow the sheet on every frame of a drag,
+  // but the graph re-frames to it once, when it settles.
+  it('re-frames the graph to the forest sheet once it settles, not while it is dragged', async () => {
+    vi.mocked(lookupWord).mockResolvedValue(mockResult)
+    vi.mocked(streamForest).mockImplementation(() => new Promise(() => {}))
+    await search(el, 'fire')
+    const sheet = el.shadowRoot!.querySelector('mf-forest-panel')!
+    let height = 120
+    sheet.getBoundingClientRect = () => ({ height }) as DOMRect
+    ;(el as any).viewportWidth = 375
+    await el.updateComplete
+    ;(el as any).syncForestSheetHeight()
+    expect((el as any).graphCover.bottom).toBe(120)
+    sheet.setAttribute('dragging', '')
+    height = 300
+    ;(el as any).syncForestSheetHeight()
+    expect(el.style.getPropertyValue('--forest-sheet-height')).toBe('300px')
+    expect((el as any).graphCover.bottom).toBe(120)
+    sheet.removeAttribute('dragging')
+    height = 56
+    sheet.dispatchEvent(new CustomEvent('mf-forest-sheet-settle', { bubbles: true, composed: true }))
+    expect(el.style.getPropertyValue('--forest-sheet-height')).toBe('56px')
+    expect((el as any).graphCover.bottom).toBe(56)
+  })
+
   it('transitions to ready state on successful lookup', async () => {
     vi.mocked(lookupWord).mockResolvedValue(mockResult)
 
