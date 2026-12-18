@@ -218,3 +218,7 @@ progress-line-all-loaded = All loaded.
 lookup-overlay-heading = Leafing through nearby words
 lookup-overlay-paused = The graph is paused while they arrive. The full log stays in Activity, bottom right.
 lookup-overlay-progress-label = Nearby words fetched
+
+## Header bar across the top: the name links to the front page
+nav-home = Metaforge
+nav-home-label = Metaforge front page

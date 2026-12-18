@@ -116,7 +116,7 @@ The single source of truth for what comes next. Always read this when starting m
     - **R1-D7** — `cascade_cache_load_*` timing records emit before the "Metaforge API starting" banner. Cosmetic log-ordering fix; folds into M04's ANN-index startup wiring in `cmd/metaforge/main.go`.
   - **Cascade-anomaly aggregator** *(new slice, queued for M04 or shortly after)*:
     - **R1-D4** — `handleSuggestCascade` logs `Error` + continues when batch `propsByID` is empty for all candidates (200 indistinguishable from legitimate no-gate-pass). Wants a runtime row-count tripwire for `synset_properties_curated`.
-    - **R4-D1** — `handler.go:325-328` cache-divergence `Error` log fires per candidate with no per-request cap (asymmetric with the `malformedLogCap` throttle in `db.go`).
+    - **R4-D1** — `handler.go:359-362` cache-divergence `Error` log fires per candidate with no per-request cap (asymmetric with the `malformedLogCap` throttle in `db.go`).
     - Both want the same per-request anomaly aggregator: consolidate per-candidate Error logs into a count tagged on the `cascade_request_total` timing record, plus a startup-style runtime tripwire on cascade-supporting tables.
   - **Observability prerequisite** *(landed on `m03/pre-m04-deferrals` 2026-05-22)*: cascade hot-path timing + per-request trace + encode-stage outcome attribution + malformed-blob log throttle — latency baseline now collectable before M04 broadens the candidate pool. M04 should re-run the timing-enabled smoke set after wiring ANN candidates to compare against the M03-S05 baseline.
 

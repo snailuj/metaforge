@@ -10,7 +10,7 @@ export class MfResultsPanel extends LitElement {
     :host {
       display: block;
       position: absolute;
-      top: calc(var(--space-md, 1rem) + 3.5rem);
+      top: calc(var(--header-block-size, 3.5rem) + var(--space-md, 1rem));
       left: var(--space-md, 1rem);
       bottom: var(--space-xl, 2rem);
       width: var(--hud-width, 320px);
