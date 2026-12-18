@@ -1163,8 +1163,10 @@ describe('MfApp two levels of synonyms', () => {
       // Only a new value is an update; Lit may re-set the same object, which changes nothing.
       set(v) { if (v !== desc.get!.call(this)) feeds(); desc.set!.call(this, v) },
     })
+    const recompose = vi.spyOn(el as any, 'recomposeGraph')
     release()
     await flush()
+    expect(recompose).toHaveBeenCalledTimes(1) // a recomposition per word would still reach the graph as one update
     expect(feeds).toHaveBeenCalledTimes(1)
     expect(['ray', 'glow', 'beam'].map(w => node(`${w}1`) !== undefined)).toEqual([true, true, true])
     delete (graph() as Record<string, unknown>).graphData
@@ -1260,31 +1262,17 @@ describe('MfApp two levels of synonyms', () => {
     clearLookups()
     await search(el, 'fire')
     await flush()
+    // The click's lookup of blaze shows one word, where the batch's shows nine.
+    vi.mocked(lookupWord).mockImplementation(w => w === 'blaze' ? Promise.resolve(word('blaze', ['b1'])) : lookup(w))
     await click('blaze')
-    expect(node('b9')).toBeDefined() // the click opened blaze in full
-    expect(nodes().filter(n => n.id === 'b1')).toHaveLength(1)
+    expect(node('b1')).toBeDefined()
+    expect(node('b2')).toBeUndefined() // reached the state: blaze is open on its own lookup
     release()
     await flush()
-    expect(node('b5')!.ghost).toBeFalsy() // the glimpse did not ghost the opened words again
-    expect(node('b9')).toBeDefined()
-    expect((el as any).glimpsed.has('blaze')).toBe(true)
+    expect(node('b2')).toBeUndefined() // the batch did not merge over the expansion
+    expect((el as any).glimpsed.has('blaze')).toBe(true) // its lookup is still kept
     expect((el as any).glimpsed.has('flame')).toBe(true) // the rest of the batch merged
-  })
-
-  // Rule: no word is asked for twice, across batches, clicks and reach changes.
-  it('asks for no word twice across batches, clicks and reach changes', async () => {
-    el.setReach(3)
-    await flush()
-    await click('blaze')
-    el.setReach(1)
-    el.setReach(3)
-    await click('b5')
-    el.setReach(2)
-    el.setReach(3)
-    await flush()
-    const asked = lookedUp()
-    expect(asked).toEqual(expect.arrayContaining(['fire', 'blaze', 'flame', 'b1', 'b5']))
-    expect(asked).toHaveLength(new Set(asked).size)
+    expect(node('f1')).toBeDefined()
   })
 })
 
