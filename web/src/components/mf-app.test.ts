@@ -4,26 +4,34 @@ import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 import type { LookupResult } from '@/types/api'
 
 // Mock the API client module
-vi.mock('@/api/client', () => ({
-  lookupWord: vi.fn(),
-  fetchForest: vi.fn(),
-  fetchSavedForests: vi.fn(),
-  streamForest: vi.fn(),
-  ApiError: class ApiError extends Error {
-    status: number
-    constructor(message: string, status: number) {
-      super(message)
-      this.name = 'ApiError'
-      this.status = status
-    }
-  },
-  ForestError: class ForestError extends Error {
-    constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) {
-      super(kind)
-      this.name = 'ForestError'
-    }
-  },
-}))
+// lookupWords answers through lookupWord unless a test sets its own, so a test
+// that stubs one word at a time still serves the nearby words fetched together.
+vi.mock('@/api/client', async () => {
+  const { lookupsFrom } = await import('@/fixtures/lookups-from')
+  const lookupWord = vi.fn()
+  return {
+    lookupWord,
+    lookupWords: vi.fn(lookupsFrom(w => lookupWord(w))),
+    MAX_LOOKUP_WORDS: 30, // small, so a search's 79 words (the graph shows 80) fill several requests
+    fetchForest: vi.fn(),
+    fetchSavedForests: vi.fn(),
+    streamForest: vi.fn(),
+    ApiError: class ApiError extends Error {
+      status: number
+      constructor(message: string, status: number) {
+        super(message)
+        this.name = 'ApiError'
+        this.status = status
+      }
+    },
+    ForestError: class ForestError extends Error {
+      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) {
+        super(kind)
+        this.name = 'ForestError'
+      }
+    },
+  }
+})
 
 // Timers are no-ops unless the timing flag is on; record what would be timed.
 const timerStops: Array<{ label: string; details: unknown }> = []
@@ -64,7 +72,8 @@ vi.mock('@/lib/strings', () => ({
 }))
 
 import { MfApp } from './mf-app'
-import { lookupWord, fetchForest, fetchSavedForests, streamForest, type ForestStreamEvent } from '@/api/client'
+import { lookupsFrom } from '@/fixtures/lookups-from'
+import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, fetchForest, fetchSavedForests, streamForest, type ForestStreamEvent } from '@/api/client'
 import type { ForestResponse } from '@/types/api'
 import type { GraphData } from '@/graph/types'
 import patienceFixture from '@/fixtures/forest-patience.json'
@@ -111,6 +120,9 @@ const infernoLookup: LookupResult = {
     relations: { hypernyms: [], hyponyms: [], similar: [], antonyms: [] },
   }],
 }
+
+// Each test starts with lookupWords answering through lookupWord again.
+beforeEach(() => { vi.mocked(lookupWords).mockReset() })
 
 async function settle(el: MfApp): Promise<void> {
   await new Promise(r => setTimeout(r, 0))
@@ -1035,11 +1047,14 @@ describe('MfApp two levels of synonyms', () => {
     b5: word('b5', ['b5a']),
   }
   const lookup = (w: string) => Promise.resolve(dict[w] ?? word(w, []))
+  const lookups = lookupsFrom(lookup)
 
   const nodes = () => (el as any).graphData.nodes as Array<{ id: string; ghost?: boolean; relationType: string }>
   const node = (id: string) => nodes().find(n => n.id === id)
   const graph = () => el.shadowRoot!.querySelector('mf-force-graph') as any
-  const lookedUp = () => vi.mocked(lookupWord).mock.calls.map(c => c[0])
+  // Every word asked for, one at a time or in a batch.
+  const lookedUp = () => [...vi.mocked(lookupWord).mock.calls.map(c => c[0]), ...vi.mocked(lookupWords).mock.calls.flatMap(c => c[0])]
+  const clearLookups = () => { vi.mocked(lookupWord).mockClear(); vi.mocked(lookupWords).mockClear() }
 
   async function flush(): Promise<void> {
     for (let i = 0; i < 5; i++) await settle(el)
@@ -1052,8 +1067,11 @@ describe('MfApp two levels of synonyms', () => {
 
   beforeEach(async () => {
     history.replaceState(null, '', '#')
+    localStorage.removeItem('mf-reach') // a test that raised the reach left it stored
     vi.mocked(lookupWord).mockReset()
     vi.mocked(lookupWord).mockImplementation(lookup)
+    vi.mocked(lookupWords).mockReset()
+    vi.mocked(lookupWords).mockImplementation(lookups) // the same dictionary as lookupWord
     el = new MfApp()
     document.body.appendChild(el)
     await settle(el)
@@ -1094,7 +1112,7 @@ describe('MfApp two levels of synonyms', () => {
   it('waits to glimpse a word its rarity hides, and glimpses it once shown', async () => {
     ;(el as any).showUnusual = false // the fixture words carry no rarity, so read as unusual
     await settle(el)
-    vi.mocked(lookupWord).mockClear()
+    clearLookups()
     await search(el, 'fire')
     await flush()
     expect(lookedUp()).toEqual(['fire'])
@@ -1104,46 +1122,38 @@ describe('MfApp two levels of synonyms', () => {
     expect(lookedUp()).toEqual(expect.arrayContaining(['blaze', 'flame']))
   })
 
-  it('runs at most 4 glimpse lookups at a time', async () => {
-    const pending: Array<() => void> = []
-    vi.mocked(lookupWord).mockImplementation(w => w === 'many'
-      ? lookup('x').then(() => word('many', range('m', 10)))
-      : new Promise(r => pending.push(() => r(word(w, [])))))
-    await search(el, 'many')
-    await flush()
-    expect(pending).toHaveLength(4)
-    pending.splice(0).forEach(go => go())
-    await flush()
-    expect(pending).toHaveLength(4)
+  // Rule: a search's nearby words are fetched in one request, not one per word.
+  it('fetches the nearby words of a search in one request', () => {
+    expect(vi.mocked(lookupWords).mock.calls).toEqual([[['blaze', 'flame']]])
+    expect(vi.mocked(lookupWord).mock.calls).toEqual([['fire']])
   })
 
   // Rule: the graph is told it is loading exactly while the activity panel is busy,
   // so held words go free as the throbber stops.
-  it('tells the graph it is loading until the last glimpse lands', async () => {
-    const pending: Array<() => void> = []
-    vi.mocked(lookupWord).mockImplementation(w => w === 'many'
-      ? lookup('x').then(() => word('many', range('m', 2)))
-      : new Promise(r => pending.push(() => r(word(w, [])))))
-    await search(el, 'many')
+  it('tells the graph it is loading until the batch lands', async () => {
+    let release!: () => void
+    vi.mocked(lookupWords).mockImplementation(words => words.includes('ray')
+      ? new Promise(r => { release = () => r({ results: [word('ray', ['r1']), word('glow', [])], missing: [] }) })
+      : lookups(words))
+    vi.mocked(lookupWord).mockImplementation(w => w === 'sun' ? Promise.resolve(word('sun', ['ray', 'glow'])) : lookup(w))
+    await search(el, 'sun')
     await flush()
-    expect(pending).toHaveLength(2)
     const fg = el.shadowRoot!.querySelector('mf-force-graph') as unknown as { loading: boolean }
     expect(fg.loading).toBe(true)
-    pending.splice(0).forEach(go => go())
+    release()
     await flush()
     expect(fg.loading).toBe(false)
   })
 
-  // Rule: glimpses that finish within about 300 ms of each other reach the graph in one
-  // update, and the last of a wave is never held back.
-  it('sends glimpses that finish close together to the graph in one update', async () => {
-    const release: Record<string, () => void> = {}
-    vi.mocked(lookupWord).mockImplementation(w => w === 'sun'
-      ? Promise.resolve(word('sun', ['ray', 'glow', 'beam']))
-      : new Promise(r => { release[w] = () => r(word(w, [`${w}1`])) }))
+  // Rule: a batch of glimpses reaches the graph in one update, however many words it holds.
+  it('sends a batch to the graph in one update', async () => {
+    let release!: () => void
+    vi.mocked(lookupWord).mockImplementation(w => w === 'sun' ? Promise.resolve(word('sun', ['ray', 'glow', 'beam'])) : lookup(w))
+    vi.mocked(lookupWords).mockImplementation(words => words.includes('ray')
+      ? new Promise(r => { release = () => r({ results: words.map(w => word(w, [`${w}1`])), missing: [] }) })
+      : lookups(words))
     await search(el, 'sun')
     await flush()
-    expect(Object.keys(release).sort()).toEqual(['beam', 'glow', 'ray'])
     const feeds = vi.fn()
     const proto = Object.getPrototypeOf(graph())
     const desc = Object.getOwnPropertyDescriptor(proto, 'graphData')!
@@ -1153,25 +1163,17 @@ describe('MfApp two levels of synonyms', () => {
       // Only a new value is an update; Lit may re-set the same object, which changes nothing.
       set(v) { if (v !== desc.get!.call(this)) feeds(); desc.set!.call(this, v) },
     })
-    release.ray()
+    const recompose = vi.spyOn(el as any, 'recomposeGraph')
+    release()
     await flush()
-    release.glow()
-    await flush()
-    expect(feeds).not.toHaveBeenCalled() // beam is still in flight, so the window is open
-    await new Promise(r => setTimeout(r, 320))
-    await flush()
+    expect(recompose).toHaveBeenCalledTimes(1) // a recomposition per word would still reach the graph as one update
     expect(feeds).toHaveBeenCalledTimes(1)
-    expect(node('ray1')).toBeDefined()
-    expect(node('glow1')).toBeDefined()
-    release.beam()
-    await flush()
-    expect(feeds).toHaveBeenCalledTimes(2) // the last of the wave goes at once
-    expect(node('beam1')).toBeDefined()
+    expect(['ray', 'glow', 'beam'].map(w => node(`${w}1`) !== undefined)).toEqual([true, true, true])
     delete (graph() as Record<string, unknown>).graphData
   })
 
   it('clicking a glimpsed word reuses its lookup, solidifies its ghosts and glimpses each of its words', async () => {
-    vi.mocked(lookupWord).mockClear()
+    clearLookups()
     await click('blaze')
     expect(lookedUp()).not.toContain('blaze')
     expect(range('b', 8).every(id => !node(id)!.ghost)).toBe(true)
@@ -1188,31 +1190,89 @@ describe('MfApp two levels of synonyms', () => {
     expect(node('b5a')).toBeDefined()
   })
 
-  it('drops a glimpse that lands after a new search', async () => {
+  // Rule: a batch that lands after a new search changes nothing.
+  it('drops a batch that lands after a new search', async () => {
     let release!: () => void
-    vi.mocked(lookupWord).mockImplementation(w => w === 'blaze'
-      ? new Promise(r => { release = () => r(dict.blaze) })
-      : lookup(w))
+    vi.mocked(lookupWords).mockImplementation(words => words.includes('blaze')
+      ? new Promise(r => { release = () => void lookups(words).then(r) })
+      : lookups(words))
     await search(el, 'fire')
     await flush()
     vi.mocked(lookupWord).mockImplementation(w => w === 'water' ? Promise.resolve(word('water', ['aqua'])) : lookup(w))
+    const asked = vi.mocked(lookupWords).mock.calls.length
     await search(el, 'water')
     await flush()
     release()
     await flush()
     expect(node('b1')).toBeUndefined()
     expect(node('aqua')).toBeDefined()
+    expect((el as any).glimpsed.has('blaze')).toBe(false)
+    expect(vi.mocked(lookupWords).mock.calls).toHaveLength(asked + 1) // water's own batch, and none from the stale landing
   })
 
-  it('logs a failed glimpse and does not retry it', async () => {
+  // Rule: a failed batch marks every word in it failed, once, and none is retried.
+  it('logs a failed batch once and does not retry its words', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.mocked(lookupWord).mockImplementation(w => w === 'flame' ? Promise.reject(new Error('down')) : lookup(w))
+    vi.mocked(lookupWords).mockImplementation(words => words.includes('flame') ? Promise.reject(new Error('down')) : lookups(words))
+    clearLookups()
     await search(el, 'fire')
     await flush()
-    expect(warn.mock.calls.some(c => String(c[0]).includes('glimpse failed'))).toBe(true)
-    const flameCalls = lookedUp().filter(w => w === 'flame').length
+    const failures = warn.mock.calls.filter(c => String(c[0]).includes('glimpse failed'))
+    expect(failures).toHaveLength(1)
+    expect(failures[0][1]).toMatchObject({ words: 2 })
+    expect((el as any).progress.glimpses).toMatchObject({ failed: 2, done: 0 })
+    el.setReach(1)
+    el.setReach(3)
+    await flush()
+    await click('blaze') // a click is its own lookup; the batch's words are not asked again
+    expect(vi.mocked(lookupWords).mock.calls.filter(c => c[0].includes('blaze'))).toHaveLength(1)
+    expect(lookedUp().filter(w => w === 'flame')).toHaveLength(1)
+  })
+
+  // Rule: a word the server has no entry for is done with nothing, and is not asked again.
+  it('does not ask again for a word the batch reports missing', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    vi.mocked(lookupWords).mockImplementation(words => Promise.resolve({
+      results: words.filter(w => w !== 'flame').map(w => dict[w] ?? word(w, [])),
+      missing: words.filter(w => w === 'flame'),
+    }))
+    clearLookups()
+    await search(el, 'fire')
+    await flush()
+    expect((el as any).progress.glimpses).toMatchObject({ done: 2, failed: 0 })
+    expect(debug.mock.calls.some(c => String(c[0]).includes('missing'))).toBe(true)
+    el.setReach(1)
+    el.setReach(3)
+    await flush()
+    expect(lookedUp().filter(w => w === 'flame')).toHaveLength(1)
+    await search(el, 'water') // a view restored by Back remembers it too
+    await flush()
+    history.back()
+    await flush()
+    expect(node('blaze')).toBeDefined() // reached the state: fire's view is back
+    expect(lookedUp().filter(w => w === 'flame')).toHaveLength(1)
+  })
+
+  // Rule: a word expanded by a click while its batch was in flight keeps its expansion, and its lookup is kept.
+  it('keeps the expansion of a word clicked while its batch was in flight', async () => {
+    let release!: () => void
+    vi.mocked(lookupWords).mockImplementation(words => words.includes('blaze')
+      ? new Promise(r => { release = () => void lookups(words).then(r) })
+      : lookups(words))
+    clearLookups()
+    await search(el, 'fire')
+    await flush()
+    // The click's lookup of blaze shows one word, where the batch's shows nine.
+    vi.mocked(lookupWord).mockImplementation(w => w === 'blaze' ? Promise.resolve(word('blaze', ['b1'])) : lookup(w))
     await click('blaze')
-    expect(lookedUp().filter(w => w === 'flame').length).toBe(flameCalls)
+    expect(node('b1')).toBeDefined()
+    expect(node('b2')).toBeUndefined() // reached the state: blaze is open on its own lookup
+    release()
+    await flush()
+    expect(node('b2')).toBeUndefined() // the batch did not merge over the expansion
+    expect((el as any).glimpsed.has('blaze')).toBe(true) // its lookup is still kept
+    expect((el as any).glimpsed.has('flame')).toBe(true) // the rest of the batch merged
+    expect(node('f1')).toBeDefined()
   })
 })
 
@@ -1753,15 +1813,15 @@ describe('mf-app activity panel', () => {
     expect(lines().at(-1)!.key).toBe('all-loaded')
   })
 
-  // Rule: every lookup and every glimpse is timed, named by its word.
-  it('times each lookup and glimpse', async () => {
+  // Rule: every lookup is timed by its word and every batch of glimpses by its word count.
+  it('times each lookup and each batch of glimpses', async () => {
     timerStops.length = 0
     await find('fire')
     expect(timerStops).toEqual(expect.arrayContaining([
       { label: 'lookup', details: { word: 'fire', stale: false } },
-      { label: 'glimpse', details: { word: 'blaze', stale: false } },
-      { label: 'glimpse', details: { word: 'flame', stale: false } },
+      { label: 'glimpse-batch', details: { words: 2, stale: false } },
     ]))
+    expect(timerStops.filter(t => t.label === 'glimpse')).toEqual([])
   })
 
   // Rule: words waiting for a lookup slot count toward the total from the start.
@@ -1783,15 +1843,15 @@ describe('mf-app activity panel', () => {
     expect(lineOf('expanded:blaze')).toMatchObject({ word: 'blaze', words: 3 })
   })
 
-  // Rule: a failed glimpse is counted on the failure line.
-  it('counts failed glimpses', async () => {
+  // Rule: every word of a failed batch is counted on the failure line.
+  it('counts the words of a failed batch', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.mocked(lookupWord).mockImplementation(async w => {
       if (w === 'flame') throw new Error('down')
       return dict[w] ?? word(w, [])
     })
     await find('fire')
-    expect(lineOf('nearby-failed')).toMatchObject({ n: 1 })
+    expect(lineOf('nearby-failed')).toMatchObject({ n: 2 })
   })
 
   // Rule: a lookup that replaces the view replaces the log.
@@ -2081,7 +2141,10 @@ describe('MfApp reach', () => {
     b4: syn('b4', ['c1']), c1: syn('c1', ['c1a']),
   }
   const lookup = (w: string) => Promise.resolve(dict[w] ?? syn(w, []))
-  const lookedUp = () => vi.mocked(lookupWord).mock.calls.map(c => c[0])
+  const lookups = lookupsFrom(lookup)
+  // Every word asked for, one at a time or in a batch.
+  const lookedUp = () => [...vi.mocked(lookupWord).mock.calls.map(c => c[0]), ...vi.mocked(lookupWords).mock.calls.flatMap(c => c[0])]
+  const clearLookups = () => { vi.mocked(lookupWord).mockClear(); vi.mocked(lookupWords).mockClear() }
   const ids = () => ((el as any).graphData.nodes as Array<{ id: string }>).map(n => n.id)
   // Glimpses reach graphData in batches while others are in flight; the merged graph is current at once.
   const merged = () => ((el as any).thesaurusGraph.nodes as Array<{ id: string }>).map(n => n.id)
@@ -2106,6 +2169,8 @@ describe('MfApp reach', () => {
     fakeHistory = installFakeHistory()
     vi.mocked(lookupWord).mockReset()
     vi.mocked(lookupWord).mockImplementation(lookup)
+    vi.mocked(lookupWords).mockReset()
+    vi.mocked(lookupWords).mockImplementation(lookups) // the same dictionary as lookupWord
   })
 
   afterEach(() => {
@@ -2186,29 +2251,79 @@ describe('MfApp reach', () => {
 
   // Rule: lowering the reach mid-search starts nothing past the new limit and lets in-flight lookups merge.
   describe('lowering mid-search', () => {
-    let pending: Map<string, () => void>
+    let pending: Array<() => void>
     beforeEach(async () => {
-      pending = new Map()
-      // The level-2 words hang until released: 4 start, the fifth waits for a slot.
-      vi.mocked(lookupWord).mockImplementation(w => /^[bf]\d$/.test(w)
-        ? new Promise(r => pending.set(w, () => r(dict[w])))
-        : lookup(w))
+      pending = []
+      // The level-2 words go in one batch, which hangs until released.
+      vi.mocked(lookupWords).mockImplementation(words => words.includes('b1')
+        ? new Promise(r => pending.push(() => void lookups(words).then(r)))
+        : lookups(words))
       await mountAndSearch(3)
-      expect([...pending.keys()].sort()).toEqual(['b1', 'b2', 'b3', 'f1']) // reached the state: f2 is queued
+      expect(pending).toHaveLength(1) // reached the state: the level-2 batch is in flight
     })
 
-    it('starts no new lookup once the reach drops, and the lookups in flight still merge', async () => {
+    it('starts no new lookup once the reach drops, and the batch in flight still merges', async () => {
+      const asked = lookedUp().length
       el.setReach(2)
       pending.forEach(go => go())
       await flush()
-      expect(lookedUp()).not.toContain('f2')
+      expect(lookedUp()).toHaveLength(asked)
       expect(ids()).toEqual(expect.arrayContaining(['b1a', 'b3b', 'f1a'])) // in flight, so merged
     })
 
-    it('starts the queued lookup when the reach stays at 3', async () => {
+    it('merges the batch and starts nothing more when the reach stays at 3', async () => {
       pending.forEach(go => go())
       await flush()
-      expect(lookedUp()).toContain('f2')
+      expect(ids()).toEqual(expect.arrayContaining(['b1a', 'f2b']))
+      expect(lookedUp()).toHaveLength(8) // level-3 words are past the reach
+    })
+  })
+
+  // Rule: a wave is fetched in one request per MAX_LOOKUP_WORDS words, with at most 2 requests in flight.
+  describe('one request per wave', () => {
+    let pending: Array<{ words: string[]; go: () => void }>
+    const huge = range('w', 79)
+    const waves = () => vi.mocked(lookupWords).mock.calls.map(c => c[0])
+
+    beforeEach(async () => {
+      pending = []
+      vi.mocked(lookupWord).mockImplementation(w => w === 'huge' ? Promise.resolve(syn('huge', huge)) : lookup(w))
+      vi.mocked(lookupWords).mockImplementation(words => new Promise(r => {
+        pending.push({ words, go: () => r({ results: words.map(w => syn(w, [`${w}x`])), missing: [] }) })
+      }))
+      await mount()
+      await search(el, 'huge')
+      await flush()
+    })
+
+    it('fetches a search\'s nearby words in one request, and no word in a request of its own', async () => {
+      // Two full requests start together; the last 19 words wait for one to land.
+      expect(waves().map(w => w.length)).toEqual([MAX_LOOKUP_WORDS, MAX_LOOKUP_WORDS])
+      expect(vi.mocked(lookupWord).mock.calls).toEqual([['huge']])
+      expect(waves().flat()).toEqual(huge.slice(0, 2 * MAX_LOOKUP_WORDS))
+    })
+
+    it('sends the rest in a further request once one lands', async () => {
+      pending[0].go()
+      await flush()
+      expect(waves().map(w => w.length)).toEqual([MAX_LOOKUP_WORDS, MAX_LOOKUP_WORDS, 19])
+      expect(waves()[2]).toEqual(huge.slice(2 * MAX_LOOKUP_WORDS))
+    })
+
+    it('does not hold a new search behind requests still in flight for the old one', async () => {
+      vi.mocked(lookupWord).mockImplementation(w => w === 'water' ? Promise.resolve(syn('water', ['aqua'])) : lookup(w))
+      await search(el, 'water')
+      await flush()
+      expect(waves().at(-1)).toEqual(['aqua'])
+    })
+
+    it('starts no further request once the reach drops, and both in flight still merge', async () => {
+      el.setReach(1)
+      pending.forEach(p => p.go())
+      await flush()
+      expect(waves()).toHaveLength(2)
+      expect(merged()).toEqual(expect.arrayContaining(['w1x', 'w60x']))
+      expect(merged()).not.toContain('w61x')
     })
   })
 
@@ -2221,7 +2336,7 @@ describe('MfApp reach', () => {
     expect(ids()).toContain('b9') // the click opened blaze
     expect(lookedUp()).toEqual(['fire', 'blaze'])
     document.body.removeChild(el)
-    vi.mocked(lookupWord).mockClear()
+    clearLookups()
     await mountAndSearch(2)
     await select(el, 'blaze')
     await flush()
@@ -2233,7 +2348,7 @@ describe('MfApp reach', () => {
     await mountAndSearch(2)
     el.setReach(3)
     await flush()
-    vi.mocked(lookupWord).mockClear()
+    clearLookups()
     await search(el, 'fire')
     await flush()
     expect(reachState()).toBe(3)
@@ -2302,89 +2417,142 @@ describe('MfApp reach', () => {
     history.back()
     await flush()
     expect(ids()).toContain('b1')
-    vi.mocked(lookupWord).mockClear()
+    clearLookups()
     el.setReach(3)
     await flush()
     expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'f1', 'f2'])
   })
 
   // Rule: once an origin's level-2 glimpses have added the cap's worth of words, its other level-2 words wait.
+  // A wave is fetched as one request, so the cap is checked as each wave is gathered.
   describe('third-level cap', () => {
-    let pending: Map<string, () => void>
-
-    // b1, b2, b3 and f1 hang, so f2 queues; the cap is set before the search starts.
-    async function start(cap: number): Promise<void> {
-      pending = new Map()
-      vi.mocked(lookupWord).mockImplementation(w => /^(b[123]|f[12])$/.test(w)
-        ? new Promise(r => pending.set(w, () => r(dict[w])))
-        : lookup(w))
-      localStorage.setItem('mf-reach', '3')
+    async function start(cap: number, added = 0): Promise<void> {
+      localStorage.setItem('mf-reach', '2')
       await mount()
       ;(el as any).thirdLevelCap = cap
       await search(el, 'fire')
       await flush()
-      expect([...pending.keys()].sort()).toEqual(['b1', 'b2', 'b3', 'f1']) // f2 is queued behind them
+      ;(el as any).thirdLevelAdded = new Map(added ? [['fire', added]] : [])
+      clearLookups()
     }
 
-    it('stops starting level-2 lookups once a glimpse has added the cap', async () => {
-      await start(2)
-      pending.get('b1')!() // adds b1a and b1b: 2 words, the cap
+    it('counts what a level-2 batch added, ghosts included, against its origin', async () => {
+      await start(1000)
+      const before = merged().length
+      el.setReach(3)
       await flush()
-      expect(merged()).toEqual(expect.arrayContaining(['b1a', 'b1b'])) // it landed, and freed a slot
-      expect(lookedUp()).not.toContain('f2')
+      const grown = merged().length - before
+      expect(grown).toBeGreaterThan(10) // reached the state: the level-2 words landed
+      expect((el as any).thirdLevelAdded.get('fire')).toBe(grown)
     })
 
-    it('starts the queued level-2 lookup when the cap is not yet reached', async () => {
-      await start(3)
-      pending.get('b1')!() // adds 2 words, one short of the cap
+    it('holds back the level-2 words of an origin that has added the cap', async () => {
+      await start(2, 2)
+      el.setReach(3)
       await flush()
-      expect(merged()).toEqual(expect.arrayContaining(['b1a', 'b1b']))
-      expect(lookedUp()).toContain('f2')
+      expect(lookedUp()).toEqual([])
     })
 
-    it('counts ghosts as well as full words', async () => {
-      await start(5)
-      pending.get('b3')!() // adds b3a-b3c in full and b3d, b3e as ghosts: 5 words, the cap
+    // Room for the five level-2 words is 5 x 8 words (what each could add) beyond the 2 already counted.
+    it('looks up the level-2 words while the origin has room for all of them', async () => {
+      await start(42, 2)
+      el.setReach(3)
       await flush()
-      expect(merged()).toEqual(expect.arrayContaining(['b3c', 'b3e']))
-      expect(lookedUp()).not.toContain('f2')
+      expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'f1', 'f2'])
+    })
+
+    // Rule: an origin's level-2 lookups never add more words than the cap, whatever the wave size.
+    describe('a wave of many level-2 words', () => {
+      // fire -> pa, pb, pc -> three full words each (pa1..pc3), each of which adds 8 words (3 full, 5 ghosts).
+      const parents = ['pa', 'pb', 'pc']
+      const level2 = parents.flatMap(p => range(p, 3))
+      const wide: Record<string, LookupResult> = {
+        fire: syn('fire', parents),
+        ...Object.fromEntries(parents.map(p => [p, syn(p, [...range(p, 3), ...range(`${p}g`, 5)])])),
+        ...Object.fromEntries(level2.map(w => [w, syn(w, range(`${w}x`, 8))])),
+      }
+      const level2Asked = () => lookedUp().filter(w => level2.includes(w))
+
+      async function startWide(cap: number): Promise<void> {
+        const own = (w: string) => Promise.resolve(wide[w] ?? syn(w, []))
+        vi.mocked(lookupWord).mockImplementation(own)
+        vi.mocked(lookupWords).mockImplementation(lookupsFrom(own))
+        await start(cap)
+        const before = merged().length
+        el.setReach(3)
+        await flush()
+        expect(level2Asked().length).toBeGreaterThan(0) // reached the state: level-2 words were looked up
+        ;(el as any).grown = merged().length - before
+      }
+
+      it('looks up only as many as could fill the cap, and adds no more than the cap', async () => {
+        await startWide(16)
+        expect(level2.length).toBeGreaterThan(16 / 8)
+        expect((el as any).grown).toBeLessThanOrEqual(16)
+        expect((el as any).thirdLevelAdded.get('fire')).toBeLessThanOrEqual(16)
+        expect(level2Asked()).toHaveLength(2)
+      })
+
+      it('counts the words of a wave still in flight at the most they could add', async () => {
+        const own = (w: string) => Promise.resolve(wide[w] ?? syn(w, []))
+        const held: Array<() => void> = []
+        vi.mocked(lookupWord).mockImplementation(own)
+        vi.mocked(lookupWords).mockImplementation(words => words.some(w => level2.includes(w))
+          ? new Promise(r => held.push(() => r({ results: words.map(w => wide[w]), missing: [] })))
+          : lookupsFrom(own)(words))
+        await start(16)
+        el.setReach(3)
+        await flush()
+        expect(level2Asked()).toHaveLength(2) // reached the state: a wave is in flight
+        ;(el as any).pumpGlimpses() // something else wakes the queue meanwhile
+        await flush()
+        expect(level2Asked()).toHaveLength(2)
+        held.forEach(go => go())
+        await flush()
+        expect(level2Asked()).toHaveLength(2) // the 16 words that landed filled the cap
+      })
+
+      it('looks up every one when the cap is larger than they could add together', async () => {
+        await startWide(1000)
+        expect(level2Asked().sort()).toEqual([...level2].sort())
+        expect((el as any).grown).toBe(level2.length * 8)
+      })
     })
 
     it('starts a new search with an empty count', async () => {
-      await start(2)
-      pending.get('b1')!()
-      await flush()
-      expect(lookedUp()).not.toContain('f2') // the cap held it back, so the count is at the cap
-      pending.clear()
+      await start(40, 40)
       await search(el, 'fire')
       await flush()
-      expect([...pending.keys()].sort()).toEqual(['b1', 'b2', 'b3', 'f1']) // level-2 lookups start again
+      clearLookups()
+      el.setReach(3)
+      await flush()
+      expect(lookedUp().sort()).toEqual(['b1', 'b2', 'b3', 'f1', 'f2']) // level-2 lookups start again
     })
 
     it('brings the count back with a restored view', async () => {
-      await start(2)
-      pending.get('b1')!()
+      await start(2, 2)
+      await search(el, 'water')
       await flush()
-      await search(el, 'water') // its own empty count
-      await flush()
-      vi.mocked(lookupWord).mockClear()
+      clearLookups()
       history.back()
       await flush()
       expect(ids()).toContain('b1')
+      el.setReach(3)
+      await flush()
       expect(lookedUp().filter(w => /^[bf]\d$/.test(w))).toEqual([]) // fire's level-2 words are still held back
     })
 
     it('counts per origin: a click starts its own count', async () => {
-      await start(2)
-      pending.get('b1')!()
+      await start(2, 2)
+      el.setReach(3)
       await flush()
-      expect(lookedUp()).not.toContain('f2') // the search's origin is capped
+      expect(lookedUp()).toEqual([]) // the search's origin is capped
       el.shadowRoot!.querySelector('mf-force-graph')!.dispatchEvent(new CustomEvent('mf-node-select', {
         detail: (el as any).thesaurusGraph.nodes.find((n: any) => n.id === 'b4'), bubbles: true, composed: true,
       }))
       await flush()
       expect(lookedUp()).toEqual(expect.arrayContaining(['c1', 'c1a'])) // c1a is level 2 under the click
-      expect(lookedUp()).not.toContain('f2')
+      expect(lookedUp().filter(w => /^[bf]\d$/.test(w))).toEqual(['b4'])
     })
   })
 })
