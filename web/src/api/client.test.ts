@@ -504,53 +504,6 @@ describe('fetchSavedForests', () => {
   })
 })
 
-describe('fetchSavedForest', () => {
-  const response = (status: number, body: unknown) => ({
-    ok: status < 400, status, headers: new Headers(), json: () => Promise.resolve(body),
-  })
-
-  // Opening one saved forest by id is read-only and returns that forest, never a list.
-  it('asks the read-only route for the id and returns the one forest', async () => {
-    const controller = new AbortController()
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, { forests: [{ ...patienceForest, id: 41 }] })))
-    const forest = await fetchSavedForest(41, controller.signal)
-    expect(fetch).toHaveBeenCalledWith('/forge/forest/saved?id=41', { signal: controller.signal })
-    expect(forest).toEqual({ ...patienceForest, id: 41 })
-  })
-
-  // A forest that was removed is "not found", not a failure: callers show their own message.
-  it('resolves null when no such row exists', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(404, { error: 'no' })))
-    expect(await fetchSavedForest(9)).toBeNull()
-  })
-
-  // Every other failure reaches the caller as a ForestError.
-  it.each([
-    ['a failed status', response(500, { error: 'x' })],
-    ['a bad id status', response(400, { error: 'x' })],
-    ['a body without a list', response(200, { forests: 'no' })],
-    ['an empty list', response(200, { forests: [] })],
-    ['a forest that breaks the contract', response(200, { forests: [{ nope: 1 }] })],
-  ])('rejects with a ForestError on %s', async (_, res) => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res))
-    await expect(fetchSavedForest(3)).rejects.toBeInstanceOf(ForestError)
-  })
-
-  it('rejects with a ForestError when the request never reaches the server', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
-    await expect(fetchSavedForest(3)).rejects.toBeInstanceOf(ForestError)
-  })
-
-  // A forest id that is present must be a number; anything else breaks the contract.
-  it('rejects a forest whose id is not a number', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, { forests: [{ ...patienceForest, id: 'x' }] })))
-    await expect(fetchSavedForest(3)).rejects.toBeInstanceOf(ForestError)
-  })
-})
-
 describe('lookupWords', () => {
   const ok = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) })
 
@@ -595,5 +548,52 @@ describe('lookupWords', () => {
   it('throws ApiError on an invalid response shape', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ results: 'nope' })))
     await expect(lookupWords(['fire'])).rejects.toThrow(ApiError)
+  })
+})
+
+describe('fetchSavedForest', () => {
+  const response = (status: number, body: unknown) => ({
+    ok: status < 400, status, headers: new Headers(), json: () => Promise.resolve(body),
+  })
+
+  // Opening one saved forest by id is read-only and returns that forest, never a list.
+  it('asks the read-only route for the id and returns the one forest', async () => {
+    const controller = new AbortController()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, { forests: [{ ...patienceForest, id: 41 }] })))
+    const forest = await fetchSavedForest(41, controller.signal)
+    expect(fetch).toHaveBeenCalledWith('/forge/forest/saved?id=41', { signal: controller.signal })
+    expect(forest).toEqual({ ...patienceForest, id: 41 })
+  })
+
+  // A forest that was removed is "not found", not a failure: callers show their own message.
+  it('resolves null when no such row exists', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(404, { error: 'no' })))
+    expect(await fetchSavedForest(9)).toBeNull()
+  })
+
+  // Every other failure reaches the caller as a ForestError.
+  it.each([
+    ['a failed status', response(500, { error: 'x' })],
+    ['a bad id status', response(400, { error: 'x' })],
+    ['a body without a list', response(200, { forests: 'no' })],
+    ['an empty list', response(200, { forests: [] })],
+    ['a forest that breaks the contract', response(200, { forests: [{ nope: 1 }] })],
+  ])('rejects with a ForestError on %s', async (_, res) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res))
+    await expect(fetchSavedForest(3)).rejects.toBeInstanceOf(ForestError)
+  })
+
+  it('rejects with a ForestError when the request never reaches the server', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
+    await expect(fetchSavedForest(3)).rejects.toBeInstanceOf(ForestError)
+  })
+
+  // A forest id that is present must be a number; anything else breaks the contract.
+  it('rejects a forest whose id is not a number', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, { forests: [{ ...patienceForest, id: 'x' }] })))
+    await expect(fetchSavedForest(3)).rejects.toBeInstanceOf(ForestError)
   })
 })
