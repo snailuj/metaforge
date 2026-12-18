@@ -418,4 +418,29 @@ describe('MfSearchBar', () => {
       document.removeEventListener('mf-reach-change', hear)
     }
   })
+
+  // Rule: the suggestions belong to the typing; focus moving to the rings closes them.
+  it('closes the suggestions when focus moves to the reach picker', async () => {
+    mockAutocomplete.mockResolvedValue(TEST_SUGGESTIONS)
+    await typeAndDebounce(el, 'fir')
+    expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(3)
+    const input = el.shadowRoot!.querySelector('input')!
+    input.focus()
+    rings()[1].focus()
+    expect(el.shadowRoot!.activeElement).toBe(picker()) // reached the state: focus is on a ring
+    vi.advanceTimersByTime(20)
+    await el.updateComplete
+    expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(0)
+  })
+
+  it('keeps the suggestions while focus stays in the input', async () => {
+    mockAutocomplete.mockResolvedValue(TEST_SUGGESTIONS)
+    await typeAndDebounce(el, 'fir')
+    const input = el.shadowRoot!.querySelector('input')!
+    input.focus()
+    el.shadowRoot!.querySelector('.search-wrapper')!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    vi.advanceTimersByTime(20)
+    await el.updateComplete
+    expect(el.shadowRoot!.querySelectorAll('.suggestion-item').length).toBe(3)
+  })
 })

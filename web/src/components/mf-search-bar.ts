@@ -241,10 +241,10 @@ export class MfSearchBar extends LitElement {
   }
 
   private handleFocusOut = () => {
-    // Delay closing so that click events on suggestions fire first
+    // Delay closing so that click events on suggestions fire first. Focus that
+    // leaves the input, for the page or for the reach rings, ends the typing.
     requestAnimationFrame(() => {
-      const active = this.shadowRoot?.activeElement
-      if (!active) {
+      if (this.shadowRoot?.activeElement !== this.inputEl) {
         this.closeSuggestions()
       }
     })
