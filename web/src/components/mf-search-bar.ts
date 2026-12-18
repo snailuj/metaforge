@@ -58,7 +58,7 @@ export class MfSearchBar extends LitElement {
       margin-inline-start: auto;
       margin-inline-end: calc(-1 * var(--space-sm, 0.5rem));
       padding-inline-start: var(--space-xs, 0.25rem);
-      border-inline-start: var(--hud-border, 1px solid rgba(212, 175, 55, 0.2));
+      border-inline-start: var(--hud-border);
     }
 
     .suggestions {
