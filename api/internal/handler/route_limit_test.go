@@ -177,3 +177,16 @@ func TestFullVisitorTableFailsOpenOnReadRoutesOnly(t *testing.T) {
 		t.Errorf("new visitor on generation with a full table: status %d, want 429", w.Code)
 	}
 }
+
+// Rule: a route that does the work of several requests charges the visitor
+// that many, so batching never widens the allowance.
+func TestRouteLimitChargesTheRequestCost(t *testing.T) {
+	l := forest.NewWindowedLimiter("lookup", 5, 1000, time.Minute, fixedClock())
+	h := VisitorRateLimitCost("lookup", l, fixedClock(), func(*http.Request) int { return 3 })(okHandler)
+	if w := serveOnce(h, fromAddr("203.0.113.7")); w.Code != http.StatusOK {
+		t.Fatalf("first request costing 3 of 5: %d", w.Code)
+	}
+	if w := serveOnce(h, fromAddr("203.0.113.7")); w.Code != http.StatusTooManyRequests {
+		t.Errorf("second request costing 3 with 2 left: %d, want 429", w.Code)
+	}
+}

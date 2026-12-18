@@ -100,6 +100,36 @@ func TestDatabaseRoutesAreLimitedPerRoutePerVisitor(t *testing.T) {
 	}
 }
 
+// Rule: a batch of lookups spends the same per-visitor allowance as single
+// lookups, one token per distinct word, so batching never widens it.
+func TestLookupsShareTheLookupAllowance(t *testing.T) {
+	lexicon, err := handler.NewHandler("../../../data-pipeline/output/lexicon_v2.db")
+	if err != nil {
+		t.Skipf("skipping: cannot open test DB: %v", err)
+	}
+	defer lexicon.Close()
+	r := chi.NewRouter()
+	registerDatabaseRoutes(r, lexicon, routeLimitSettings{Autocomplete: 2, Lookup: 3, Suggest: 1}, newDatabaseGate())
+
+	get := func(target string) int {
+		req := httptest.NewRequest("GET", target, nil)
+		req.RemoteAddr = "127.0.0.1:4000"
+		req.Header.Set("X-Forwarded-For", "203.0.113.7")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := get("/thesaurus/lookups?word=anger&word=fire"); code != http.StatusOK {
+		t.Fatalf("batch of 2 within an allowance of 3: %d", code)
+	}
+	if code := get("/thesaurus/lookup?word=anger"); code != http.StatusOK {
+		t.Fatalf("single lookup with 1 token left: %d", code)
+	}
+	if code := get("/thesaurus/lookup?word=anger"); code != http.StatusTooManyRequests {
+		t.Errorf("single lookup after the batch spent the allowance: %d, want 429", code)
+	}
+}
+
 // Rule: the database routes share one in-flight cap sized from the lexicon
 // pool, and a busy server answers 503 rather than queueing without end.
 func TestDatabaseRoutesShareTheGate(t *testing.T) {
@@ -119,7 +149,7 @@ func TestDatabaseRoutesShareTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{"/thesaurus/lookup?word=anger", "/thesaurus/autocomplete?prefix=ang", "/forge/suggest?word=anger"} {
+	for _, target := range []string{"/thesaurus/lookup?word=anger", "/thesaurus/lookups?word=anger", "/thesaurus/autocomplete?prefix=ang", "/forge/suggest?word=anger"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
 		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { lookupWord, autocompleteWord, ApiError, fetchForest, fetchSavedForests, fetchSavedForest, streamForest, ForestError, type ForestStreamEvent } from './client'
+import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, autocompleteWord, ApiError, fetchForest, fetchSavedForests, fetchSavedForest, streamForest, ForestError, type ForestStreamEvent } from './client'
 import patienceForest from '@/fixtures/forest-patience.json'
 
 beforeEach(() => {
@@ -501,6 +501,53 @@ describe('fetchSavedForests', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res))
     await expect(fetchSavedForests('patience', 3)).rejects.toBeInstanceOf(ForestError)
+  })
+})
+
+describe('lookupWords', () => {
+  const ok = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) })
+
+  it('asks for every distinct normalised word in one request', async () => {
+    const body = { results: [{ word: 'fire', senses: [] }], missing: ['xyzzy'] }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(body)))
+    const result = await lookupWords([' Fire ', 'xyzzy', 'fire', ''])
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith('/thesaurus/lookups?word=fire&word=xyzzy')
+    expect(result).toEqual(body)
+  })
+
+  it('makes no request for an empty list', async () => {
+    vi.stubGlobal('fetch', vi.fn())
+    expect(await lookupWords(['', '  '])).toEqual({ results: [], missing: [] })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('splits a list over the server cap and joins the answers in order', async () => {
+    const words = Array.from({ length: MAX_LOOKUP_WORDS + 5 }, (_, i) => `w${i}`)
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      const asked = new URLSearchParams(url.split('?')[1]).getAll('word')
+      return Promise.resolve(ok({ results: asked.map((word) => ({ word, senses: [] })), missing: [] }))
+    }))
+    const result = await lookupWords(words)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    for (const [url] of vi.mocked(fetch).mock.calls) {
+      expect(new URLSearchParams(String(url).split('?')[1]).getAll('word').length).toBeLessThanOrEqual(MAX_LOOKUP_WORDS)
+    }
+    expect(result.results.map((r) => r.word)).toEqual(words)
+  })
+
+  it('throws ApiError with the status on an HTTP error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: () => Promise.resolve({ error: 'too many requests' }),
+    }))
+    await expect(lookupWords(['fire'])).rejects.toMatchObject({ name: 'ApiError', status: 429 })
+  })
+
+  it('throws ApiError on an invalid response shape', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ results: 'nope' })))
+    await expect(lookupWords(['fire'])).rejects.toThrow(ApiError)
   })
 })
 

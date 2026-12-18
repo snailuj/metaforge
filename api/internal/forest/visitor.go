@@ -71,6 +71,17 @@ func (l *VisitorLimiter) FailOpenWhenFull() *VisitorLimiter {
 // to give the token back when the request is refused further on; refund is
 // safe to call more than once. On refusal, retryAfter says when to try again.
 func (l *VisitorLimiter) Take(visitor string) (refund func(), retryAfter time.Duration, ok bool) {
+	return l.TakeN(visitor, 1)
+}
+
+// TakeN spends n tokens at once, or none, for a request that does the work of
+// n single ones. refund returns all n. n below 1 is treated as 1; n above the
+// allowance can never succeed and is refused with a full window to wait.
+func (l *VisitorLimiter) TakeN(visitor string, n int) (refund func(), retryAfter time.Duration, ok bool) {
+	n = max(n, 1)
+	if n > l.allowance {
+		return nil, l.window, false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -88,14 +99,15 @@ func (l *VisitorLimiter) Take(visitor string) (refund func(), retryAfter time.Du
 		b = visitorBucket{tokens: float64(l.allowance), at: now}
 	}
 
-	if b.tokens < 1 {
+	cost := float64(n)
+	if b.tokens < cost {
 		l.buckets[visitor] = b
-		return nil, time.Duration((1 - b.tokens) * float64(l.interval())), false
+		return nil, time.Duration((cost - b.tokens) * float64(l.interval())), false
 	}
-	b.tokens--
+	b.tokens -= cost
 	l.buckets[visitor] = b
 	var once sync.Once
-	return func() { once.Do(func() { l.refund(visitor) }) }, 0, true
+	return func() { once.Do(func() { l.refund(visitor, cost) }) }, 0, true
 }
 
 // Window is the span over which a full bucket refills.
@@ -144,7 +156,7 @@ func (l *VisitorLimiter) makeRoomLocked(now time.Time) bool {
 	return room
 }
 
-func (l *VisitorLimiter) refund(visitor string) {
+func (l *VisitorLimiter) refund(visitor string, tokens float64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b, ok := l.buckets[visitor]
@@ -152,6 +164,6 @@ func (l *VisitorLimiter) refund(visitor string) {
 		return // pruned meanwhile, so already full
 	}
 	b = l.refilled(b, l.now())
-	b.tokens = min(b.tokens+1, float64(l.allowance))
+	b.tokens = min(b.tokens+tokens, float64(l.allowance))
 	l.buckets[visitor] = b
 }

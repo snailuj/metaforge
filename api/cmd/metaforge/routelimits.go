@@ -56,20 +56,27 @@ func newDatabaseGate() *handler.Gate {
 	return handler.NewGate(databaseGateSize, databaseGateWait, time.Now)
 }
 
-// routeLimit gives one route its own per-visitor limiter. These routes are
-// free reads behind the gate, so a full visitor table admits new visitors
-// rather than locking real users out.
-func routeLimit(route string, perMinute int) func(http.Handler) http.Handler {
-	l := forest.NewWindowedLimiter(route, perMinute, routeMaxVisitors, time.Minute, time.Now).FailOpenWhenFull()
+// routeLimiter is one route's per-visitor limiter. These routes are free
+// reads behind the gate, so a full visitor table admits new visitors rather
+// than locking real users out.
+func routeLimiter(route string, perMinute int) *forest.VisitorLimiter {
 	slog.Info("route limited per visitor", "route", route, "per_minute", perMinute, "max_visitors", routeMaxVisitors)
-	return handler.VisitorRateLimit(route, l, time.Now)
+	return forest.NewWindowedLimiter(route, perMinute, routeMaxVisitors, time.Minute, time.Now).FailOpenWhenFull()
+}
+
+// routeLimit gives one route its own per-visitor limit.
+func routeLimit(route string, perMinute int) func(http.Handler) http.Handler {
+	return handler.VisitorRateLimit(route, routeLimiter(route, perMinute), time.Now)
 }
 
 // registerDatabaseRoutes mounts the routes that query the lexicon, each
-// behind its own per-visitor limit and then the shared gate.
+// behind its own per-visitor limit and then the shared gate. Single and
+// batch lookups share one limiter, a batch spending a token per word.
 func registerDatabaseRoutes(r chi.Router, h *handler.Handler, limits routeLimitSettings, gate *handler.Gate) {
 	r.With(routeLimit("suggest", limits.Suggest), gate.Middleware).Get("/forge/suggest", h.HandleSuggest)
-	r.With(routeLimit("lookup", limits.Lookup), gate.Middleware).Get("/thesaurus/lookup", h.HandleLookup)
+	lookups := routeLimiter("lookup", limits.Lookup)
+	r.With(handler.VisitorRateLimit("lookup", lookups, time.Now), gate.Middleware).Get("/thesaurus/lookup", h.HandleLookup)
+	r.With(handler.VisitorRateLimitCost("lookups", lookups, time.Now, handler.LookupsCost), gate.Middleware).Get("/thesaurus/lookups", h.HandleLookups)
 	r.With(routeLimit("autocomplete", limits.Autocomplete), gate.Middleware).Get("/thesaurus/autocomplete", h.HandleAutocomplete)
 }
 
