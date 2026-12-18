@@ -1,14 +1,14 @@
 import { LitElement, html, css, type PropertyValues } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
 import { lookupWord, ApiError, fetchSavedForests, streamForest, ForestError } from '@/api/client'
-import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
+import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, addedNodes, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
 import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
 } from '@/graph/forest'
 import { initialForestState, inFlight, reduceForest, litTarget, sameTarget, type ForestEvent, type ForestState, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
-import { holdGraphEnabled } from '@/lib/settings'
+import { holdGraphEnabled, reachSetting, storeReach, type Reach } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
@@ -50,8 +50,14 @@ interface ViewSnapshot {
   lastClickedId: string | null
   forestWord: string
   glimpsed: ReadonlyMap<string, LookupResult>
-  fillTargets: ReadonlySet<string>
+  fillTargets: FillTargets
+  thirdLevelAdded: ReadonlyMap<string, number>
 }
+
+/** A word owed a glimpse: how many lookups from the word the user searched or
+ *  clicked it is (level 1 is that word's own synonyms), and which word that was. */
+interface FillEntry { level: number; origin: string }
+type FillTargets = ReadonlyMap<string, FillEntry>
 
 // Views kept for Back/Forward; older entries fall back to a fresh lookup.
 const MAX_VIEWS = 50
@@ -59,6 +65,10 @@ const UNDO_TOAST_MS = 6000
 // Second-level glimpses are one lookup each; a few at a time keeps the API and
 // the layout calm while they stream in.
 const MAX_GLIMPSE_LOOKUPS = 4
+// Tuning constant, to be tuned after staging is timed: the most words the
+// level-2 glimpses of one search or click may add before its other level-2
+// words stop being looked up.
+const THIRD_LEVEL_CAP = 150
 // The phone layout (forest bottom sheet) applies at this width and below.
 const PHONE_MAX_WIDTH = 768
 const SOURCE_URL = 'https://github.com/snailuj/metaforge'
@@ -68,6 +78,27 @@ const GITHUB_MARK = 'M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.
 const DEFAULT_HIDDEN_RELATIONS: ReadonlySet<RelationType> = new Set(['hyponym', 'hypernym', 'similar'])
 
 /** The paths a streaming request has drawn, or null when nothing streams. */
+/** Owe each of a search's or click's words a glimpse, at level 1. A word already
+ *  owed at a further level moves up to level 1; one already at level 1 stays. */
+function queueChildren(targets: FillTargets, children: readonly string[], origin: string): FillTargets {
+  const next = new Map(targets)
+  for (const id of children) {
+    if ((next.get(id)?.level ?? Infinity) > 1) next.set(id, { level: 1, origin })
+  }
+  return next
+}
+
+/** A glimpse of `done` has landed: drop it from the queue and owe each full
+ *  word it added a glimpse one level further out. Ghosts are never owed one. */
+function queueGlimpsed(targets: FillTargets, done: string, entry: FillEntry, added: readonly GraphNode[]): FillTargets {
+  const next = new Map(targets)
+  next.delete(done)
+  for (const n of added) {
+    if (!n.ghost && !next.has(n.id)) next.set(n.id, { level: entry.level + 1, origin: entry.origin })
+  }
+  return next
+}
+
 function streamPaths(s: ForestState): Readonly<Record<string, StreamPath>> | null {
   return s.request.kind === 'streaming' ? s.request.paths : null
 }
@@ -294,11 +325,18 @@ export class MfApp extends LitElement {
   private expanding = new Set<string>()
   /** Words showing the loading ring on the graph: being opened, or being looked up to become the home. */
   @state() private loadingIds: ReadonlySet<string> = new Set()
-  // Two levels per word: every word a search or click adds is owed a glimpse
-  // of its own synonyms (fillTargets). glimpsed holds each word's lookup once
-  // drawn, reused if the word is clicked. Only visible words are glimpsed.
+  // Every word a search or click adds is owed a glimpse of its own synonyms
+  // (fillTargets, with its level), and each full word a glimpse adds is owed
+  // one a level further out, while the level is below the reach. glimpsed holds
+  // each word's lookup once drawn, reused if the word is clicked. Only visible
+  // words are glimpsed.
   private glimpsed: ReadonlyMap<string, LookupResult> = new Map()
-  private fillTargets: ReadonlySet<string> = new Set()
+  private fillTargets: FillTargets = new Map()
+  // Words that level-2 glimpses have added, per search or click, against the cap.
+  private thirdLevelAdded: ReadonlyMap<string, number> = new Map()
+  private thirdLevelCap = THIRD_LEVEL_CAP
+  /** How many levels of synonyms a search or click loads; global, and kept across visits. */
+  @state() private reach: Reach = reachSetting()
   private filling = new Set<string>()
   private fillFailed = new Set<string>()
   // Glimpses merge into thesaurusGraph at once but reach the graph in batches, so
@@ -364,8 +402,11 @@ export class MfApp extends LitElement {
       this.pumpGlimpses() // words a rarity hid may now be shown
     }
   }
+  private readonly onReachChange = (e: Event): void => this.handleReachChange(e as CustomEvent<{ reach: Reach }>)
+
   async connectedCallback(): Promise<void> {
     super.connectedCallback()
+    this.addEventListener('mf-reach-change', this.onReachChange) // a reach picker anywhere inside bubbles it here
     void graphLoaded.then(load => { if (!load.ok) this.graphFailed(load.error) })
     await initStrings()
     this.requestUpdate() // re-render now that strings are loaded
@@ -383,6 +424,7 @@ export class MfApp extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback()
+    this.removeEventListener('mf-reach-change', this.onReachChange)
     this.forestSheetObserver?.disconnect()
     this.forestSheetObserver = null
     this.observedSheet = null
@@ -429,6 +471,7 @@ export class MfApp extends LitElement {
       forestWord: this.forestState.word,
       glimpsed: this.glimpsed,
       fillTargets: this.fillTargets,
+      thirdLevelAdded: this.thirdLevelAdded,
     })
     while (this.views.size > MAX_VIEWS) {
       const oldest = this.views.keys().next().value as string
@@ -459,6 +502,7 @@ export class MfApp extends LitElement {
     this.expanding = new Set()
     this.glimpsed = v.glimpsed
     this.fillTargets = v.fillTargets
+    this.thirdLevelAdded = v.thirdLevelAdded
     this.filling = new Set()
     this.fillFailed = new Set()
     this.lastClickedId = v.lastClickedId
@@ -583,7 +627,7 @@ export class MfApp extends LitElement {
       const children = merged.links.filter(l => resolveEndpoint(l.source) === node.id).map(l => resolveEndpoint(l.target))
       this.thesaurusGraph = solidify(merged, [node.id, ...children])
       this.expanded = new Map(this.expanded).set(node.id, result)
-      this.fillTargets = new Set([...this.fillTargets, ...children])
+      this.fillTargets = queueChildren(this.fillTargets, children, node.id)
       console.debug('[mf-app] expanded node', { nodeId: node.id, nodes: this.thesaurusGraph.nodes.length })
       this.reportProgress({ type: 'expansion-done', word: node.word, words: children.length })
       this.recomposeGraph()
@@ -630,18 +674,24 @@ export class MfApp extends LitElement {
     const reach = relationReach(this.thesaurusGraph, this.hiddenRelations)
     const byId = new Map(this.thesaurusGraph.nodes.map(n => [n.id, n]))
     let waiting = 0
-    for (const id of this.fillTargets) {
+    for (const [id, entry] of this.fillTargets) {
+      if (entry.level >= this.reach || this.thirdLevelFull(entry)) continue // kept for if the reach is raised
       if (this.glimpsed.has(id) || this.expanded.has(id) || this.filling.has(id) || this.fillFailed.has(id)) continue
       if (reach && !reach.has(id)) continue // hidden: glimpsed if a toggle reveals it
       const node = byId.get(id)
       if (!node || this.hiddenRarities.has(node.rarity ?? 'unusual')) continue
-      if (this.filling.size < MAX_GLIMPSE_LOOKUPS) void this.glimpse(node)
+      if (this.filling.size < MAX_GLIMPSE_LOOKUPS) void this.glimpse(node, entry)
       else waiting++
     }
     this.reportProgress({ type: 'glimpses-waiting', n: waiting })
   }
 
-  private async glimpse(node: GraphNode): Promise<void> {
+  /** Has this entry's search or click already filled its share of third-level words? */
+  private thirdLevelFull(entry: FillEntry): boolean {
+    return entry.level === 2 && (this.thirdLevelAdded.get(entry.origin) ?? 0) >= this.thirdLevelCap
+  }
+
+  private async glimpse(node: GraphNode, entry: FillEntry): Promise<void> {
     const gen = this.graphGen
     let merged = false
     this.filling.add(node.id)
@@ -652,11 +702,14 @@ export class MfApp extends LitElement {
       stopTimer({ word: node.word, stale: gen !== this.graphGen })
       if (gen !== this.graphGen) return // stale — the graph was replaced meanwhile
       // A click may have expanded it meanwhile; its lookup is still worth keeping.
-      if (!this.expanded.has(node.id)) this.thesaurusGraph = mergeGlimpse(this.thesaurusGraph, node.id, result)
+      const before = this.thesaurusGraph
+      if (!this.expanded.has(node.id)) this.thesaurusGraph = mergeGlimpse(before, node.id, result)
+      const added = addedNodes(before, this.thesaurusGraph)
       this.glimpsed = new Map(this.glimpsed).set(node.id, result)
-      const targets = new Set(this.fillTargets)
-      targets.delete(node.id)
-      this.fillTargets = targets
+      this.fillTargets = queueGlimpsed(this.fillTargets, node.id, entry, added)
+      if (entry.level === 2) {
+        this.thirdLevelAdded = new Map(this.thirdLevelAdded).set(entry.origin, (this.thirdLevelAdded.get(entry.origin) ?? 0) + added.length)
+      }
       merged = true
       this.reportProgress({ type: 'glimpse-done' })
     } catch (err) {
@@ -672,6 +725,19 @@ export class MfApp extends LitElement {
         if (merged) this.glimpseBatch.arrive(this.filling.size > 0)
       }
     }
+  }
+
+  /** Set how far a search or click loads. Words already on the graph stay; the
+   *  queue is refilled or paused at once. */
+  setReach(reach: Reach): void {
+    this.reach = reach
+    storeReach(reach)
+    console.info('[mf-app] reach', { reach })
+    this.pumpGlimpses()
+  }
+
+  private handleReachChange(e: CustomEvent<{ reach: Reach }>): void {
+    this.setReach(e.detail.reach)
   }
 
   private handleRelationsChange(e: CustomEvent<{ hidden: ReadonlySet<RelationType> }>): void {
@@ -876,7 +942,8 @@ export class MfApp extends LitElement {
       this.expanded = new Map([[result.word, result]])
       this.expanding = new Set()
       this.glimpsed = new Map()
-      this.fillTargets = new Set(graph.nodes.filter(n => n.relationType !== 'central').map(n => n.id))
+      this.fillTargets = queueChildren(new Map(), graph.nodes.filter(n => n.relationType !== 'central').map(n => n.id), result.word)
+      this.thirdLevelAdded = new Map()
       this.filling = new Set()
       this.fillFailed = new Set()
       this.lastClickedId = null
