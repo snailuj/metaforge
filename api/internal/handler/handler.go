@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,7 +87,7 @@ func NewHandlerWithCascade(dbPath string, useCascade bool) (*Handler, error) {
 		}
 	}
 
-	warnIfLemmasSynsetIndexMissing(database)
+	warnIfRequiredIndexesMissing(database)
 
 	database.SetMaxOpenConns(DBMaxOpenConns)
 
@@ -108,27 +109,44 @@ func NewHandlerWithCascade(dbPath string, useCascade bool) (*Handler, error) {
 	return h, nil
 }
 
-// warnIfLemmasSynsetIndexMissing logs an error when no index on lemmas leads
-// with synset_id. Every thesaurus lookup joins lemmas on synset_id; without
-// the index SQLite scans the whole table per sense (about 1.4 s versus 50 ms
-// for "run"). It cannot create the index because the DB is opened read-only
+// requiredIndex is an index prefix the lookup queries depend on.
+type requiredIndex struct {
+	table   string
+	columns []string // some index on table must start with these, in order
+	name    string   // the index restore_db.sh creates
+	why     string
+}
+
+var requiredIndexes = []requiredIndex{
+	{"lemmas", []string{"synset_id"}, "idx_lemmas_synset_id",
+		"every thesaurus lookup joins lemmas on synset_id; without it SQLite scans the whole table per sense (about 1.4 s versus 50 ms for \"run\")"},
+	{"relations", []string{"source_synset", "relation_type"}, "idx_relations_source_type",
+		"/thesaurus/lookups filters relations by source_synset and relation_type; without it SQLite scans every relation of those types (about 900 ms versus 130 ms for 68 words)"},
+}
+
+// warnIfRequiredIndexesMissing logs an error per missing index in
+// requiredIndexes. It cannot create them because the DB is opened read-only
 // immutable, and it does not fail startup: the API still answers, slowly.
-func warnIfLemmasSynsetIndexMissing(database *sql.DB) {
-	has, err := hasIndexLedBy(database, "lemmas", "synset_id")
-	if err != nil {
-		slog.Warn("could not check lemmas index", "err", err)
-		return
-	}
-	if !has {
-		slog.Error("lexicon DB lacks index idx_lemmas_synset_id on lemmas(synset_id): "+
-			"/thesaurus/lookup will be slow; rebuild the DB with data-pipeline/scripts/restore_db.sh "+
-			"or run CREATE INDEX IF NOT EXISTS idx_lemmas_synset_id ON lemmas(synset_id)",
-			"index", "idx_lemmas_synset_id")
+func warnIfRequiredIndexesMissing(database *sql.DB) {
+	for _, req := range requiredIndexes {
+		has, err := hasIndexLedBy(database, req.table, req.columns...)
+		if err != nil {
+			slog.Warn("could not check index", "index", req.name, "err", err)
+			continue
+		}
+		if !has {
+			cols := strings.Join(req.columns, ", ")
+			slog.Error(fmt.Sprintf("lexicon DB lacks index %s on %s(%s), so lookups are slow: %s; "+
+				"rebuild the DB with data-pipeline/scripts/restore_db.sh "+
+				"or run CREATE INDEX IF NOT EXISTS %s ON %s(%s)",
+				req.name, req.table, cols, req.why, req.name, req.table, cols),
+				"index", req.name)
+		}
 	}
 }
 
-// hasIndexLedBy reports whether any index on table has column as its first key.
-func hasIndexLedBy(database *sql.DB, table, column string) (bool, error) {
+// hasIndexLedBy reports whether any index on table starts with columns, in order.
+func hasIndexLedBy(database *sql.DB, table string, columns ...string) (bool, error) {
 	var names []string
 	rows, err := database.Query(fmt.Sprintf("SELECT name FROM pragma_index_list('%s')", table))
 	if err != nil {
@@ -149,18 +167,34 @@ func hasIndexLedBy(database *sql.DB, table, column string) (bool, error) {
 	rows.Close()
 
 	for _, name := range names {
-		var first string
-		err := database.QueryRow(
-			"SELECT name FROM pragma_index_info(?) WHERE seqno = 0", name,
-		).Scan(&first)
+		keys, err := indexKeyColumns(database, name, len(columns))
 		if err != nil {
 			return false, err
 		}
-		if first == column {
+		if slices.Equal(keys, columns) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// indexKeyColumns returns the first n key columns of the named index.
+func indexKeyColumns(database *sql.DB, index string, n int) ([]string, error) {
+	rows, err := database.Query(
+		"SELECT name FROM pragma_index_info(?) WHERE seqno < ? ORDER BY seqno", index, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var col string
+		if err := rows.Scan(&col); err != nil {
+			return nil, err
+		}
+		keys = append(keys, col)
+	}
+	return keys, rows.Err()
 }
 
 // SetStringsDir sets the base directory for Fluent string files.
