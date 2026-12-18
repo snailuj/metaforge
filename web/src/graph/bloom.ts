@@ -1,7 +1,9 @@
 // Words-Bloom-In: a word that was not on the graph before grows from
 // nothing to full size and opacity, one after another in the order the words
 // arrived, so a new search or a glimpse wave fills in rather than blinking in
-// as a batch. Pure: the owner keeps a start time per word id and hands it here.
+// as a batch. A line grows in with the less grown of its two words (frame.ts),
+// so the web of lines does not appear before its words. Pure: the owner keeps
+// a start time per word id and hands it here.
 //
 // What blooms: every word new to the graph, the first graph of a search
 // included (that is the main case: every word of it is new). A word already

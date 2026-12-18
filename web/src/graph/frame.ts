@@ -507,6 +507,18 @@ function lineLookOf(link: GraphLink, sourceId: string, targetId: string, s: Scen
   if (link.ghost) look.width = 0.3
 }
 
+/**
+ * How far a line has bloomed in, 0 to 1: as far as the less grown of its two
+ * words (Words-Bloom-In), so lines grow in with their words instead of all at once.
+ */
+function lineBloom(sourceId: string, targetId: string, s: Scene): number {
+  const blooms = s.input.blooms
+  if (!blooms || blooms.size === 0) return 1
+  // bloomAt fills one shared object: read the first share before the second call.
+  const a = bloomAt(blooms.get(sourceId), s.input.time, s.reducedMotion).alpha
+  return Math.min(a, bloomAt(blooms.get(targetId), s.input.time, s.reducedMotion).alpha)
+}
+
 /** Everything a line needs from the build that is not the line itself. */
 interface LineContext {
   s: Scene
@@ -567,7 +579,7 @@ function drawLine(link: GraphLink, li: number, c: LineContext): DrawEdge | null 
     x2: seg.x2,
     y2: seg.y2,
     colour: look.colour,
-    opacity: look.alpha * LINK_OPACITY,
+    opacity: look.alpha * LINK_OPACITY * lineBloom(sourceId, targetId, s),
     width: look.width,
     label: m?.grounds,
     groundAt: lit && m!.grounds.length > 0 ? groundAnchor(a, b, c) : null,

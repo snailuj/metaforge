@@ -960,6 +960,24 @@ describe('Words-Bloom-In: a word new to the graph is drawn at its bloom, every o
     expect(f.get('c')).toEqual(full.get('c'))
   })
 
+  // Rule: a line is drawn no more opaque than the less grown of its two words,
+  // so the lines grow in with their words instead of appearing all at once.
+  it('fades a line in with the newer of its two words, and leaves other lines alone', () => {
+    const base = scene()
+    base.links.push({ source: 'a', target: 'd', relationType: 'similar', order: 2 })
+    const lineTo = (f: Frame, a: string, b: string) => f.edges.find(e => f.nodes[e.a]?.id === a && f.nodes[e.b]?.id === b)!
+    const full = buildFrame(base)
+    const f = buildFrame({ ...base, blooms: new Map([['a', 5000], ['d', 4800], ['e', 4600]]) })
+    expect(lineTo(full, 'c', 'a').opacity).toBeGreaterThan(0)
+    expect(lineTo(f, 'c', 'a').opacity).toBe(0)
+    expect(lineTo(f, 'c', 'd').opacity).toBeCloseTo(lineTo(full, 'c', 'd').opacity * 0.875, 6)
+    // Between a word just started and one halfway, the line follows the one just started.
+    expect(lineTo(f, 'a', 'd').opacity).toBe(0)
+    expect(lineTo(f, 'c', 'e')).toEqual(lineTo(full, 'c', 'e'))
+    // Negative twin: a line between words that are not blooming is drawn as before.
+    expect(lineTo(f, 'c', 'b')).toEqual(lineTo(full, 'c', 'b'))
+  })
+
   it('under reduced motion draws a new word full size from the start and only fades it in, label too', () => {
     const base = { ...scene(), reducedMotion: true }
     const full = byId(buildFrame(base))
