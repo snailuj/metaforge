@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 import { initialProgress, nearbyProgress, type ProgressState } from '@/progress/model'
 import { lineText, summaryText } from '@/progress/text'
 
@@ -24,6 +25,9 @@ type Phase = 'hidden' | 'waiting' | 'shown' | 'docking'
  */
 @customElement('mf-lookup-overlay')
 export class MfLookupOverlay extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       position: absolute;

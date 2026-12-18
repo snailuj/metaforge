@@ -3,9 +3,13 @@ import { customElement, property } from 'lit/decorators.js'
 import type { LookupResult, Sense, RelatedWord } from '@/types/api'
 import type { RelationType } from '@/graph/types'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 
 @customElement('mf-results-panel')
 export class MfResultsPanel extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       display: block;

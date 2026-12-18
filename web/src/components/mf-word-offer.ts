@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 
 /**
  * "Try it with <word>, our word of the day." under the empty page's prompt.
@@ -10,6 +11,9 @@ import { getString } from '@/lib/strings'
  */
 @customElement('mf-word-offer')
 export class MfWordOffer extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host { display: block; }
 

@@ -50,3 +50,20 @@ describe('UI strings audit', () => {
     expect(used.filter((id) => !served.has(id))).toEqual([])
   })
 })
+
+// Components render before initStrings resolves, and Lit only re-renders a
+// component whose own properties change, so each one that shows strings must
+// subscribe to the load or it keeps showing raw ids (the home-page progress panel did).
+describe('strings load re-render', () => {
+  it('every Lit component that calls getString registers a StringsController', () => {
+    const files = readdirSync(SRC, { recursive: true, encoding: 'utf-8' })
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+    const components = files.filter((f) => {
+      const source = readFileSync(new URL(f, SRC), 'utf-8')
+      return /extends LitElement/.test(source) && /\bgetString\(/.test(source)
+    })
+    expect(components.length).toBeGreaterThan(0) // baseline: the scan found components
+    const missing = components.filter((f) => !/new StringsController\(this\)/.test(readFileSync(new URL(f, SRC), 'utf-8')))
+    expect(missing).toEqual([])
+  })
+})

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
-import { initStrings } from '@/lib/strings'
+import { initStrings, resetStrings } from '@/lib/strings'
 import { initialProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
 import { MfProgressPanel, LABEL_CYCLE_MS, BECKON_MS } from './mf-progress-panel'
 
@@ -248,6 +248,29 @@ describe('MfProgressPanel', () => {
     it('gives the button rect as the dock target', async () => {
       await mount(looked())
       expect(el.toggleRect()).toEqual(toggle().getBoundingClientRect())
+    })
+  })
+
+  // The home page mounts the panel before the strings file arrives, and nothing
+  // else changes on it until the first lookup, so it must re-render on load.
+  describe('strings arriving after mount', () => {
+    afterEach(async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve(ftl) }))
+      await initStrings()
+      vi.unstubAllGlobals()
+    })
+
+    it('replaces raw ids with text once the strings load', async () => {
+      resetStrings()
+      await mount(initialProgress())
+      expect(text(toggle())).toBe('progress-toggle') // baseline: it really rendered before load
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve(ftl) }))
+      await initStrings()
+      await el.updateComplete
+
+      expect(text(toggle())).not.toContain('progress-')
+      expect(text($('#progress-heading'))).toBe('Activity')
     })
   })
 })

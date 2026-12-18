@@ -15,6 +15,7 @@ import { computeCrossLinks } from '@/graph/cross-links'
 import { DEFAULT_HIDDEN_RELATIONS, HOME_HASH, MAX_LINK_WORDS, buildLink, isHomeHash, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 import type { ForestResponse, LookupResult } from '@/types/api'
 import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
 import type { MfToast, ToastTone } from './mf-toast'
@@ -131,6 +132,9 @@ function takeLevel2Room(room: Map<string, number>, origin: string, initial: () =
 
 @customElement('mf-app')
 export class MfApp extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       display: block;
@@ -563,7 +567,6 @@ export class MfApp extends LitElement {
     this.addEventListener('mf-reach-change', this.onReachChange) // a reach picker anywhere inside bubbles it here
     void graphLoaded.then(load => { if (!load.ok) this.graphFailed(load.error) })
     await initStrings()
-    this.requestUpdate() // re-render now that strings are loaded
 
     // A link with only a word is a plain search; anything more is a recipe to replay.
     const link = parseLink(window.location.hash)

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('@/lib/strings', () => ({
+  onStringsLoaded: () => () => {},
   getString: vi.fn((id: string, args?: Record<string, string | number>) =>
     id === 'wotd-offer-link' ? `Try it with ${args?.word}` : id === 'wotd-offer-rest' ? ', the Metaforge word of the day.' : id),
 }))

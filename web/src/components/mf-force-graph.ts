@@ -187,6 +187,7 @@ import { FRAME_BUDGET_MS } from '@/perf/verdict'
 import { loadWasmBytes } from '@/perf/wasm-source'
 import { timingOn } from '@/lib/timing'
 import { getString } from '@/lib/strings'
+import { StringsController } from '@/lib/strings-controller'
 import type { Reach } from '@/lib/settings'
 import type { MfReachPicker } from './mf-reach-picker'
 import './mf-reach-picker'
@@ -297,6 +298,9 @@ type Phase = 'loading' | 'ready' | 'failed'
 
 @customElement('mf-force-graph')
 export class MfForceGraph extends LitElement {
+  // Renders before the strings file loads; re-render when it does.
+  protected readonly strings = new StringsController(this)
+
   static styles = css`
     :host {
       display: block;
