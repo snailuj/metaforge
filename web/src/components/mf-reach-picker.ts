@@ -1,5 +1,5 @@
 import { LitElement, html, svg, css, nothing } from 'lit'
-import { customElement, property } from 'lit/decorators.js'
+import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
 import type { Reach } from '@/lib/settings'
 
@@ -25,6 +25,9 @@ const RINGS: ReadonlyArray<{ reach: Reach; name: () => string; arc: string; trac
 
 /** The radio pattern's arrows: forward is Right or Down, back is Left or Up. Right and Left swap in right-to-left text. */
 const STEP: Readonly<Record<string, 1 | -1>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }
+
+/** How long the words stay after a choice, ms: long enough to read two short lines. */
+export const NAMING_MS = 1600
 
 /** Right-to-left by the nearest dir attribute, across shadow roots, as :dir() reads it. */
 function rightToLeft(start: Node): boolean {
@@ -136,7 +139,8 @@ export class MfReachPicker extends LitElement {
       font-style: italic;
       font-size: 1rem;
     }
-    .ring:focus-visible .caption {
+    .ring:focus-visible .caption,
+    .naming .ring[aria-checked='true'] .caption {
       display: block;
     }
     @media (hover: hover) {
@@ -183,11 +187,24 @@ export class MfReachPicker extends LitElement {
   /** Put the words over the rings rather than under them (beside a word on the graph, away from it). */
   @property({ type: Boolean, reflect: true, attribute: 'caption-above' }) captionAbove = false
 
+  /** Just chosen here: the current ring's words show, as a tap shows no hover or focus. */
+  @state() private naming = false
+  private namingTimer: ReturnType<typeof setTimeout> | undefined
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback()
+    clearTimeout(this.namingTimer)
+    this.naming = false
+  }
+
   /** Ask the owner for a reach. The ring already chosen asks for nothing: choosing it again changes nothing. */
   private choose(reach: Reach): void {
     if (reach === this.reach) return
     console.debug('[mf-reach-picker] chose', { reach, from: this.reach })
     this.dispatchEvent(new CustomEvent('mf-reach-change', { detail: { reach }, bubbles: true, composed: true }))
+    this.naming = true
+    clearTimeout(this.namingTimer)
+    this.namingTimer = setTimeout(() => { this.naming = false }, NAMING_MS)
   }
 
   /** An arrow moves focus to the next or previous ring, round the ends, and chooses it. */
@@ -232,7 +249,7 @@ export class MfReachPicker extends LitElement {
   }
 
   render() {
-    return html`<div class="rings" role="radiogroup" aria-label=${getString('reach-label')} @keydown=${this.onKeydown}>${RINGS.map(r => this.renderRing(r))}</div>`
+    return html`<div class="rings ${this.naming ? 'naming' : ''}" role="radiogroup" aria-label=${getString('reach-label')} @keydown=${this.onKeydown}>${RINGS.map(r => this.renderRing(r))}</div>`
   }
 }
 

@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { resetStrings } from '@/lib/strings'
-import { MfReachPicker } from './mf-reach-picker'
+import { MfReachPicker, NAMING_MS } from './mf-reach-picker'
 
 // With no strings loaded, getString returns each id, so every word the picker
 // shows reads as its id here: a word typed into the source would show as itself.
@@ -169,6 +169,54 @@ describe('MfReachPicker', () => {
     expect(e.defaultPrevented).toBe(false)
     expect(got).toEqual([])
     expect(focusedName()).toBe('reach-neighbours')
+  })
+
+  // Rule: a ring chosen by touch, which shows no hover or focus, still names the
+  // new reach for a moment; a reach changed elsewhere names nothing here.
+  describe('the words after a choice', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+    const naming = () => el.shadowRoot!.querySelector('.rings')!.classList.contains('naming')
+    // Until no update asks for another, so a change made while updating shows too.
+    const settled = async () => { while (!(await el.updateComplete)); }
+
+    it('names the chosen reach for a moment after a ring is chosen', async () => {
+      heard('keeps')
+      expect(naming()).toBe(false) // a clean start names nothing
+      rings()[2].click()
+      await el.updateComplete
+      expect(naming()).toBe(true)
+      expect(checked()).toEqual(['reach-further'])
+      vi.advanceTimersByTime(NAMING_MS - 1)
+      await el.updateComplete
+      expect(naming()).toBe(true)
+      vi.advanceTimersByTime(1)
+      await el.updateComplete
+      expect(naming()).toBe(false)
+    })
+
+    it('starts the moment again when another ring is chosen in it', async () => {
+      heard('keeps')
+      rings()[2].click()
+      vi.advanceTimersByTime(NAMING_MS - 100)
+      rings()[0].click()
+      vi.advanceTimersByTime(NAMING_MS - 1)
+      await el.updateComplete
+      expect(naming()).toBe(true)
+    })
+
+    it('names nothing for the current ring chosen again, or a reach changed elsewhere', async () => {
+      heard('keeps')
+      rings()[1].click()
+      await settled()
+      expect(naming()).toBe(false)
+      el.reach = 3
+      await settled()
+      expect(naming()).toBe(false)
+      rings()[0].click() // the twin: a real choice names
+      await settled()
+      expect(naming()).toBe(true)
+    })
   })
 
   it('lights the rings out to its reach and no further', async () => {
