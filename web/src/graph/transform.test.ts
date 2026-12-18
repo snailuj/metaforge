@@ -4,6 +4,7 @@ import {
   mergeExpansion,
   recentreGraph,
   mergeGlimpse,
+  addedNodes,
   solidify,
   relationReach,
 } from './transform'
@@ -595,5 +596,26 @@ describe('relationReach', () => {
     g.nodes.push({ id: 'far', word: 'far', relationType: 'metaphor', val: 1, order: 1 })
     g.links.push({ source: 'melancholy', target: 'far', relationType: 'metaphor', order: 1 })
     expect(relationReach(g, new Set(['hyponym']))!.has('far')).toBe(false)
+  })
+})
+
+describe('addedNodes', () => {
+  // Rule: it reports exactly the nodes the second graph holds and the first lacked, ghost or not, in order.
+  it('lists the nodes a glimpse merged in, with their ghost flags, and none from an unchanged graph', () => {
+    const before = makeFirstOrderGraph()
+    const result: LookupResult = {
+      word: 'gloom',
+      senses: [{
+        synset_id: 's', pos: 'noun', definition: 'd',
+        synonyms: Array.from({ length: 10 }, (_, i) => ({ word: `g${i}`, synset_id: `${i}` })),
+        relations: { hypernyms: [], hyponyms: [], similar: [], antonyms: [] },
+      }],
+    }
+    const after = mergeGlimpse(before, 'gloom', result)
+    const added = addedNodes(before, after)
+    expect(added.map(n => [n.id, !!n.ghost])).toEqual([
+      ['g0', false], ['g1', false], ['g2', false], ['g3', true], ['g4', true], ['g5', true], ['g6', true], ['g7', true],
+    ])
+    expect(addedNodes(after, after)).toEqual([])
   })
 })
