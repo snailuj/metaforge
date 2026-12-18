@@ -2,9 +2,11 @@ package forestcache
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -57,9 +59,11 @@ func TestRandomOnEmptyPoolMisses(t *testing.T) {
 func TestAddThenRandomRoundTrips(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
 	want := sampleForest("Patience is a seed vault.")
-	if err := s.Add(context.Background(), "patience", 3, want); err != nil {
+	id, err := s.Add(context.Background(), "patience", 3, want)
+	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
+	want.ID = id
 	got, ok, err := s.Random(context.Background(), "patience", 3)
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("Random = %+v ok=%v err=%v, want %+v", got, ok, err, want)
@@ -72,7 +76,7 @@ func TestPoolsAreIsolatedByWordAndHopsNotVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.db")
 	s := openTest(t, path, "v1", 4)
 	ctx := context.Background()
-	if err := s.Add(ctx, "patience", 3, sampleForest("L")); err != nil {
+	if _, err := s.Add(ctx, "patience", 3, sampleForest("L")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	for _, miss := range []struct {
@@ -95,54 +99,210 @@ func TestPoolsAreIsolatedByWordAndHopsNotVersion(t *testing.T) {
 	}
 }
 
-// Rule: a pool holds at most poolSize forests; adding past it drops the
-// oldest.
-func TestAddEvictsOldestBeyondPoolSize(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 3)
-	ctx := context.Background()
-	for i := range 5 {
-		if err := s.Add(ctx, "patience", 3, sampleForest(fmt.Sprintf("L%d", i))); err != nil {
-			t.Fatalf("Add %d: %v", i, err)
-		}
-	}
-	if n := rows(t, s, "word = ?", "patience"); n != 3 {
-		t.Fatalf("%d forests in the pool, want 3", n)
-	}
-	for range 30 {
-		f, _, _ := s.Random(ctx, "patience", 3)
-		if line := f.Endpoints[0].Line; line == "L0" || line == "L1" {
-			t.Fatalf("served evicted forest %s", line)
+// addLines adds one patience forest per line, oldest first.
+func addLines(t *testing.T, s *Store, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if _, err := s.Add(context.Background(), "patience", 3, sampleForest(line)); err != nil {
+			t.Fatalf("Add %s: %v", line, err)
 		}
 	}
 }
 
-// Rule: the pool size bounds the whole pool across versions, so adding under
-// a new version evicts the oldest row even when it was written under an old one.
-func TestAddEvictsOldestAcrossVersions(t *testing.T) {
+// randomLines draws n patience forests at random and returns their lines.
+func randomLines(t *testing.T, s *Store, n int) map[string]bool {
+	t.Helper()
+	seen := map[string]bool{}
+	for range n {
+		f, ok, err := s.Random(context.Background(), "patience", 3)
+		if err != nil || !ok {
+			t.Fatalf("Random ok=%v err=%v", ok, err)
+		}
+		seen[f.Endpoints[0].Line] = true
+	}
+	return seen
+}
+
+// listedLines returns the lines of the saved patience forests, newest first.
+func listedLines(t *testing.T, s *Store) []string {
+	t.Helper()
+	listed, err := s.List(context.Background(), "patience", 3)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var lines []string
+	for _, f := range listed {
+		lines = append(lines, f.Endpoints[0].Line)
+	}
+	return lines
+}
+
+// Property: a retired forest never comes back at random, in the saved list or
+// in the pool count, however many forests were added after it.
+func TestRetiredForestsNeverReturnAtRandomOrInTheList(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 3)
+	addLines(t, s, "L0", "L1", "L2", "L3", "L4")
+	if n := rows(t, s, "word = ? AND retired = 0", "patience"); n != 3 {
+		t.Fatalf("%d live forests, want a pool of 3", n)
+	}
+	if n := rows(t, s, "word = ? AND retired = 1", "patience"); n != 2 {
+		t.Fatalf("%d retired forests, want the 2 oldest set aside, not deleted", n)
+	}
+	if seen := randomLines(t, s, 60); seen["L0"] || seen["L1"] || len(seen) != 3 {
+		t.Errorf("Random served %v, want only and all of L2 L3 L4", seen)
+	}
+	if lines := listedLines(t, s); !reflect.DeepEqual(lines, []string{"L4", "L3", "L2"}) {
+		t.Errorf("List = %v; want L4 L3 L2", lines)
+	}
+	if full, err := s.Full(context.Background(), "patience", 3); err != nil || !full {
+		t.Errorf("Full = %v, %v; want a pool of 3 live forests full", full, err)
+	}
+}
+
+// Property: a forest retired from the middle of the pool is skipped by the
+// saved list and by Random, rather than its slot being filled or served.
+func TestAHandRetiredForestIsSkippedByListAndRandom(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 3)
+	addLines(t, s, "L0", "L1", "L2", "L3", "L4")
+	if _, err := s.db.Exec(`UPDATE forests SET retired = 1 WHERE body LIKE '%"line":"L3"%'`); err != nil {
+		t.Fatal(err)
+	}
+	if lines := listedLines(t, s); !reflect.DeepEqual(lines, []string{"L4", "L2"}) {
+		t.Errorf("List = %v; want L4 L2 with L3 retired", lines)
+	}
+	if seen := randomLines(t, s, 60); seen["L3"] {
+		t.Errorf("Random served %v, including L3 retired by hand", seen)
+	}
+}
+
+// Property: the pool size bounds the live pool across versions, so adding
+// under a new version retires the oldest row even when an old version wrote it.
+func TestAddRetiresOldestAcrossVersions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.db")
 	ctx := context.Background()
 	old := openTest(t, path, "v1", 2)
-	if err := old.Add(ctx, "patience", 3, sampleForest("old")); err != nil {
+	if _, err := old.Add(ctx, "patience", 3, sampleForest("old")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	cur := openTest(t, path, "v2", 2)
 	for _, line := range []string{"new1", "new2"} {
-		if err := cur.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
+		if _, err := cur.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
 			t.Fatalf("Add: %v", err)
 		}
 	}
-	if n := rows(t, cur, "version = ?", "v1"); n != 0 {
-		t.Errorf("%d v1 rows, want the oldest evicted", n)
+	if n := rows(t, cur, "version = ? AND retired = 0", "v1"); n != 0 {
+		t.Errorf("%d live v1 rows, want the oldest retired", n)
 	}
-	if n := rows(t, cur, "version = ?", "v2"); n != 2 {
-		t.Errorf("%d v2 rows, want a pool of 2", n)
+	if n := rows(t, cur, "version = ? AND retired = 0", "v2"); n != 2 {
+		t.Errorf("%d live v2 rows, want a pool of 2", n)
+	}
+}
+
+// Property: a pool of one word and hop count never retires another's forests.
+func TestRetiringOnePoolLeavesOthersLive(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 1)
+	for _, add := range []struct {
+		word string
+		hops int
+	}{{"patience", 3}, {"patience", 2}, {"time", 3}, {"patience", 3}} {
+		if _, err := s.Add(ctx, add.word, add.hops, sampleForest("L")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := rows(t, s, "retired = 1"); n != 1 {
+		t.Errorf("%d retired rows, want only the first patience/3", n)
+	}
+}
+
+// Property: a forest a link names stays reachable by its id for as long as its
+// row exists, whether it is live or retired, and it carries that id.
+func TestByIDReturnsLiveAndRetiredForestsUntilTheRowIsCleared(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 1)
+	first, err := s.Add(ctx, "patience", 3, sampleForest("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Add(ctx, "patience", 3, sampleForest("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := rows(t, s, "id = ? AND retired = 1", first); n != 1 {
+		t.Fatalf("first forest is not retired; the case does not reach the retired state")
+	}
+	for id, line := range map[int64]string{first: "first", second: "second"} {
+		f, ok, err := s.ByID(ctx, id)
+		if err != nil || !ok || f.ID != id || f.Endpoints[0].Line != line {
+			t.Errorf("ByID(%d) = %+v ok=%v err=%v; want %q under its id", id, f, ok, err, line)
+		}
+	}
+	if _, ok, err := s.ByID(ctx, second+100); err != nil || ok {
+		t.Errorf("ByID of a missing id: ok=%v err=%v, want a clean miss", ok, err)
+	}
+	if n, err := s.Clear(ctx, ClearFilter{All: true}); err != nil || n != 2 {
+		t.Fatalf("Clear = %d, %v; want both rows, retired included", n, err)
+	}
+	if _, ok, _ := s.ByID(ctx, first); ok {
+		t.Error("ByID found a cleared forest")
+	}
+}
+
+// Property: a database written before the retired column existed opens
+// cleanly, keeps every row live under its old id, and opens again unchanged.
+func TestOpenMigratesAnOldDatabaseWithoutRetiredColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`CREATE TABLE forests (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, version TEXT NOT NULL, word TEXT NOT NULL,
+		max_hops INTEGER NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);
+		INSERT INTO forests (id, version, word, max_hops, body, created_at)
+		VALUES (41, 'v0', 'patience', 3, '{"source":"patience","endpoints":[{"id":"x","line":"legacy"}]}', '2026-10-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	for pass := range 2 {
+		s := openTest(t, path, "v1", 4)
+		if n := rows(t, s, "retired = 0"); n != pass+1 {
+			t.Fatalf("pass %d: %d live rows, want %d (the old row and any added since)", pass, n, pass+1)
+		}
+		f, ok, err := s.ByID(context.Background(), 41)
+		if err != nil || !ok || f.ID != 41 || f.Endpoints[0].Line != "legacy" {
+			t.Fatalf("pass %d: ByID(41) = %+v ok=%v err=%v; want the old row", pass, f, ok, err)
+		}
+		if n := rows(t, s, "id = 41 AND retired = 0"); n != 1 {
+			t.Fatalf("pass %d: the old row is not live", pass)
+		}
+		next, err := s.Add(context.Background(), "patience", 3, sampleForest("new"))
+		if err != nil || next <= 41 {
+			t.Fatalf("pass %d: Add = %d, %v; want an id above 41", pass, next, err)
+		}
 	}
 }
 
 // Rule: every row records the version it was written under.
+// Property: a process that checks for the retired column, then finds another
+// process added it first, still opens the cache rather than running without one.
+func TestAddingTheRetiredColumnAgainSucceeds(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "raced.db"), "v1", 4)
+	if n := rows(t, s, "retired = 0"); n != 0 {
+		t.Fatalf("%d rows; want a fresh file that already has the column", n)
+	}
+	if err := alterRetired(s.db); err != nil {
+		t.Fatalf("alterRetired on a file that has the column = %v; want nil", err)
+	}
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("after")); err != nil {
+		t.Fatalf("Add after the repeated migration: %v", err)
+	}
+}
+
 func TestAddRecordsTheStoreVersion(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v7", 2)
-	if err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if n := rows(t, s, "version = ?", "v7"); n != 1 {
@@ -153,7 +313,7 @@ func TestAddRecordsTheStoreVersion(t *testing.T) {
 // Rule: a store opened without a version is for reading and admin only.
 func TestAddWithoutVersionIsRefused(t *testing.T) {
 	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "", 2)
-	if err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err == nil {
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err == nil {
 		t.Error("Add succeeded on a store with no version")
 	}
 	if n := rows(t, s, "1 = 1"); n != 0 {
@@ -167,7 +327,7 @@ func TestForestsSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
+	if _, err := s.Add(context.Background(), "patience", 3, sampleForest("L")); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -188,7 +348,8 @@ func TestConcurrentAdds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- s.Add(context.Background(), "patience", 3, sampleForest(fmt.Sprint(i)))
+			_, err := s.Add(context.Background(), "patience", 3, sampleForest(fmt.Sprint(i)))
+			errs <- err
 		}()
 	}
 	wg.Wait()
@@ -198,8 +359,8 @@ func TestConcurrentAdds(t *testing.T) {
 			t.Fatalf("Add: %v", err)
 		}
 	}
-	if n := rows(t, s, "word = ?", "patience"); n != 4 {
-		t.Errorf("%d forests, want a full pool of 4", n)
+	if n := rows(t, s, "word = ? AND retired = 0", "patience"); n != 4 {
+		t.Errorf("%d live forests, want a full pool of 4", n)
 	}
 }
 
@@ -221,11 +382,11 @@ func TestFullReportsAPoolAtPoolSize(t *testing.T) {
 		}
 	}
 	check("patience", 3, false)
-	if err := s.Add(ctx, "patience", 3, sampleForest("one")); err != nil {
+	if _, err := s.Add(ctx, "patience", 3, sampleForest("one")); err != nil {
 		t.Fatal(err)
 	}
 	check("patience", 3, false)
-	if err := s.Add(ctx, "patience", 3, sampleForest("two")); err != nil {
+	if _, err := s.Add(ctx, "patience", 3, sampleForest("two")); err != nil {
 		t.Fatal(err)
 	}
 	check("patience", 3, true)
@@ -243,14 +404,14 @@ func TestListReturnsThePoolNewestFirst(t *testing.T) {
 		t.Fatalf("empty pool: got %d forests, err %v; want none", len(got), err)
 	}
 	for _, line := range []string{"first", "second", "third"} {
-		if err := s.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
+		if _, err := s.Add(ctx, "patience", 3, sampleForest(line)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Add(ctx, "patience", 2, sampleForest("other hops")); err != nil {
+	if _, err := s.Add(ctx, "patience", 2, sampleForest("other hops")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Add(ctx, "time", 3, sampleForest("other word")); err != nil {
+	if _, err := s.Add(ctx, "time", 3, sampleForest("other word")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -265,7 +426,9 @@ func TestListReturnsThePoolNewestFirst(t *testing.T) {
 	if want := []string{"third", "second"}; !reflect.DeepEqual(lines, want) {
 		t.Errorf("lines = %v, want %v", lines, want)
 	}
-	if !reflect.DeepEqual(got[0], sampleForest("third")) {
+	third := sampleForest("third")
+	third.ID = got[0].ID
+	if got[0].ID == 0 || !reflect.DeepEqual(got[0], third) {
 		t.Errorf("listed forest does not round-trip: %+v", got[0])
 	}
 }
@@ -288,12 +451,19 @@ func TestStatsGroupsByVersionOldestFirst(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.db")
 	a := openTest(t, path, "vA", 9)
 	b := openTest(t, path, "vB", 9)
+	// A retired row still counts in Rows and shows again under Retired.
+	if _, err := a.Add(ctx, "dread", 3, sampleForest("r")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`UPDATE forests SET retired = 1, created_at = '2026-10-21T09:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
 	for _, add := range []struct {
 		s    *Store
 		word string
 		line string
 	}{{b, "grief", "b1"}, {a, "patience", "a1"}, {a, "patience", "a2"}} {
-		if err := add.s.Add(ctx, add.word, 3, sampleForest(add.line)); err != nil {
+		if _, err := add.s.Add(ctx, add.word, 3, sampleForest(add.line)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -307,7 +477,7 @@ func TestStatsGroupsByVersionOldestFirst(t *testing.T) {
 	}
 	want := []VersionStats{
 		{Version: "vB", Rows: 1, Oldest: "2026-10-19T08:00:00Z", Newest: "2026-10-19T08:00:00Z"},
-		{Version: "vA", Rows: 2, Oldest: "2026-10-20T08:00:00Z", Newest: "2026-10-21T08:00:00Z"},
+		{Version: "vA", Rows: 3, Retired: 1, Oldest: "2026-10-20T08:00:00Z", Newest: "2026-10-21T09:00:00Z"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Stats = %+v, want %+v", got, want)
@@ -332,7 +502,7 @@ func seedClear(t *testing.T) *Store {
 		{"grief", "old-grief", "2026-10-01T00:00:00Z"},
 		{"grief", "new-grief", "2026-11-01T00:00:00Z"},
 	} {
-		if err := s.Add(ctx, row.word, 3, sampleForest(row.line)); err != nil {
+		if _, err := s.Add(ctx, row.word, 3, sampleForest(row.line)); err != nil {
 			t.Fatal(err)
 		}
 		setCreatedAt(t, s, row.line, row.at)
@@ -405,5 +575,34 @@ func TestClearTwiceDeletesNothingSecondTime(t *testing.T) {
 	}
 	if n, err := s.Clear(ctx, f); err != nil || n != 0 {
 		t.Errorf("second Clear = %d, %v; want 0", n, err)
+	}
+}
+
+// Rule: the id on a forest always comes from its row, never from the stored
+// body, so a forest that arrives carrying a stale id is still read back under
+// the id Add returned.
+func TestAddReturnsTheRowIDAndIgnoresAnIDInTheForest(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
+	first, err := s.Add(ctx, "patience", 3, sampleForest("one"))
+	if err != nil || first < 1 {
+		t.Fatalf("first Add = %d, %v; want a positive id", first, err)
+	}
+	stale := sampleForest("two")
+	stale.ID = 9999
+	second, err := s.Add(ctx, "patience", 3, stale)
+	if err != nil || second <= first {
+		t.Fatalf("second Add = %d, %v; want an id above %d", second, err, first)
+	}
+	var body string
+	if err := s.db.QueryRow(`SELECT body FROM forests WHERE id = ?`, second).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, `"id":9999`) {
+		t.Errorf("stored body keeps the caller's id: %s", body)
+	}
+	listed, err := s.List(ctx, "patience", 3)
+	if err != nil || len(listed) != 2 || listed[0].ID != second || listed[1].ID != first {
+		t.Errorf("List ids = %+v, err %v; want [%d %d]", listed, err, second, first)
 	}
 }

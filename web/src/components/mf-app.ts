@@ -1,22 +1,23 @@
-import { LitElement, html, css, type PropertyValues } from 'lit'
+import { LitElement, html, css, nothing, svg, type PropertyValues } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
-import { lookupWord, ApiError, fetchSavedForests, streamForest, ForestError } from '@/api/client'
+import { lookupWord, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError } from '@/api/client'
 import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
 import {
-  composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, streamMarks, FOREST_FADE_MS,
+  composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
 } from '@/graph/forest'
-import { initialForestState, inFlight, reduceForest, litTarget, sameTarget, type ForestEvent, type ForestState, type StreamPath } from '@/forest/state'
+import { initialForestState, inFlight, reduceForestApp, litTarget, sameTarget, type ForestEvent, type ForestState, type OpenedEvent, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
 import { holdGraphEnabled } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
 import { rememberedOpen, type MfProgressPanel } from './mf-progress-panel'
 import { computeCrossLinks } from '@/graph/cross-links'
+import { DEFAULT_HIDDEN_RELATIONS, MAX_LINK_WORDS, buildLink, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
-import type { LookupResult } from '@/types/api'
+import type { ForestResponse, LookupResult } from '@/types/api'
 import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
-import type { MfToast } from './mf-toast'
+import type { MfToast, ToastTone } from './mf-toast'
 import type { MfUndoToast } from './mf-undo-toast'
 import type { MfForceGraph } from './mf-force-graph'
 
@@ -51,6 +52,7 @@ interface ViewSnapshot {
   forestWord: string
   glimpsed: ReadonlyMap<string, LookupResult>
   fillTargets: ReadonlySet<string>
+  unmerged: ReadonlySet<string>
 }
 
 // Views kept for Back/Forward; older entries fall back to a fresh lookup.
@@ -59,13 +61,23 @@ const UNDO_TOAST_MS = 6000
 // Second-level glimpses are one lookup each; a few at a time keeps the API and
 // the layout calm while they stream in.
 const MAX_GLIMPSE_LOOKUPS = 4
+const LINK_TOAST_MS = 5000
+
+/** How one step of opening a link ended: it came back, it could not, or the visitor started something else. */
+type ReplayStep = 'done' | 'missed' | 'stopped'
+/** A replay in progress: the graph it builds on and its own token. */
+interface ReplayRun { gen: number; token: number }
+// Forest events that are the visitor's own move; hover, focus and select only look.
+const FOREST_MOVES: ReadonlySet<string> = new Set(['forge', 'cancel', 'set-max-hops', 'browse'])
 // The phone layout (forest bottom sheet) applies at this width and below.
 const PHONE_MAX_WIDTH = 768
 const SOURCE_URL = 'https://github.com/snailuj/metaforge'
 // GitHub's own mark (Primer Octicons mark-github, MIT), path unmodified.
 const GITHUB_MARK = 'M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z'
-// Synonyms always show; these join them only when ticked on the results panel.
-const DEFAULT_HIDDEN_RELATIONS: ReadonlySet<RelationType> = new Set(['hyponym', 'hypernym', 'similar'])
+
+// Line icons for the link control, drawn on a 24-unit grid with round strokes.
+const LINK_ICON = svg`<path d="M10 14l4-4"/><path d="M11 6.6l1.5-1.5a3.9 3.9 0 0 1 5.5 5.5l-1.5 1.5"/><path d="M13 17.4l-1.5 1.5a3.9 3.9 0 0 1-5.5-5.5l1.5-1.5"/>`
+const SHARE_ICON = svg`<path d="M12 15V3.5"/><path d="M8 7.5l4-4 4 4"/><path d="M8.5 11H6.5a1.5 1.5 0 0 0-1.5 1.5v6A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-6a1.5 1.5 0 0 0-1.5-1.5h-2"/>`
 
 /** The paths a streaming request has drawn, or null when nothing streams. */
 function streamPaths(s: ForestState): Readonly<Record<string, StreamPath>> | null {
@@ -94,6 +106,93 @@ export class MfApp extends LitElement {
       transform: translateX(-50%);
       width: min(480px, calc(100% - 2rem));
       z-index: 30;
+    }
+
+    /* Copy link sits just past the search box's end edge, so the box stays
+       centred over the filters. Below 1024px it shows only its icon (the word
+       stays as its name); on phones it joins the search row. */
+    .link-button {
+      position: absolute;
+      inset-block-start: 50%;
+      inset-inline-start: calc(100% + var(--space-sm, 0.5rem));
+      transform: translateY(-50%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-sm, 0.5rem);
+      min-inline-size: 2.75rem;
+      block-size: 2.75rem;
+      padding-block: 0;
+      padding-inline: var(--space-sm, 0.5rem) var(--space-md, 1rem);
+      background: var(--colour-panel-deep);
+      border: var(--hud-border);
+      border-radius: var(--hud-radius, 4px);
+      backdrop-filter: blur(8px);
+      color: var(--colour-text-secondary);
+      font-family: var(--font-body, serif);
+      font-size: 1rem;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .link-button:hover {
+      color: var(--colour-text-primary);
+      border-color: var(--colour-accent-gold-dim);
+    }
+
+    .link-button:focus-visible {
+      color: var(--colour-text-primary);
+      outline: 2px solid var(--colour-accent-gold);
+      outline-offset: 2px;
+    }
+
+    .link-button[aria-disabled='true'] {
+      cursor: progress;
+      opacity: 0.6;
+    }
+
+    .link-button .icon {
+      inline-size: 1.25rem;
+      block-size: 1.25rem;
+      flex: none;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.6;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .link-button { transition: color 0.15s ease, border-color 0.15s ease; }
+    }
+
+    @media (max-width: 1023px) {
+      .link-button { padding-inline: 0; }
+      .link-label {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+    }
+
+    @media (max-width: 768px) {
+      .search-container.has-link {
+        display: flex;
+        align-items: center;
+        gap: var(--space-sm, 0.5rem);
+      }
+      .search-container.has-link mf-search-bar {
+        flex: 1;
+        min-inline-size: 0;
+      }
+      .link-button {
+        position: static;
+        flex: none;
+        transform: none;
+      }
     }
 
     mf-force-graph {
@@ -257,6 +356,8 @@ export class MfApp extends LitElement {
   @state() private showUnusual = true
   @state() private showRare = true
   @state() private viewportWidth = window.innerWidth
+  // A copy or share is under way: the link control takes no second press.
+  @state() private linkBusy = false
   // Metaphor forest. forestState is the whole UI state machine (forest/state.ts);
   // the rest is derived from it or is an effect handle.
   @state() private forestState: ForestState = initialForestState()
@@ -292,6 +393,17 @@ export class MfApp extends LitElement {
   // re-click never refetches and Re-Centre can show its results at once.
   private expanded: ReadonlyMap<string, LookupResult> = new Map()
   private expanding = new Set<string>()
+  // Words in `expanded` whose own relations were never merged onto the graph:
+  // a Re-Centre records the new home there without opening it. A link leaves
+  // them out of `open`, so opening it does not add words the home never had.
+  private unmerged: ReadonlySet<string> = new Set()
+  // The token of the link replay now running, or null. The visitor's own moves
+  // (search, click, home move, forest, Back, a typed link) and a newer link clear
+  // it, and every replay step checks it, so a replay never undoes the visitor.
+  // While it is set, the address bar keeps the incoming link untouched.
+  private activeReplay: number | null = null
+  private replaySeq = 0
+  private settleWaiters: Array<{ gen: number; resolve: () => void }> = []
   /** Words showing the loading ring on the graph: being opened, or being looked up to become the home. */
   @state() private loadingIds: ReadonlySet<string> = new Set()
   // Two levels per word: every word a search or click adds is owed a glimpse
@@ -327,6 +439,9 @@ export class MfApp extends LitElement {
   private handleResize = () => { this.viewportWidth = window.innerWidth }
 
   protected updated(changed: PropertyValues): void {
+    if (changed.has('progress')) this.releaseSettled()
+    const linkInputs = ['hiddenRelations', 'showCommon', 'showUnusual', 'showRare', 'forestState']
+    if (linkInputs.some(k => changed.has(k))) this.syncLink()
     const sheet = this.shadowRoot?.querySelector('mf-forest-panel') ?? null
     if (sheet !== this.observedSheet) {
       this.forestSheetObserver?.disconnect()
@@ -370,11 +485,10 @@ export class MfApp extends LitElement {
     await initStrings()
     this.requestUpdate() // re-render now that strings are loaded
 
-    // Check URL hash for initial word
-    const hashWord = this.getWordFromHash()
-    if (hashWord) {
-      this.doLookup(hashWord, { history: 'replace' })
-    }
+    // A link with only a word is a plain search; anything more is a recipe to replay.
+    const link = parseLink(window.location.hash)
+    if (link && isPlainLink(link)) this.doLookup(link.home, { history: 'replace' })
+    else if (link) void this.openLink(link)
 
     window.addEventListener('popstate', this.handlePopState)
     window.addEventListener('hashchange', this.handleHashChange)
@@ -397,15 +511,18 @@ export class MfApp extends LitElement {
   // The browser already made the entry (a typed URL, or Back to an entry the
   // app holds no view for), so the lookup takes it over rather than pushing.
   private handleHashChange = () => {
-    const word = this.getWordFromHash()
-    if (word && word !== this.currentWord) {
-      this.doLookup(word, { history: 'replace' })
-    }
+    const link = parseLink(window.location.hash)
+    if (!link || sameLink(link, this.currentLink())) return
+    this.stopReplay('the address changed')
+    if (!isPlainLink(link)) void this.openLink(link)
+    else if (link.home !== this.currentWord) this.doLookup(link.home, { history: 'replace' })
+    else this.syncLink() // the word on screen, typed without its opened words: the bar shows them again
   }
 
   /** Back/Forward onto an entry whose view is still in memory: put it back as
    *  it was left. Anything else falls through to the hashchange lookup. */
   private handlePopState = () => {
+    this.stopReplay('Back or Forward')
     // history.state is the popped entry's state, the same object as e.state.
     const id = (history.state as { mfView?: unknown } | null)?.mfView
     const snapshot = typeof id === 'string' ? this.views.get(id) : undefined
@@ -429,6 +546,7 @@ export class MfApp extends LitElement {
       forestWord: this.forestState.word,
       glimpsed: this.glimpsed,
       fillTargets: this.fillTargets,
+      unmerged: this.unmerged,
     })
     while (this.views.size > MAX_VIEWS) {
       const oldest = this.views.keys().next().value as string
@@ -442,7 +560,9 @@ export class MfApp extends LitElement {
   private enterView(word: string, mode: 'push' | 'replace'): void {
     this.viewId = `${this.viewPrefix}-${++this.viewSeq}`
     this.viewWord = word
-    const url = `#/word/${encodeURIComponent(word)}`
+    // Mid-replay the bar keeps the whole incoming link, so a reload loses nothing.
+    const url = this.replaying ? window.location.hash
+      : this.linkState() ? buildLink(this.linkState()!).hash : `#/word/${encodeURIComponent(word)}`
     if (mode === 'push') history.pushState({ mfView: this.viewId }, '', url)
     else history.replaceState({ mfView: this.viewId }, '', url)
   }
@@ -457,6 +577,7 @@ export class MfApp extends LitElement {
     this.thesaurusGraph = v.graph
     this.expanded = v.expanded
     this.expanding = new Set()
+    this.unmerged = v.unmerged
     this.glimpsed = v.glimpsed
     this.fillTargets = v.fillTargets
     this.filling = new Set()
@@ -470,6 +591,7 @@ export class MfApp extends LitElement {
     this.recomposeGraph()
     console.info('[mf-app] restored view', { id, word: v.word, nodes: v.graph.nodes.length })
     this.pumpGlimpses() // a view left mid-stream picks up where it stopped
+    this.syncLink() // the filters and forest are not the view's own, so the entry's address may be stale
     void this.focusSource()
   }
 
@@ -492,12 +614,15 @@ export class MfApp extends LitElement {
   }
 
   /** Make the last-clicked node the source. Every node stays where it is; the
-   *  camera, search box and results move to it, and Back undoes it. */
-  private async recentre(): Promise<void> {
-    const node = this.thesaurusGraph.nodes.find(n => n.id === this.lastClickedId)
-    if (!node || node.relationType === 'central') return
+   *  camera, search box and results move to it, and Back undoes it.
+   *  `replay` (opening a link) takes over the current history entry and offers no Undo.
+   *  Resolves true when the home moved. */
+  private async recentre(nodeId: string | null = this.lastClickedId, { replay = false } = {}): Promise<boolean> {
+    const node = this.thesaurusGraph.nodes.find(n => n.id === nodeId)
+    if (!node || node.relationType === 'central') return false
     const gen = this.graphGen
     let result = this.expanded.get(node.id)
+    const opened = !!result
     // A word not opened yet is looked up first: it shows the loading ring meanwhile.
     this.markLoading(node.id, !result)
     try {
@@ -507,40 +632,270 @@ export class MfApp extends LitElement {
       console.warn('[mf-app] re-centre lookup failed', { nodeId: node.id, word: node.word }, err)
       const toast = this.shadowRoot?.querySelector('mf-toast') as MfToast | null
       toast?.show(getString('recentre-failed', { word: node.word }), 4000)
-      return
+      return false
     }
     this.markLoading(node.id, false)
-    if (gen !== this.graphGen) return // the graph was replaced meanwhile
+    if (gen !== this.graphGen) return false // the graph was replaced meanwhile
 
-    this.saveView()
+    if (!replay) this.saveView()
     this.thesaurusGraph = recentreGraph(this.thesaurusGraph, node.id)
     this.expanded = new Map(this.expanded).set(node.id, result)
+    if (!opened) this.unmerged = new Set(this.unmerged).add(node.id)
     this.currentWord = node.word
     this.result = result
     this.lastClickedId = null
     this.recomposeGraph()
-    this.enterView(node.word, 'push')
+    this.enterView(node.word, replay ? 'replace' : 'push')
     console.info('[mf-app] re-centred', { word: node.word, nodes: this.thesaurusGraph.nodes.length })
-    this.undoToast?.show(getString('undo-recentred', { word: node.word }), UNDO_TOAST_MS)
+    if (!replay) this.undoToast?.show(getString('undo-recentred', { word: node.word }), UNDO_TOAST_MS)
     await this.focusSource()
+    return true
   }
 
   private handleUndo(): void {
     history.back()
   }
 
-  private getWordFromHash(): string | null {
-    const match = window.location.hash.match(/^#\/word\/(.+)$/)
-    return match ? decodeURIComponent(match[1]) : null
+  // --- Deep links: the address bar holds the recipe for the graph on screen ---
+
+  /** The recipe for the graph on screen, or null while there is none. The first
+   *  key of `expanded` is the searched word; the others are the words opened
+   *  since, in click order. */
+  private linkState(): LinkState | null {
+    const home = this.thesaurusGraph.nodes.find(n => n.relationType === 'central')?.id
+    const keys = [...this.expanded.keys()]
+    if (!home || keys.length === 0) return null
+    const content = this.forestState.content
+    const hiddenRarities = new Set<Rarity>()
+    if (!this.showCommon) hiddenRarities.add('common')
+    if (!this.showUnusual) hiddenRarities.add('unusual')
+    if (!this.showRare) hiddenRarities.add('rare')
+    return {
+      home, from: keys[0],
+      open: keys.slice(1).filter(k => !this.unmerged.has(k)),
+      hiddenRelations: this.hiddenRelations, hiddenRarities,
+      forestId: content.kind === 'forest' ? content.response.id ?? null : null,
+    }
+  }
+
+  private currentLink(): ParsedLink | null {
+    const state = this.linkState()
+    return state ? parseLink(buildLink(state).hash) : null
+  }
+
+  /** Bring the address bar up to date without adding a Back entry. */
+  private syncLink(): void {
+    if (this.replaying) return // the replay writes the link once, at its end
+    const state = this.linkState()
+    if (!state) return
+    const { hash, truncated } = buildLink(state)
+    if (truncated) console.warn('[mf-app] the link holds only the first opened words', { open: state.open.length })
+    if (hash !== window.location.hash) history.replaceState(history.state, '', hash)
+  }
+
+  /** A touch phone with a share sheet shares the link; anything else copies it. */
+  private shareSheet(): boolean {
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false
+    return coarse && typeof navigator.share === 'function'
+  }
+
+  /** The address that rebuilds the graph on screen, for a Copy link control. */
+  currentLinkUrl(): string {
+    return this.shareableLink().url
+  }
+
+  /** The link to hand over, and whether it had to leave out opened words past the limit. */
+  private shareableLink(): { url: string; truncated: boolean } {
+    const state = this.linkState()
+    const { hash, truncated } = state ? buildLink(state) : { hash: window.location.hash, truncated: false }
+    return { url: `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`, truncated }
+  }
+
+  private handleLinkButton = async (): Promise<void> => {
+    if (this.linkBusy) return
+    this.linkBusy = true
+    const { url, truncated } = this.shareableLink()
+    try {
+      const shared = this.shareSheet() && await this.shareLink(url, truncated)
+      if (!shared) await this.copyLink(url, truncated)
+    } finally {
+      this.linkBusy = false
+    }
+  }
+
+  /** Resolves true once the share sheet has closed, sent or cancelled; false
+   *  when it could not open, so the caller copies the link instead. */
+  private async shareLink(url: string, truncated: boolean): Promise<boolean> {
+    try {
+      await navigator.share({ url })
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') {
+        console.debug('[mf-app] share sheet closed without sharing')
+        return true
+      }
+      console.warn('[mf-app] the share sheet failed; copying the link instead', err)
+      return false
+    }
+    if (truncated) this.showLinkToast(getString('link-shared-partial', { count: MAX_LINK_WORDS }))
+    return true
+  }
+
+  /** Never throws: a refused copy, or a page with no clipboard (plain http), ends in the failure alert. */
+  private async copyLink(url: string, truncated: boolean): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch (err) {
+      console.warn('[mf-app] could not copy the link', err)
+      this.showLinkToast(getString('link-copy-failed'), 'alert')
+      return
+    }
+    this.showLinkToast(truncated ? getString('link-copied-partial', { count: MAX_LINK_WORDS }) : getString('link-copied'))
+  }
+
+  /** Resolves once the nearby words have settled, the moment the graph would
+   *  unlock for a person; also when the graph is replaced, so a replay can stop. */
+  private settled(gen: number): Promise<void> {
+    if (nearbyProgress(this.progress) === null || gen !== this.graphGen) return Promise.resolve()
+    return new Promise(resolve => this.settleWaiters.push({ gen, resolve }))
+  }
+
+  private get replaying(): boolean {
+    return this.activeReplay !== null
+  }
+
+  /** End the running replay, if any: its next check sees it is no longer current. */
+  private stopReplay(why: string): void {
+    if (this.activeReplay === null) return
+    console.info('[mf-app] link replay stopped', { why })
+    this.activeReplay = null
+    for (const w of this.settleWaiters.splice(0)) w.resolve() // a waiting step wakes to find itself stopped
+  }
+
+  /** The replay was stopped, superseded, or its graph replaced. */
+  private replayStale(run: ReplayRun): boolean {
+    return run.gen !== this.graphGen || run.token !== this.activeReplay
+  }
+
+  private releaseSettled(): void {
+    const calm = nearbyProgress(this.progress) === null
+    this.settleWaiters = this.settleWaiters.filter(w => {
+      if (!calm && w.gen === this.graphGen) return true
+      w.resolve()
+      return false
+    })
+  }
+
+  private applyLinkFilters(hidden: ParsedLink['hidden']): void {
+    this.hiddenRelations = hidden?.relations ?? DEFAULT_HIDDEN_RELATIONS
+    this.showCommon = !hidden?.rarities.has('common')
+    this.showUnusual = !hidden?.rarities.has('unusual')
+    this.showRare = !hidden?.rarities.has('rare')
+  }
+
+  private showLinkToast(message: string, tone: ToastTone = 'status'): void {
+    const toast = this.shadowRoot?.querySelector('mf-toast') as MfToast | null
+    toast?.show(message, LINK_TOAST_MS, tone)
+  }
+
+  /** Rebuild the graph a link describes: the searched word, each opened word in
+   *  order (as a click opens it), the home, then the saved forest. It never
+   *  starts a forest, so it cannot spend. A step that cannot come back is
+   *  skipped and reported once at the end. */
+  private async openLink(link: ParsedLink): Promise<void> {
+    const root = link.from ?? link.home
+    const open = link.open.filter(w => w !== root)
+    console.info('[mf-app] opening link', { root, home: link.home, open: open.length, forest: link.forest })
+    this.stopReplay('a newer link')
+    const token = ++this.replaySeq
+    this.activeReplay = token
+    this.applyLinkFilters(link.hidden)
+    let rooted = false
+    try {
+      rooted = await this.doLookup(root, { history: 'replace' })
+      if (!rooted) return // the bar keeps the link, not the previous graph's recipe
+      const run: ReplayRun = { gen: this.graphGen, token }
+      const steps: ReplayStep[] = []
+      for (const word of open) {
+        steps.push(await this.replayOpen(word, run))
+        if (steps.at(-1) === 'stopped') return
+      }
+      if (link.home !== root) steps.push(await this.replayHome(link.home, run))
+      const forest = link.forest === null ? 'done' : await this.replayForest(link.forest, run)
+      if (forest === 'stopped' || steps.includes('stopped')) return
+      console.info('[mf-app] link opened', { opened: steps.filter(s => s === 'done').length, missed: steps.filter(s => s === 'missed').length, forest })
+      if (steps.includes('missed')) this.showLinkToast(getString('deep-link-words-missing'))
+      else if (forest === 'missed') this.showLinkToast(getString('deep-link-forest-missing'))
+    } finally {
+      // A stopped replay leaves the bar to whatever stopped it.
+      if (this.activeReplay === token) {
+        this.activeReplay = null
+        if (rooted) this.syncLink()
+      }
+    }
+  }
+
+  private async replayOpen(word: string, run: ReplayRun): Promise<ReplayStep> {
+    await this.settled(run.gen)
+    if (this.replayStale(run)) return 'stopped'
+    const node = this.thesaurusGraph.nodes.find(n => n.id === word)
+    if (!node) {
+      console.warn('[mf-app] link word is not nearby, skipped', { word })
+      return 'missed'
+    }
+    if (this.expanded.has(node.id)) return 'done'
+    console.debug('[mf-app] replaying open', { word })
+    // As a click does: the replay waited for the nearby words to settle, so this word's glimpse is usually held.
+    const opened = await this.openNode(node, () => this.glimpsed.get(node.id) ?? lookupWord(node.word))
+    if (this.replayStale(run)) return 'stopped'
+    return opened ? 'done' : 'missed'
+  }
+
+  private async replayHome(home: string, run: ReplayRun): Promise<ReplayStep> {
+    await this.settled(run.gen)
+    if (this.replayStale(run)) return 'stopped'
+    const node = this.thesaurusGraph.nodes.find(n => n.id === home)
+    if (!node) {
+      console.warn('[mf-app] link home is not nearby, skipped', { home })
+      return 'missed'
+    }
+    if (node.relationType === 'central') return 'done'
+    console.debug('[mf-app] replaying home move', { home })
+    const moved = await this.recentre(home, { replay: true })
+    return this.replayStale(run) ? 'stopped' : moved ? 'done' : 'missed'
+  }
+
+  /** Lay the saved forest over the graph, then list the word's saved forests so
+   *  Previous and Next start from its place. */
+  private async replayForest(id: number, run: ReplayRun): Promise<ReplayStep> {
+    let forest: ForestResponse | null
+    try {
+      forest = await fetchSavedForest(id)
+    } catch (err) {
+      console.warn('[mf-app] link forest could not be fetched', { id }, err)
+      return 'missed'
+    }
+    if (this.replayStale(run)) return 'stopped'
+    // Only a forest of the panel's own word: its saved list, which Previous and Next browse, is that word's.
+    if (!forest || normaliseWord(forest.source) !== normaliseWord(this.forestState.word)) {
+      console.warn('[mf-app] link forest is gone or is not for the forest word', { id, found: !!forest, word: this.forestState.word })
+      return 'missed'
+    }
+    this.dispatchForest({ type: 'opened', response: forest })
+    const shown = this.forestState.content
+    if (shown.kind !== 'forest' || shown.response !== forest) return 'missed'
+    await this.loadSaved(this.forestState.word, forest.max_hops)
+    return 'done'
   }
 
   private async handleSearch(e: CustomEvent<{ word: string }>) {
+    this.stopReplay('a search')
     this.doLookup(e.detail.word)
   }
 
   /** Double-click: start afresh at the node's word, with Undo on offer. */
   private async handleNodeNavigate(e: CustomEvent<{ id?: string; word: string }>) {
     const node = e.detail
+    this.stopReplay('a double-click')
     if (node.word) {
       // Forest words are often phrases the thesaurus lacks; look them up softly.
       const fromForest = !!node.id && !!this.forestOverlay?.byNodeId.has(node.id)
@@ -552,6 +907,7 @@ export class MfApp extends LitElement {
 
   /** The home button beside a word: build the graph round that word. */
   private handleNodeHome = (e: CustomEvent<{ id?: string }>): void => {
+    this.stopReplay('a home move')
     if (e.detail?.id) this.lastClickedId = e.detail.id
     void this.recentre()
   }
@@ -561,41 +917,59 @@ export class MfApp extends LitElement {
   private async handleNodeSelect(e: CustomEvent<GraphNode>) {
     const node = e.detail
     this.lastClickedId = node.relationType === 'central' ? null : node.id
-    if (node.relationType === 'central') return
+    if (node.relationType === 'central') return // does nothing, so it leaves a replay running
+    this.stopReplay('a click')
     this.undoToast?.hide() // its offer was about the last home; this click offers a new one
     if (this.expanded.has(node.id) || this.expanding.has(node.id)) {
       console.debug('[mf-app] node already expanded', { nodeId: node.id })
       return
     }
 
+    await this.openNode(node, () => this.glimpsed.get(node.id) ?? lookupWord(node.word))
+  }
+
+  /** Open a node's own relations onto the graph, the way a click does. `fetch`
+   *  gives its lookup. Resolves true when the relations landed; false when the
+   *  lookup failed or the graph was replaced meanwhile. */
+  private async openNode(node: { id: string; word: string }, fetch: () => LookupResult | Promise<LookupResult>): Promise<boolean> {
     const gen = this.graphGen
     this.expanding.add(node.id)
     this.markLoading(node.id, true)
     this.reportProgress({ type: 'expansion-started', word: node.word })
     try {
-      const result = this.glimpsed.get(node.id) ?? await lookupWord(node.word)
-      if (gen !== this.graphGen) return // stale — the graph was replaced meanwhile
-      // Words on the graph in full before this click; anything else the click leads to is new to the eye.
-      const before = new Set(this.thesaurusGraph.nodes.filter(n => !n.ghost).map(n => n.id))
-      const merged = mergeExpansion(this.thesaurusGraph, node.id, result)
-      // Everything the node now leads to is a word this click added: it turns
-      // solid, and each is owed its own glimpse.
-      const children = merged.links.filter(l => resolveEndpoint(l.source) === node.id).map(l => resolveEndpoint(l.target))
-      this.thesaurusGraph = solidify(merged, [node.id, ...children])
-      this.expanded = new Map(this.expanded).set(node.id, result)
-      this.fillTargets = new Set([...this.fillTargets, ...children])
-      console.debug('[mf-app] expanded node', { nodeId: node.id, nodes: this.thesaurusGraph.nodes.length })
-      this.reportProgress({ type: 'expansion-done', word: node.word, words: children.length })
-      this.recomposeGraph()
-      this.pumpGlimpses()
-      void this.frameNewWords(node.id, children.filter(id => !before.has(id)))
+      const got = fetch()
+      const result = got instanceof Promise ? await got : got
+      if (gen !== this.graphGen) return false // stale — the graph was replaced meanwhile
+      this.applyExpansion(node, result)
+      return true
     } catch (err) {
       console.warn('[mf-app] second-order expansion failed', { nodeId: node.id, word: node.word }, err)
       if (gen === this.graphGen) this.reportProgress({ type: 'expansion-failed', word: node.word })
+      return false
     } finally {
       this.expanding.delete(node.id)
       this.markLoading(node.id, false)
     }
+  }
+
+  /** Merge a node's lookup onto the graph: its words turn solid, each is owed a glimpse. */
+  private applyExpansion(node: { id: string; word: string }, result: LookupResult): void {
+    const nodeId = node.id
+    // Words on the graph in full before this click; anything else the click leads to is new to the eye.
+    const before = new Set(this.thesaurusGraph.nodes.filter(n => !n.ghost).map(n => n.id))
+    const merged = mergeExpansion(this.thesaurusGraph, nodeId, result)
+    // Everything the node now leads to is a word this click added: it turns
+    // solid, and each is owed its own glimpse.
+    const children = merged.links.filter(l => resolveEndpoint(l.source) === nodeId).map(l => resolveEndpoint(l.target))
+    this.thesaurusGraph = solidify(merged, [nodeId, ...children])
+    this.expanded = new Map(this.expanded).set(nodeId, result)
+    this.fillTargets = new Set([...this.fillTargets, ...children])
+    console.debug('[mf-app] expanded node', { nodeId, nodes: this.thesaurusGraph.nodes.length })
+    this.reportProgress({ type: 'expansion-done', word: node.word, words: children.length })
+    this.recomposeGraph()
+    this.pumpGlimpses()
+    this.syncLink()
+    void this.frameNewWords(nodeId, children.filter(id => !before.has(id)))
   }
 
   /** Show or clear the loading ring at a word. A new set each time, so the graph sees the change. */
@@ -681,6 +1055,7 @@ export class MfApp extends LitElement {
   }
 
   private handleWordNavigate(e: CustomEvent<{ word: string }>) {
+    this.stopReplay('a word from the results')
     this.doLookup(e.detail.word)
   }
 
@@ -689,9 +1064,9 @@ export class MfApp extends LitElement {
   /** Feed one event to the forest state machine, then run what the change
    *  implies: abort a superseded request, start a new one, recompose the graph
    *  when the forest changes, and recompute the lit paths. */
-  private dispatchForest(event: ForestEvent): void {
+  private dispatchForest(event: ForestEvent | OpenedEvent): void {
     const prev = this.forestState
-    const next = reduceForest(prev, event)
+    const next = reduceForestApp(prev, event)
     if (next === prev) return
     this.forestState = next
 
@@ -827,6 +1202,7 @@ export class MfApp extends LitElement {
   }
 
   private handleForestEvent(e: CustomEvent<ForestEvent>): void {
+    if (FOREST_MOVES.has(e.detail.type)) this.stopReplay(`forest ${e.detail.type}`)
     this.dispatchForest(e.detail)
   }
 
@@ -835,6 +1211,7 @@ export class MfApp extends LitElement {
   }
 
   private handleForestLookup(e: CustomEvent<{ word: string }>): void {
+    this.stopReplay('a forest word lookup')
     this.doLookup(e.detail.word, { soft: true })
   }
 
@@ -874,6 +1251,7 @@ export class MfApp extends LitElement {
       ++this.graphGen // invalidate any in-flight expansion
       this.thesaurusGraph = { nodes: graph.nodes, links: [...graph.links, ...crossLinks] }
       this.expanded = new Map([[result.word, result]])
+      this.unmerged = new Set()
       this.expanding = new Set()
       this.glimpsed = new Map()
       this.fillTargets = new Set(graph.nodes.filter(n => n.relationType !== 'central').map(n => n.id))
@@ -923,14 +1301,16 @@ export class MfApp extends LitElement {
     // Nearby (second- and third-order) words still loading: the graph takes no
     // input and the lookup overlay says what is coming.
     const locked = nearbyProgress(this.progress) !== null
+    const linkable = this.linkState() !== null
     return html`
-      <div class="search-container">
+      <div class="search-container ${linkable ? 'has-link' : ''}">
         <mf-search-bar
           .placeholder=${getString('search-placeholder')}
           .searchLabel=${getString('search-aria-label')}
           .value=${this.currentWord}
           @mf-search=${this.handleSearch}
         ></mf-search-bar>
+        ${linkable ? this.renderLinkButton() : nothing}
       </div>
 
       <div role="status" aria-live="polite" aria-atomic="true">
@@ -1010,6 +1390,18 @@ export class MfApp extends LitElement {
         aria-label="${getString('source-link')} ${getString('source-link-new-tab')}"
         title=${getString('source-link')}
         ><svg aria-hidden="true" viewBox="0 0 16 16" width="24" height="24"><path d=${GITHUB_MARK} /></svg></a>
+    `
+  }
+
+  /** Copy link, or Share link where a touch phone can share: the name says what a press does. */
+  private renderLinkButton() {
+    const share = this.shareSheet()
+    const label = share ? getString('link-share') : getString('link-copy')
+    return html`
+      <button class="link-button" type="button" title=${label}
+        aria-disabled=${this.linkBusy ? 'true' : 'false'}
+        @click=${this.handleLinkButton}
+      ><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${share ? SHARE_ICON : LINK_ICON}</svg><span class="link-label">${label}</span></button>
     `
   }
 

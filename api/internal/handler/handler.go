@@ -86,6 +86,8 @@ func NewHandlerWithCascade(dbPath string, useCascade bool) (*Handler, error) {
 		}
 	}
 
+	warnIfLemmasSynsetIndexMissing(database)
+
 	database.SetMaxOpenConns(DBMaxOpenConns)
 
 	h := &Handler{
@@ -104,6 +106,61 @@ func NewHandlerWithCascade(dbPath string, useCascade bool) (*Handler, error) {
 	}
 
 	return h, nil
+}
+
+// warnIfLemmasSynsetIndexMissing logs an error when no index on lemmas leads
+// with synset_id. Every thesaurus lookup joins lemmas on synset_id; without
+// the index SQLite scans the whole table per sense (about 1.4 s versus 50 ms
+// for "run"). It cannot create the index because the DB is opened read-only
+// immutable, and it does not fail startup: the API still answers, slowly.
+func warnIfLemmasSynsetIndexMissing(database *sql.DB) {
+	has, err := hasIndexLedBy(database, "lemmas", "synset_id")
+	if err != nil {
+		slog.Warn("could not check lemmas index", "err", err)
+		return
+	}
+	if !has {
+		slog.Error("lexicon DB lacks index idx_lemmas_synset_id on lemmas(synset_id): "+
+			"/thesaurus/lookup will be slow; rebuild the DB with data-pipeline/scripts/restore_db.sh "+
+			"or run CREATE INDEX IF NOT EXISTS idx_lemmas_synset_id ON lemmas(synset_id)",
+			"index", "idx_lemmas_synset_id")
+	}
+}
+
+// hasIndexLedBy reports whether any index on table has column as its first key.
+func hasIndexLedBy(database *sql.DB, table, column string) (bool, error) {
+	var names []string
+	rows, err := database.Query(fmt.Sprintf("SELECT name FROM pragma_index_list('%s')", table))
+	if err != nil {
+		return false, err
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+
+	for _, name := range names {
+		var first string
+		err := database.QueryRow(
+			"SELECT name FROM pragma_index_info(?) WHERE seqno = 0", name,
+		).Scan(&first)
+		if err != nil {
+			return false, err
+		}
+		if first == column {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // SetStringsDir sets the base directory for Fluent string files.

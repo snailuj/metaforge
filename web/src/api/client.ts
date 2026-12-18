@@ -265,6 +265,31 @@ export async function streamForest(
   }
 }
 
+/**
+ * One saved forest by its id (GET /forge/forest/saved?id=). Read-only: it
+ * never generates or spends. Resolves null when no such forest is saved; any
+ * other failure is a ForestError, and an abort rejects with the AbortError.
+ */
+export async function fetchSavedForest(id: number, signal?: AbortSignal): Promise<ForestResponse | null> {
+  let response: Response
+  try {
+    response = await fetch(`/forge/forest/saved?id=${id}`, { signal })
+  } catch (err) {
+    if (isAbort(err)) throw err
+    console.warn('[forest] saved forest did not reach the server', { id }, err)
+    throw new ForestError('network', 0)
+  }
+  if (response.status === 404) return null
+  if (!response.ok) throw statusError(response, `forest ${id}`)
+  const data: unknown = await response.json().catch(() => null)
+  const forests = (data as { forests?: unknown } | null)?.forests
+  if (!Array.isArray(forests) || forests.length !== 1) {
+    console.warn('[forest] saved-forest body breaks the contract', { id })
+    throw new ForestError('failed', response.status)
+  }
+  return checkedForest(forests[0], `forest ${id}`, response.status)
+}
+
 function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
@@ -374,6 +399,16 @@ const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every
 
 /** First contract violation in a forest body, or null when it is usable. */
 function forestShapeProblem(data: unknown): string | null {
+  return forestBodyProblem(data) ?? forestIdProblem(data)
+}
+
+/** A saved forest's id, when present, is a number. */
+function forestIdProblem(data: unknown): string | null {
+  const id = (data as { id?: unknown }).id
+  return id === undefined || typeof id === 'number' ? null : 'id'
+}
+
+function forestBodyProblem(data: unknown): string | null {
   if (!data || typeof data !== 'object') return 'not an object'
   const d = data as Record<string, unknown>
   if (!isString(d.source)) return 'source'

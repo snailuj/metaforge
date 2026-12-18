@@ -391,8 +391,11 @@ type Stats struct {
 	Rejected  Rejected `json:"rejected"`
 }
 
-// Forest is the API response body.
+// Forest is the API response body. ID is the saved row's id: the cache sets it
+// on read and never stores it in the body, so a forest that was never saved
+// (or whose save failed) has none.
 type Forest struct {
+	ID        int64      `json:"id,omitempty"`
 	Source    string     `json:"source"`
 	MaxHops   int        `json:"max_hops"`
 	Model     string     `json:"model"`

@@ -22,7 +22,7 @@ func seed(t *testing.T, path, version string, words ...string) {
 	defer s.Close()
 	for _, w := range words {
 		f := forest.Forest{Source: w, MaxHops: 3, Model: "m"}
-		if err := s.Add(context.Background(), w, 3, f); err != nil {
+		if _, err := s.Add(context.Background(), w, 3, f); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,5 +128,42 @@ func TestBadInvocationsError(t *testing.T) {
 		if _, err := runArgs(args...); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+// Rule: retired forests are kept for links but are still rows: stats counts
+// them apart from the total, and clear deletes them with the rest.
+func TestStatsCountsRetiredRowsAndClearDeletesThem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.db")
+	s, err := forestcache.Open(path, "fp", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := s.Add(context.Background(), "patience", 3, forest.Forest{Source: "patience"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	out, err := runArgs("-db", path, "stats")
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	var row []string
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) > 2 && f[0] == "fp" {
+			row = f
+		}
+	}
+	if row == nil || row[1] != "3" || row[2] != "2" {
+		t.Errorf("stats row = %v, want 3 rows of which 2 retired:\n%s", row, out)
+	}
+	if !strings.Contains(out, "retired") {
+		t.Errorf("stats header lacks retired:\n%s", out)
+	}
+	out, err = runArgs("-db", path, "clear", "-all")
+	if err != nil || !strings.Contains(out, "deleted 3 ") || count(t, path) != 0 {
+		t.Errorf("clear -all: out %q err %v, %d left; want all 3 rows deleted", out, err, count(t, path))
 	}
 }
