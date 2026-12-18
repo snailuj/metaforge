@@ -206,9 +206,9 @@
 //                     times as far on deltaY. A line delta counts 16 px and a page
 //                     delta the element's height.
 //
-// Options: defaults are first guesses. `lookSpeed`, `slideSpeed` and `orbitSpeed` should
-// follow the camera (`speedsFor(height, fov, depth)`: 1 / focal, depth / focal and
-// 2 pi / height); the component passes them to `setOptions` on the handle at start
+// Options: defaults are first guesses. `lookSpeed`, `slideSpeed`, `orbitSpeed`, `wheelSpeed`
+// and `pinchSpeed` should follow the camera (`speedsFor(height, fov, depth)`: 1 / focal,
+// depth / focal, 2 pi / height, depth / 400 and 2 depth / height); the component passes them to `setOptions` on the handle at start
 // and on every resize.
 //
 // Right click and the browser's own long-press menu
@@ -297,6 +297,12 @@ export interface InputOptions {
 const LOOK_FALLBACK = 0.0018
 const SLIDE_FALLBACK = 0.2
 const ORBIT_FALLBACK = (2 * Math.PI) / 600
+const WHEEL_FALLBACK = 0.1
+const PINCH_FALLBACK = 0.4
+/** Share of the depth one wheel notch (100 px of delta) moves the camera. */
+const WHEEL_NOTCH_SHARE = 0.25
+/** Share of the depth a pinch spread of a quarter of the view's height moves the camera. */
+const PINCH_QUARTER_SHARE = 0.5
 
 /**
  * The look and slide speeds that make a drag follow the picture one to one:
@@ -305,18 +311,27 @@ const ORBIT_FALLBACK = (2 * Math.PI) / 600
  * where focal = (height / 2) / tan(fov / 2) in pixels. Pass the camera's height
  * in CSS pixels, its vertical field of view in degrees and the depth of what the
  * player is working with (the graph's centre, or the word under the fingers).
+ * Zoom follows the depth too: a wheel notch closes a quarter of it and a pinch
+ * spread of a quarter of the view's height closes half, so a far graph comes
+ * near in a few notches instead of dozens.
  * Anything unusable gives the fixed fallbacks. Hand the result to `setOptions`
  * whenever the viewport resizes.
  */
-export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number; orbitSpeed: number } {
-  const fallback = { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK, orbitSpeed: ORBIT_FALLBACK }
+export function speedsFor(heightPx: number, fovDeg: number, depth: number): { lookSpeed: number; slideSpeed: number; orbitSpeed: number; wheelSpeed: number; pinchSpeed: number } {
+  const fallback = { lookSpeed: LOOK_FALLBACK, slideSpeed: SLIDE_FALLBACK, orbitSpeed: ORBIT_FALLBACK, wheelSpeed: WHEEL_FALLBACK, pinchSpeed: PINCH_FALLBACK }
   if (!(fovDeg > 0 && fovDeg < 180)) return fallback
   const focal = heightPx / 2 / Math.tan((fovDeg * Math.PI) / 360)
   const lookSpeed = 1 / focal
   const slideSpeed = depth / focal
   if (!(focal > 0 && Number.isFinite(lookSpeed) && depth > 0 && Number.isFinite(slideSpeed))) return fallback
   // The old graph's orbit controls: a drag the height of the view turns the graph once round.
-  return { lookSpeed, slideSpeed, orbitSpeed: (2 * Math.PI) / heightPx }
+  return {
+    lookSpeed,
+    slideSpeed,
+    orbitSpeed: (2 * Math.PI) / heightPx,
+    wheelSpeed: (depth * WHEEL_NOTCH_SHARE) / 100,
+    pinchSpeed: (depth * PINCH_QUARTER_SHARE) / (heightPx / 4),
+  }
 }
 
 // Defaults are first guesses: how the controls feel is for the player to judge.
@@ -324,8 +339,8 @@ const DEFAULTS: Required<InputOptions> = {
   lookSpeed: LOOK_FALLBACK,
   orbitSpeed: ORBIT_FALLBACK,
   moveSpeed: 60,
-  wheelSpeed: 0.1,
-  pinchSpeed: 0.4,
+  wheelSpeed: WHEEL_FALLBACK,
+  pinchSpeed: PINCH_FALLBACK,
   slideSpeed: SLIDE_FALLBACK,
   dragSlop: 4,
   touchSlop: 10,

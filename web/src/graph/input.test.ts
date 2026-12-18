@@ -1437,9 +1437,19 @@ describe('Defaults-And-Setoptions: tuned defaults, a double-click reach that dep
     expect(s.orbitSpeed).toBeCloseTo((2 * Math.PI) / 600, 12)
   })
 
+  it('speedsFor makes zoom cover the same share of the way to the words at any depth and view size', () => {
+    // One wheel notch (100 px) closes a quarter of the depth; a pinch spread of a quarter of the
+    // view's height closes half of it. Fixed speeds left a far graph barely moving.
+    for (const [height, depth] of [[600, 150], [660, 600], [1200, 2000]] as const) {
+      const s = speedsFor(height, 60, depth)
+      expect(100 * s.wheelSpeed / depth, `wheel ${height} ${depth}`).toBeCloseTo(0.25, 9)
+      expect((height / 4) * s.pinchSpeed / depth, `pinch ${height} ${depth}`).toBeCloseTo(0.5, 9)
+    }
+  })
+
   it('speedsFor falls back to fixed speeds when the camera gives nothing usable', () => {
     for (const bad of [[0, 60, 150], [600, 0, 150], [600, 60, 0], [NaN, 60, 150], [600, 60, -3], [600, 180, 150]] as const) {
-      expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2, orbitSpeed: (2 * Math.PI) / 600 })
+      expect(speedsFor(...bad), String(bad)).toEqual({ lookSpeed: 0.0018, slideSpeed: 0.2, orbitSpeed: (2 * Math.PI) / 600, wheelSpeed: 0.1, pinchSpeed: 0.4 })
     }
   })
 })
