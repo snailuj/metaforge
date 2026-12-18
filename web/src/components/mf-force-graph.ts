@@ -10,8 +10,9 @@
 //
 // Rest when settled: an animation frame is asked for only while something moves
 // (the layout ticks, the camera glides, a drag's turn is still being paid out, a
-// direction key is held, a fade runs, a label eases in or out, a word shows its
-// loading ring, or forest motion runs). Otherwise a change asks for one frame and the canvas
+// direction key is held, a fade runs, a label eases in or out, a word new to the
+// graph blooms in (Words-Bloom-In, bloom.ts), a word shows its loading ring, or
+// forest motion runs). Otherwise a change asks for one frame and the canvas
 // rests. An unjudged link's flicker changes only when a spell ends, so a timer
 // wakes the loop then, for one frame. A pointer move is picked against the last
 // frame and draws only on a change.
@@ -178,6 +179,7 @@ import { FULL_QUALITY, MIN_SAMPLES, qualityStep, type Quality } from '@/graph/re
 import { pick, pickEdge } from '@/graph/pick'
 import { attachInput, speedsFor, type InputHandle } from '@/graph/input'
 import { ghostFadesFor } from '@/graph/ghost-fade'
+import { newcomers, pruneBlooms, staggerStarts } from '@/graph/bloom'
 import { stepFlicker, STREAM_TICK_MS, type FlickerSpell } from '@/graph/flicker'
 import { copyWord, emit, emitWordSelect, forestFramePadding, forestHoverGate, forestLanded, linkTarget, FOREST_FRAME_AT_MS } from '@/graph/events'
 import { createFrameTimer, summarise, type FrameTimer } from '@/lib/frame-timer'
@@ -431,6 +433,12 @@ export class MfForceGraph extends LitElement {
   private readonly lookOwed = createCoast()
   private readonly paid = { a: 0, b: 0 }
   private labelMemory = createLabelMemory()
+  // Words-Bloom-In (bloom.ts): the ids on the graph at the last feed, the words
+  // new to it waiting for their first frame, and when each word still blooming
+  // started. A finished bloom is dropped, so the map holds only words growing now.
+  private bloomSeen = new Set<string>()
+  private bloomWave: string[] = []
+  private readonly blooms = new Map<string, number>()
   /** The player has moved the camera since the last guided move. */
   private playerMoved = false
   private homeButton: HTMLButtonElement | null = null
@@ -555,6 +563,10 @@ export class MfForceGraph extends LitElement {
     this.orbitOwed.clear()
     this.lookOwed.clear()
     this.labelMemory = createLabelMemory()
+    // A fresh layout places every word anew, so every word blooms again.
+    this.bloomSeen = new Set()
+    this.bloomWave = []
+    this.blooms.clear()
     this.d = { ...defaultDeps(), ...this.deps }
     this.report = this.d.timing ? { physics: createFrameTimer(REPORT_FRAMES), draw: createFrameTimer(REPORT_FRAMES), count: 0 } : null
     try {
@@ -724,6 +736,7 @@ export class MfForceGraph extends LitElement {
       console.error(`[${TAG}] the layout refused the graph; the last one stays`, err)
       return
     }
+    this.noteArrivals(nodes)
     this.layoutRunning = true
     const central = this.central()
     if (central && central.id !== this.centralId) {
@@ -735,6 +748,18 @@ export class MfForceGraph extends LitElement {
       this.frameOn({ kind: 'word', id: central.id }, { turn: FLYBY_TURN, again: true })
     }
     this.requestDraw()
+  }
+
+  /**
+   * Queue the words new to the graph to bloom. They start on the next frame
+   * drawn, not now, so a slow first frame cannot skip part of the growth.
+   */
+  private noteArrivals(nodes: readonly GraphNode[]): void {
+    const wave = newcomers(nodes, this.bloomSeen)
+    this.bloomSeen = new Set(nodes.map(n => n.id))
+    if (wave.length === 0) return
+    console.debug(`[${TAG}] new words bloom in`, { count: wave.length })
+    this.bloomWave = this.bloomWave.concat(wave)
   }
 
   private positionOf = (node: { id: string }, out: Vec3): boolean => {
@@ -1203,7 +1228,7 @@ export class MfForceGraph extends LitElement {
     if (this.hoverDirty) this.resolveHover()
     // Before the flicker step, so a spark a change allows is thrown in the same frame.
     this.stepMotion(now, dt)
-    moving = this.stepStream(now) || moving
+    moving = this.stepTimed(now) || moving
 
     // The lowest rung drops the glow only while the picture moves: a still
     // picture is drawn once, so it can afford sprite glow.
@@ -1255,6 +1280,21 @@ export class MfForceGraph extends LitElement {
   /** A loading ring turns, so the picture changes every frame while one is drawn. */
   private ringTurns(frame: Frame): boolean {
     return !this.reducedMotion && !!this.loadingIds && this.loadingIds.size > 0 && frame.nodes.some(n => n.loading)
+  }
+
+  /** What changes with the clock alone: the forest's stream and the words still blooming. True while either does. */
+  private stepTimed(now: number): boolean {
+    const streaming = this.stepStream(now)
+    return this.stepBlooms(now) || streaming
+  }
+
+  /** Start the words waiting for their first frame, as one wave, and forget finished blooms. True while a word still blooms. */
+  private stepBlooms(now: number): boolean {
+    if (this.bloomWave.length > 0) {
+      staggerStarts(this.bloomWave, now, this.blooms)
+      this.bloomWave = []
+    }
+    return pruneBlooms(this.blooms, now, this.reducedMotion)
   }
 
   /** Steps the flicker no more often than the old renderer did. True while a
@@ -1393,6 +1433,7 @@ export class MfForceGraph extends LitElement {
     input.hoverId = this.hoverId
     input.loadingIds = this.loadingIds
     input.labelDepth = this.focusDepth
+    input.blooms = this.blooms
     return input
   }
 
