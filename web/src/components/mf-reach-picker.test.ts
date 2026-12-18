@@ -64,10 +64,15 @@ describe('MfReachPicker', () => {
     expect(new Set(words)).toEqual(ids)
   })
 
-  /** Every mf-reach-change that leaves the picker's host, as it would reach an owner outside its shadow root. */
-  function heard(): number[] {
+  /** Every mf-reach-change that leaves the picker's host, as it would reach an owner
+   *  outside its shadow root. An owner that keeps the reach passes each one back. */
+  function heard(owner: 'keeps' | 'ignores' = 'ignores'): number[] {
     const got: number[] = []
-    document.body.addEventListener('mf-reach-change', e => got.push((e as CustomEvent<{ reach: number }>).detail.reach), { signal: listening.signal })
+    document.body.addEventListener('mf-reach-change', e => {
+      const { reach } = (e as CustomEvent<{ reach: 1 | 2 | 3 }>).detail
+      got.push(reach)
+      if (owner === 'keeps') el.reach = reach
+    }, { signal: listening.signal })
     return got
   }
 
@@ -99,6 +104,71 @@ describe('MfReachPicker', () => {
     rings()[2].click()
     await el.updateComplete
     expect(checked()).toEqual(['reach-neighbours'])
+  })
+
+  /** Press a key on the ring that has focus, as a keyboard would. */
+  function press(key: string): KeyboardEvent {
+    const target = (el.shadowRoot!.activeElement ?? rings()[el.reach - 1]) as HTMLElement
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true })
+    target.dispatchEvent(e)
+    return e
+  }
+  const focusedName = () => el.shadowRoot!.activeElement?.getAttribute('aria-label')
+
+  // Rule: keyboard alone can reach the picker and change the reach: arrows move
+  // to the next or previous ring, round the ends, and choose it.
+  it('moves to the next ring and asks for it on Right or Down, and back on Left or Up', async () => {
+    el.reach = 2
+    await el.updateComplete
+    rings()[1].focus()
+    expect(focusedName()).toBe('reach-neighbours') // reached the state: the checked ring has focus
+    const got = heard('keeps')
+    const e = press('ArrowRight')
+    expect(e.defaultPrevented).toBe(true)
+    expect(focusedName()).toBe('reach-further')
+    press('ArrowLeft')
+    expect(focusedName()).toBe('reach-neighbours')
+    press('ArrowDown')
+    press('ArrowUp')
+    expect(got).toEqual([3, 2, 3, 2])
+  })
+
+  it('goes round from the last ring to the first, and from the first to the last', async () => {
+    el.reach = 3
+    await el.updateComplete
+    rings()[2].focus()
+    const got = heard('keeps')
+    press('ArrowRight')
+    expect(focusedName()).toBe('reach-close')
+    press('ArrowLeft')
+    expect(focusedName()).toBe('reach-further')
+    expect(got).toEqual([1, 3])
+  })
+
+  it('swaps Right and Left in right-to-left text, where the rings spread leftward', async () => {
+    document.documentElement.dir = 'rtl'
+    try {
+      el.reach = 2
+      await el.updateComplete
+      rings()[1].focus()
+      const got = heard('keeps')
+      press('ArrowLeft')
+      expect(focusedName()).toBe('reach-further')
+      press('ArrowRight')
+      press('ArrowDown') // Up and Down keep their meaning
+      expect(got).toEqual([3, 2, 3])
+    } finally {
+      document.documentElement.removeAttribute('dir')
+    }
+  })
+
+  it('leaves other keys alone', async () => {
+    rings()[1].focus()
+    const got = heard()
+    const e = press('a')
+    expect(e.defaultPrevented).toBe(false)
+    expect(got).toEqual([])
+    expect(focusedName()).toBe('reach-neighbours')
   })
 
   it('lights the rings out to its reach and no further', async () => {

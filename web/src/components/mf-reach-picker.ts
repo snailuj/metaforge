@@ -18,6 +18,17 @@ const RINGS: ReadonlyArray<{ reach: Reach; name: () => string; arc: string; bead
   { reach: 3, name: () => getString('reach-further'), arc: 'M15.5 8A18.3 18.3 0 0 1 15.5 36', beadX: 22 },
 ]
 
+/** The radio pattern's arrows: forward is Right or Down, back is Left or Up. Right and Left swap in right-to-left text. */
+const STEP: Readonly<Record<string, 1 | -1>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }
+
+/** Right-to-left by the nearest dir attribute, across shadow roots, as :dir() reads it. */
+function rightToLeft(start: Node): boolean {
+  for (let node: Node | null = start; node; node = node.parentNode ?? (node as ShadowRoot).host ?? null) {
+    if (node instanceof Element && node.hasAttribute('dir')) return node.getAttribute('dir')!.toLowerCase() === 'rtl'
+  }
+  return false
+}
+
 @customElement('mf-reach-picker')
 export class MfReachPicker extends LitElement {
   static styles = css`
@@ -159,6 +170,19 @@ export class MfReachPicker extends LitElement {
     this.dispatchEvent(new CustomEvent('mf-reach-change', { detail: { reach }, bubbles: true, composed: true }))
   }
 
+  /** An arrow moves focus to the next or previous ring, round the ends, and chooses it. */
+  private readonly onKeydown = (e: KeyboardEvent): void => {
+    const step = STEP[e.key]
+    if (!step) return
+    e.preventDefault()
+    const from = Number((e.target as HTMLElement).dataset?.reach) || this.reach
+    const across = e.key === 'ArrowLeft' || e.key === 'ArrowRight'
+    const forward = across && rightToLeft(this) ? -step : step
+    const to = ((from - 1 + forward + 3) % 3) + 1 as Reach
+    this.renderRoot.querySelector<HTMLButtonElement>(`[data-reach="${to}"]`)?.focus()
+    this.choose(to)
+  }
+
   private renderRing(ring: (typeof RINGS)[number]) {
     const current = ring.reach === this.reach
     const name = ring.name()
@@ -187,7 +211,7 @@ export class MfReachPicker extends LitElement {
   }
 
   render() {
-    return html`<div class="rings" role="radiogroup" aria-label=${getString('reach-label')}>${RINGS.map(r => this.renderRing(r))}</div>`
+    return html`<div class="rings" role="radiogroup" aria-label=${getString('reach-label')} @keydown=${this.onKeydown}>${RINGS.map(r => this.renderRing(r))}</div>`
   }
 }
 
