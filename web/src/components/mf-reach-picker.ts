@@ -130,7 +130,8 @@ export class MfReachPicker extends LitElement {
       padding-inline: var(--space-sm, 0.5rem);
       border: var(--hud-border);
       border-radius: var(--hud-radius, 4px);
-      background: var(--colour-panel-deep);
+      /* Opaque: over the graph, a word drawn under the caption must not show through. */
+      background: var(--colour-bg-secondary);
       text-align: end;
       white-space: nowrap;
       pointer-events: none;
