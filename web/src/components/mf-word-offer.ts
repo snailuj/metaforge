@@ -42,7 +42,7 @@ export class MfWordOffer extends LitElement {
   `
 
   @property() word = ''
-  @property({ type: Number }) delayMs = 3000
+  @property({ type: Number }) delayMs = 8000
   @state() private shown = false
   private timer: ReturnType<typeof setTimeout> | null = null
 

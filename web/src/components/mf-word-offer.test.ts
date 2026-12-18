@@ -49,6 +49,10 @@ describe('mf-word-offer', () => {
     expect(offer()!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Try it with ember, our word of the day.')
   })
 
+  it('waits 8 seconds by default, so a visitor here to think is left alone', () => {
+    expect((document.createElement('mf-word-offer') as MfWordOffer).delayMs).toBe(8000)
+  })
+
   it('links to the word as a plain search link', async () => {
     expect(link()!.getAttribute('href')).toBe('#/word/ember')
   })
