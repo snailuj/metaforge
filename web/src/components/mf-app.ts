@@ -22,6 +22,7 @@ import type { MfUndoToast } from './mf-undo-toast'
 import type { MfForceGraph } from './mf-force-graph'
 
 // Import components so they register
+import './mf-nav-header'
 import './mf-search-bar'
 // The graph and its physics load as their own chunk; the search bar and results
 // render without waiting. Lit keeps properties set on <mf-force-graph> before the
@@ -140,13 +141,9 @@ export class MfApp extends LitElement {
       background: var(--colour-bg-primary, #1a1a2e);
     }
 
+    /* The header's middle column; the link control is placed from its end edge. */
     .search-container {
-      position: absolute;
-      top: var(--space-md, 1rem);
-      left: 50%;
-      transform: translateX(-50%);
-      width: min(480px, calc(100% - 2rem));
-      z-index: 30;
+      position: relative;
     }
 
     /* Copy link sits just past the search box's end edge, so the box stays
@@ -271,17 +268,12 @@ export class MfApp extends LitElement {
       }
     }
 
-    /* Bottom left, under the results panel (z 10) so it never covers a control.
-       On a phone it rides above the forest sheet (--forest-sheet-height). */
     /* GitHub's mark as a link to the repository, which its brand rules allow.
        Those rules forbid recolouring or reshaping it: white on the dark UI,
-       no words joined to it. Top left on desktop; on phones it rides above the
-       forest sheet, bottom left, clear of the search bar. */
+       no words joined to it. At the end of the header on a wide screen; on a
+       phone (.floating) it rides above the forest sheet, bottom left, under the
+       results panel (z 10) so it never covers a control. */
     .source-link {
-      position: absolute;
-      inset-inline-start: var(--space-md, 1rem);
-      inset-block-start: var(--space-md, 1rem);
-      z-index: 5;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -300,12 +292,11 @@ export class MfApp extends LitElement {
       outline-offset: 2px;
     }
 
-    @media (max-width: 768px) {
-      .source-link {
-        inset-block-start: auto;
-        inset-inline-start: var(--space-sm, 0.5rem);
-        inset-block-end: calc(var(--forest-sheet-height, 0px) + env(safe-area-inset-bottom, 0px));
-      }
+    .source-link.floating {
+      position: absolute;
+      z-index: 5;
+      inset-inline-start: var(--space-sm, 0.5rem);
+      inset-block-end: calc(var(--forest-sheet-height, 0px) + env(safe-area-inset-bottom, 0px));
     }
 
 
@@ -511,11 +502,11 @@ export class MfApp extends LitElement {
 
   private syncForestSheetHeight = (): void => {
     const sheet = this.observedSheet ?? this.shadowRoot?.querySelector('mf-forest-panel')
-    const phone = this.viewportWidth <= PHONE_MAX_WIDTH
+    const phone = this.phone
     const height = sheet && phone ? Math.round(sheet.getBoundingClientRect().height) : 0
     this.style.setProperty('--forest-sheet-height', `${height}px`)
-    // On a phone the search bar and filters cover the graph's top and the sheet its bottom: the graph frames clear of both.
-    const bar = this.shadowRoot?.querySelector('.rarity-filters') ?? this.shadowRoot?.querySelector('.search-container')
+    // On a phone the header and filters cover the graph's top and the sheet its bottom: the graph frames clear of both.
+    const bar = this.shadowRoot?.querySelector('.rarity-filters') ?? this.shadowRoot?.querySelector('mf-nav-header')
     const top = bar && phone ? Math.max(0, Math.round(bar.getBoundingClientRect().bottom - this.getBoundingClientRect().top)) : 0
     if (top !== this.graphCover.top || height !== this.graphCover.bottom) this.graphCover = { top, bottom: height }
   }
@@ -1435,19 +1426,7 @@ export class MfApp extends LitElement {
     // Nearby (second- and third-order) words still loading: the graph takes no
     // input and the lookup overlay says what is coming.
     const locked = nearbyProgress(this.progress) !== null
-    const linkable = this.linkState() !== null
     return html`
-      <div class="search-container ${linkable ? 'has-link' : ''}">
-        <mf-search-bar
-          .placeholder=${getString('search-placeholder')}
-          .searchLabel=${getString('search-aria-label')}
-          .value=${this.currentWord}
-          .reach=${this.reach}
-          @mf-search=${this.handleSearch}
-        ></mf-search-bar>
-        ${linkable ? this.renderLinkButton() : nothing}
-      </div>
-
       <div role="status" aria-live="polite" aria-atomic="true">
         ${this.appState === 'loading'
           ? html`
@@ -1521,7 +1500,44 @@ export class MfApp extends LitElement {
         @mf-progress-toggle=${(e: CustomEvent<{ open: boolean }>) => { this.progressOpen = e.detail.open }}
       ></mf-progress-panel>
 
-      <a class="source-link" href=${SOURCE_URL} target="_blank" rel="noopener noreferrer"
+      ${this.phone ? this.renderSourceLink(false) : nothing}
+    `
+  }
+
+  private get phone(): boolean {
+    return this.viewportWidth <= PHONE_MAX_WIDTH
+  }
+
+  /** The bar across the top: the link to the front page, the search with its
+   *  link control, and on a wide screen the source link. */
+  private renderHeader() {
+    const linkable = this.linkState() !== null
+    return html`
+      <mf-nav-header
+        .name=${getString('nav-home')}
+        .label=${getString('nav-home-label')}
+        .current=${this.appState === 'idle'}
+      >
+        <div class="search-container ${linkable ? 'has-link' : ''}">
+          <mf-search-bar
+            .placeholder=${getString('search-placeholder')}
+            .searchLabel=${getString('search-aria-label')}
+            .value=${this.currentWord}
+            .reach=${this.reach}
+            @mf-search=${this.handleSearch}
+          ></mf-search-bar>
+          ${linkable ? this.renderLinkButton() : nothing}
+        </div>
+        ${this.phone ? nothing : this.renderSourceLink(true)}
+      </mf-nav-header>
+    `
+  }
+
+  /** GitHub's mark: at the end of the header, or on a phone at the foot of the page. */
+  private renderSourceLink(inHeader: boolean) {
+    return html`
+      <a class="source-link ${inHeader ? '' : 'floating'}" slot=${inHeader ? 'end' : nothing}
+        href=${SOURCE_URL} target="_blank" rel="noopener noreferrer"
         aria-label="${getString('source-link')} ${getString('source-link-new-tab')}"
         title=${getString('source-link')}
         ><svg aria-hidden="true" viewBox="0 0 16 16" width="24" height="24"><path d=${GITHUB_MARK} /></svg></a>
@@ -1579,6 +1595,8 @@ export class MfApp extends LitElement {
 
   render() {
     return html`
+      ${this.renderHeader()}
+
       ${this.graphError || this.errorMessage
         ? html`<div class="banner-container"><mf-error-banner .message=${this.graphError || this.errorMessage}></mf-error-banner></div>`
         : ''}
