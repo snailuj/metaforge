@@ -239,7 +239,7 @@ The implementation exceeds the Sprint Zero plan scope in positive ways (thesauru
 
 8. **Design tokens well-structured** -- `tokens.css` defines a complete token set. CSS fallbacks are provided inline in component styles (e.g. `var(--colour-bg-primary, #1a1a2e)`), so components work even without the token stylesheet.
 
-9. **Hash-based routing** -- `mf-app.ts:94-99,107-124` supports `#/word/fire` deep linking with proper encoding/decoding. Cleanup on `disconnectedCallback`.
+9. **Hash-based routing** -- `mf-app.ts:94-102,107-124` supports `#/word/fire` deep linking with proper encoding/decoding. Cleanup on `disconnectedCallback`.
 
 10. **Thorough test coverage** -- Search bar tests (`mf-search-bar.test.ts`) cover debounce timing, Enter bypass, Escape cancellation, event propagation blocking, empty input rejection, and timer reset. 10 test cases. Toast tests cover show/hide lifecycle, custom duration, timer reset on multiple calls.
 
@@ -251,12 +251,12 @@ The implementation exceeds the Sprint Zero plan scope in positive ways (thesauru
 
 #### Critical (Must Fix)
 
-**1. Double-lookup race on search -- `mf-app.ts:94-99,107-112,119-124,146-168`**
+**1. Double-lookup race on search -- `mf-app.ts:94-102,107-112,119-124,146-168`**
 
 When `doLookup` succeeds, it calls `this.setWordHash(word)` at line 157. This triggers the `hashchange` listener at line 107, which calls `doLookup` again with the same word. Every successful search fires the API call **twice**.
 
 - **Why it matters:** Doubled network requests, potential flicker, wasted bandwidth. On slow connections the second lookup could resolve after the user has navigated elsewhere, causing a stale state.
-- **How to fix:** Guard against re-lookup of the current word. Add a check in `handleHashChange` comparing against `this.result?.word`, or store a `currentWord` state to skip redundant lookups. The test at `mf-app.test.ts:78` already works around this by using `mockResolvedValue` (not `Once`) with a comment acknowledging the double-call.
+- **How to fix:** Guard against re-lookup of the current word. Add a check in `handleHashChange` comparing against `this.result?.word`, or store a `currentWord` state to skip redundant lookups. The test at `mf-app.test.ts:80` already works around this by using `mockResolvedValue` (not `Once`) with a comment acknowledging the double-call.
 
 **2. No `/` shortcut guard for shadow-rooted inputs other than self -- `mf-search-bar.ts:69-82`**
 
@@ -295,7 +295,7 @@ The word chips require a double-click to navigate. The `keydown` handler (line 1
 - **Why it matters:** UX confusion. Users will click a word chip once and nothing happens. The double-click convention from the 3D graph (where it makes sense to distinguish select vs navigate) doesn't translate well to a flat list.
 - **How to fix:** Consider using single-click (`@click`) for navigation in the results panel, reserving double-click only for the 3D graph nodes.
 
-**7. No loading/error state for the strings fetch -- `mf-app.ts:88-91`**
+**7. No loading/error state for the strings fetch -- `mf-app.ts:91-94`**
 
 `initStrings()` is awaited in `connectedCallback`. If the strings fetch fails (network error, 404), `getString()` silently returns message IDs as fallback text, but there's no retry mechanism and no user indication that the UI is degraded.
 
@@ -323,7 +323,7 @@ Lit's `@property({ type: Object })` uses reference equality by default. Since `t
     - These are hardcoded constants that duplicate values from `tokens.css`.
 
 12. **API client doesn't handle network errors** -- `client.ts:19`
-    - `fetch()` throws a `TypeError` on network failure (DNS, offline). This propagates as a raw `TypeError`, not an `ApiError`. The `mf-app.ts:165` catch block handles it with a generic error message, which is fine, but the error type inconsistency could confuse future error-specific handling.
+    - `fetch()` throws a `TypeError` on network failure (DNS, offline). This propagates as a raw `TypeError`, not an `ApiError`. The `mf-app.ts:168` catch block handles it with a generic error message, which is fine, but the error type inconsistency could confuse future error-specific handling.
 
 13. **`mf-results-panel.test.ts` doesn't mock strings** -- line 1
     - Unlike `mf-app.test.ts`, the results panel test doesn't mock `@/lib/strings`. It imports the real `getString()` which returns message IDs before `initStrings` is called. Tests still pass because they don't assert on label text, but test output may contain raw IDs like "results-synonyms" rather than "Synonyms".

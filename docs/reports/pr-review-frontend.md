@@ -24,7 +24,7 @@
 
 9. **Dark Academic theme implementation.** `web/src/styles/tokens.css` defines all CSS custom properties matching the PRD colour palette exactly, including node colours, backgrounds, text tones, edge colours, typography, and HUD tokens.
 
-10. **Hash-based routing.** `web/src/components/mf-app.ts:114-124` implements `#/word/<word>` routing with both reading the hash on startup and listening for `hashchange` events, enabling deep-linking and browser back/forward navigation.
+10. **Hash-based routing.** `web/src/components/mf-app.ts:117-127` implements `#/word/<word>` routing with both reading the hash on startup and listening for `hashchange` events, enabling deep-linking and browser back/forward navigation.
 
 ### Issues
 
@@ -75,7 +75,7 @@
    - **Fix:** Use `beforeEach`/`afterEach` hooks as done in `mf-search-bar.test.ts`.
 
 9. **`handleNodeNavigate` in `mf-app.ts` uses `CustomEvent` without typed detail.**
-   - File: `web/src/components/mf-app.ts:130`
+   - File: `web/src/components/mf-app.ts:133`
    - The parameter type is `CustomEvent` (no generic), so `e.detail` is `any`. The handler then accesses `node?.word` without type checking.
    - **Fix:** Define a typed detail interface or at minimum type the parameter as `CustomEvent<{ word: string }>` and adjust the graph component's event dispatch to match.
 

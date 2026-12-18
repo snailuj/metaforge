@@ -72,6 +72,8 @@ vi.mock('@/lib/strings', () => ({
 }))
 
 import { MfApp } from './mf-app'
+import { parseWordList, wordForDay } from '@/lib/word-of-the-day'
+import wordListText from '@/lib/word-of-the-day.txt?raw'
 import { lookupsFrom } from '@/fixtures/lookups-from'
 import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, fetchForest, fetchSavedForests, streamForest, type ForestStreamEvent } from '@/api/client'
 import type { ForestResponse } from '@/types/api'
@@ -172,6 +174,39 @@ describe('MfApp', () => {
     const status = el.shadowRoot!.querySelector('.status-message')
     expect(status).not.toBeNull()
     expect(status?.textContent).toContain('status-idle')
+  })
+
+  describe('word of the day', () => {
+    const offer = () => el.shadowRoot!.querySelector('mf-word-offer')
+
+    it('offers the day\'s word from the list under the idle prompt', () => {
+      const today = wordForDay(parseWordList(wordListText), new Date())
+      expect(today).not.toBeNull()
+      expect(offer()).not.toBeNull()
+      expect(offer()!.word).toBe(today)
+    })
+
+    it('goes away once the visitor starts typing', async () => {
+      expect(offer()).not.toBeNull()
+      el.shadowRoot!.querySelector('mf-search-bar')!.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+      await el.updateComplete
+      expect(offer()).toBeNull()
+    })
+
+    it('is gone once a word is on screen', async () => {
+      useLookups({ fire: mockResult })
+      expect(offer()).not.toBeNull()
+      await search(el, 'fire')
+      expect(offer()).toBeNull()
+    })
+
+    it('its link looks the word up', async () => {
+      useLookups({ ember: { word: 'ember', senses: [] } })
+      window.location.hash = '#/word/ember'
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+      await settle(el)
+      expect(vi.mocked(lookupWord)).toHaveBeenCalledWith('ember')
+    })
   })
 
   // Rule: the page offers the source repository in a new tab, opened without an opener.
