@@ -1,6 +1,8 @@
 metaforge-next.julianit.me {
     # Shared access-log block defined in /etc/caddy/Caddyfile; every site imports it.
     import access_log
+    # Compress API JSON and static files; one directive covers every handle below.
+    encode zstd gzip
     # DEPRECATED (grade mode retired 2026-12): covers only the two /api/grading handles below, not the rest of this site. Replaced by: nothing; grade mode was retired by the user.
     # Healthz — public, no auth (frontend probe).
     handle /api/grading/healthz {
