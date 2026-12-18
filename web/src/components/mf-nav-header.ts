@@ -49,6 +49,7 @@ export class MfNavHeader extends LitElement {
 
     .home {
       justify-self: start;
+      box-sizing: border-box;
       display: inline-flex;
       align-items: center;
       justify-content: center;
