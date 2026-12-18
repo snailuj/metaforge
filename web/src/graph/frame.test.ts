@@ -917,3 +917,59 @@ describe('Polish: home, loading and label size reach the frame', () => {
     }
   })
 })
+
+describe('Words-Bloom-In: a word new to the graph is drawn at its bloom, every other word as before', () => {
+  // Rule: a word with a bloom start is drawn at that bloom's share of its full
+  // size, opacity and label; a word with none is drawn exactly as with no blooms.
+  // The shares are worked by hand from the cubic ease-out over 400 ms (200 ms
+  // under reduced motion): 1 - 0.5^3 = 0.875 halfway, 1 - 0.9^3 = 0.271 a tenth in.
+  const scene = () => {
+    const nodes: GraphNode[] = [
+      { id: 'c', word: 'c', relationType: 'central', val: 8, order: 0 },
+      ...['a', 'b', 'd', 'e', 'f'].map((id): GraphNode => ({ id, word: id, relationType: 'synonym', val: 4, order: 1, rarity: 'common' })),
+    ]
+    const links: GraphLink[] = nodes.slice(1).map(n => ({ source: 'c', target: n.id, relationType: 'synonym', order: 1 }))
+    return { nodes, links, layout: fakeLayout(nodes, 200), filters: noFilters, camera: facingAll(), time: 5000 }
+  }
+  const byId = (f: Frame) => new Map(f.nodes.map(n => [n.id, n]))
+
+  it('grows a new word from nothing, holds its label until most grown, and leaves the rest alone', () => {
+    const base = scene()
+    const full = byId(buildFrame(base))
+    const blooms = new Map([['a', 5000], ['b', 4960], ['d', 4800], ['e', 4600], ['f', 5100]])
+    const f = byId(buildFrame({ ...base, blooms }))
+    expect(full.get('a')!.radius).toBeGreaterThan(0)
+    expect(full.get('a')!.labelOpacity).toBeGreaterThan(0)
+    // Just started, and still waiting its turn: nothing drawn.
+    for (const id of ['a', 'f']) {
+      expect(f.get(id)!.radius).toBe(0)
+      expect(f.get(id)!.opacity).toBe(0)
+      expect(f.get(id)!.labelOpacity).toBe(0)
+    }
+    // A tenth in: small, faint, no label yet.
+    expect(f.get('b')!.radius).toBeCloseTo(full.get('b')!.radius * 0.271, 6)
+    expect(f.get('b')!.opacity).toBeCloseTo(full.get('b')!.opacity * 0.271, 6)
+    expect(f.get('b')!.labelOpacity).toBe(0)
+    // Halfway: most of the way grown, its label let through in full (labels.ts eases it in).
+    expect(f.get('d')!.radius).toBeCloseTo(full.get('d')!.radius * 0.875, 6)
+    expect(f.get('d')!.opacity).toBeCloseTo(full.get('d')!.opacity * 0.875, 6)
+    expect(f.get('d')!.labelOpacity).toBe(full.get('d')!.labelOpacity)
+    // Done: in full.
+    expect(f.get('e')).toEqual(full.get('e'))
+    // Negative twin: the central word has no bloom and is drawn as before.
+    expect(f.get('c')).toEqual(full.get('c'))
+  })
+
+  it('under reduced motion draws a new word full size from the start and only fades it in, label too', () => {
+    const base = { ...scene(), reducedMotion: true }
+    const full = byId(buildFrame(base))
+    const f = byId(buildFrame({ ...base, blooms: new Map([['a', 5000], ['b', 4900]]) }))
+    expect(f.get('a')!.radius).toBe(full.get('a')!.radius)
+    expect(f.get('a')!.opacity).toBe(0)
+    expect(f.get('a')!.labelOpacity).toBe(0)
+    expect(f.get('b')!.radius).toBe(full.get('b')!.radius)
+    expect(f.get('b')!.opacity).toBeCloseTo(full.get('b')!.opacity * 0.875, 6)
+    expect(f.get('b')!.labelOpacity).toBeCloseTo(full.get('b')!.labelOpacity * 0.875, 6)
+    expect(f.get('c')).toEqual(full.get('c'))
+  })
+})

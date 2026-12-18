@@ -1,4 +1,4 @@
-// Words bloom into the graph: a word that was not on it before grows from
+// Words-Bloom-In: a word that was not on the graph before grows from
 // nothing to full size and opacity, one after another in the order the words
 // arrived, so a new search or a glimpse wave fills in rather than blinking in
 // as a batch. Pure: the owner keeps a start time per word id and hands it here.
