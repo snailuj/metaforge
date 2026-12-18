@@ -384,4 +384,38 @@ describe('MfSearchBar', () => {
     vi.advanceTimersByTime(500)
     expect(handler).not.toHaveBeenCalled()
   })
+
+  // --- The reach picker at the end of the row ---
+
+  const picker = () => el.shadowRoot!.querySelector('.search-wrapper mf-reach-picker') as HTMLElement & { reach: number } | null
+  const rings = () => [...(picker()?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
+
+  // Rule: the search box always holds the reach picker, last in its row, showing the reach it is given.
+  it('ends its row with the reach picker, showing the reach it is given', async () => {
+    const row = el.shadowRoot!.querySelector('.search-wrapper')!
+    expect(row.lastElementChild?.tagName).toBe('MF-REACH-PICKER')
+    for (const reach of [3, 1] as const) {
+      el.reach = reach
+      await el.updateComplete
+      await (picker() as unknown as { updateComplete: Promise<boolean> }).updateComplete
+      expect(picker()!.reach).toBe(reach)
+      expect(rings().map(r => r.getAttribute('aria-checked'))).toEqual([1, 2, 3].map(n => String(n === reach)))
+    }
+  })
+
+  // Rule: a ring chosen in the search box asks its owner, outside the search box, for that reach.
+  it('lets a ring chosen in the row ask for its reach outside the search box', async () => {
+    el.reach = 2
+    await el.updateComplete
+    await (picker() as unknown as { updateComplete: Promise<boolean> }).updateComplete
+    const got: number[] = []
+    const hear = (e: Event) => got.push((e as CustomEvent<{ reach: number }>).detail.reach)
+    document.addEventListener('mf-reach-change', hear)
+    try {
+      rings()[0].click()
+      expect(got).toEqual([1])
+    } finally {
+      document.removeEventListener('mf-reach-change', hear)
+    }
+  })
 })

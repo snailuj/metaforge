@@ -2,6 +2,8 @@ import { LitElement, html, css, nothing } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { autocompleteWord, type AutocompleteSuggestion } from '@/api/client'
 import { SUGGEST_MODE } from '@/config'
+import type { Reach } from '@/lib/settings'
+import './mf-reach-picker'
 
 const DEBOUNCE_MS = 200
 const MIN_SUGGEST_LENGTH = 3
@@ -17,6 +19,7 @@ export class MfSearchBar extends LitElement {
 
     .search-wrapper {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: var(--space-sm, 0.5rem);
       padding: var(--space-sm, 0.5rem) var(--space-md, 1rem);
@@ -28,6 +31,8 @@ export class MfSearchBar extends LitElement {
 
     input {
       flex: 1;
+      /* Below this the rings wrap to a line of their own (a narrow phone at high zoom). */
+      min-inline-size: 7rem;
       background: transparent;
       border: none;
       outline: none;
@@ -44,6 +49,15 @@ export class MfSearchBar extends LitElement {
       color: var(--colour-text-muted, #6b6560);
       font-size: 0.75rem;
       font-family: var(--font-mono, monospace);
+    }
+
+    /* The rings' 44 px boxes reach into the row's padding, so the row keeps its height. */
+    mf-reach-picker {
+      margin-block: calc(-1 * var(--space-sm, 0.5rem));
+      margin-inline-start: auto;
+      margin-inline-end: calc(-1 * var(--space-sm, 0.5rem));
+      padding-inline-start: var(--space-xs, 0.25rem);
+      border-inline-start: var(--hud-border, 1px solid rgba(212, 175, 55, 0.2));
     }
 
     .suggestions {
@@ -139,6 +153,8 @@ export class MfSearchBar extends LitElement {
   @property() searchLabel = 'Search for a word'
 
   @property() value = ''
+  /** The reach the app holds, shown by the rings at the end of the row. */
+  @property({ type: Number }) reach: Reach = 2
   @state() private suggestions: AutocompleteSuggestion[] = []
   @state() private selectedIndex = -1
 
@@ -351,6 +367,7 @@ export class MfSearchBar extends LitElement {
           aria-activedescendant=${this.selectedIndex >= 0 ? `suggestion-${this.selectedIndex}` : ''}
         />
         <span class="shortcut-hint">/</span>
+        <mf-reach-picker .reach=${this.reach}></mf-reach-picker>
       </div>
       ${this.renderSuggestions()}
     `
