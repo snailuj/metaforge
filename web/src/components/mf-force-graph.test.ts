@@ -5,7 +5,8 @@ import { fakeLayout, mountCanvasGraph, pointer, recordingContext, screenOf, tapA
 import { pick } from '@/graph/pick'
 import { MOTION_EASE_MS, MOTION_QUIET_MS, SPARK_MS, type FrameInput } from '@/graph/frame'
 import { BLOOM_MS, LABEL_FROM, WAVE_GAP_MS, WAVE_SPAN_MS } from '@/graph/bloom'
-import { FLYBY_TURN } from './mf-force-graph'
+import { besideHome, FLYBY_TURN } from './mf-force-graph'
+import type { DrawNode } from '@/graph/frame'
 import { mulberry32 } from '@/lib/random'
 
 vi.mock('@/lib/strings', () => ({
@@ -1722,6 +1723,145 @@ describe('Home-Star-Is-Set-At-The-Word', () => {
     await m.el.updateComplete
     m.frames.runUntilIdle()
     expect(button(m)!.classList.contains('shown')).toBe(false)
+  })
+})
+
+describe('Reach-Picker-Beside-The-Word', () => {
+  type Box = { x: number; y: number; w: number; h: number }
+  const crown = (mm: Mounted) => mm.el.shadowRoot!.querySelector<HTMLButtonElement>('.make-home')
+  const picker = (mm: Mounted) => mm.el.shadowRoot!.querySelector<HTMLElement & { reach: number; updateComplete: Promise<boolean> }>('mf-reach-picker')
+  const rings = (mm: Mounted) => [...(picker(mm)?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
+  /** The box a frame-placed control covers: its transform, and its size in CSS pixels. */
+  const boxOf = (e: HTMLElement, w: number, h: number): Box => {
+    const [x, y] = e.style.transform.match(/-?\d+(\.\d+)?/g)!.map(Number)
+    return { x, y, w, h }
+  }
+  const overlap = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+  async function offer(id: string, pickerReach: 1 | 2 | 3 | null = 2): Promise<void> {
+    m = await mountCanvasGraph({ graphData: fire, homeCandidateId: id, pickerReach })
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+  }
+
+  // Rule: beside the offered word, the picker sits in the crown's row, touching
+  // neither the crown nor the word's label, and shows the reach it is given.
+  it("sits in the crown's row, clear of the crown and of the word's label, for every word offered", async () => {
+    for (const id of ['blaze', 'flame', 'ember']) {
+      await offer(id, 3)
+      const p = picker(m)!
+      expect(p.classList.contains('shown')).toBe(true)
+      const rings3 = boxOf(p, 132, 44)
+      const c = boxOf(crown(m)!, 44, 44)
+      const label = m.el.__test_frame!.nodes.find(n => n.id === id)!.labelBox
+      expect(label).not.toBeNull() // reached the state: the word has a label to keep clear of
+      expect(overlap(rings3, c)).toBe(false)
+      expect(overlap(rings3, label!)).toBe(false)
+      expect(Math.abs(rings3.y - c.y)).toBeLessThan(1) // the crown's row
+      expect(Math.min(Math.abs(rings3.x - (c.x + 44)), Math.abs(c.x - (rings3.x + 132)))).toBeLessThan(8) // beside it
+      await p.updateComplete
+      expect(p.reach).toBe(3)
+      expect(rings(m).map(r => r.getAttribute('aria-checked'))).toEqual(['false', 'false', 'true'])
+      m.el.remove()
+    }
+  })
+
+  // The same rule at the edges, on hand-placed words: a 44 px crown at (x, y) over a
+  // word at (wx, 300) in an 800 px view, with its label where each case puts it.
+  describe('besideHome', () => {
+    const spotFor = (wx: number, label: Box | null, above = true) => ({
+      x: wx - 22, y: above ? 250 : 306, above,
+      node: { x: wx, y: 300, radius: 4, labelBox: label } as unknown as DrawNode,
+    })
+    const clear = (spot: ReturnType<typeof spotFor>) => {
+      const p = besideHome(spot, 800)
+      const box = { x: p.x, y: p.y, w: 132, h: 44 }
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + 132).toBeLessThanOrEqual(800)
+      expect(overlap(box, { x: spot.x, y: spot.y, w: 44, h: 44 })).toBe(false)
+      if (spot.node.labelBox) expect(overlap(box, spot.node.labelBox)).toBe(false)
+      return p.x > spot.x ? 'after' : 'before'
+    }
+    const right = (wx: number): Box => ({ x: wx + 10, y: 290, w: 60, h: 20 })
+    const left = (wx: number): Box => ({ x: wx - 70, y: 290, w: 60, h: 20 })
+
+    it('goes on the side away from a label beside the word', () => {
+      expect(clear(spotFor(400, right(400)))).toBe('before')
+      expect(clear(spotFor(400, left(400)))).toBe('after')
+    })
+
+    it('goes after the crown for a label over or under the word, or none', () => {
+      expect(clear(spotFor(400, { x: 370, y: 312, w: 60, h: 20 }))).toBe('after') // under: the crown is over the word
+      expect(clear(spotFor(400, { x: 370, y: 268, w: 60, h: 20 }, false))).toBe('after') // over: the crown is under it
+      expect(clear(spotFor(400, null))).toBe('after')
+    })
+
+    it('takes the other side, kept clear of the label, where its own side has no room', () => {
+      expect(clear(spotFor(100, right(100)))).toBe('after') // no room before
+      expect(clear(spotFor(760, left(760)))).toBe('before') // no room after
+      expect(clear(spotFor(760, null, false))).toBe('before')
+    })
+  })
+
+  it('puts its words on the side away from the word', async () => {
+    await offer('blaze')
+    const p = picker(m)!
+    const word = screenOf(m.el, 'blaze')
+    const above = boxOf(p, 132, 44).y < word.y
+    expect(p.hasAttribute('caption-above')).toBe(above)
+  })
+
+  // Rule: the picker beside the word hides with the crown.
+  it('offers no picker for no word or the central word, and hides it with the crown for a word not drawn', async () => {
+    await offer('fire')
+    expect(crown(m)).toBeNull()
+    expect(picker(m)).toBeNull()
+    m.el.homeCandidateId = null
+    await m.el.updateComplete
+    expect(picker(m)).toBeNull()
+    m.el.homeCandidateId = 'flame'
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(picker(m)!.classList.contains('shown')).toBe(true) // the twin: a drawn word shows it
+    m.el.hiddenRarities = new Set(['rare']) as never
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(crown(m)!.classList.contains('shown')).toBe(false)
+    expect(picker(m)!.classList.contains('shown')).toBe(false)
+  })
+
+  // Rule: the picker beside the word is not focusable while the graph is locked:
+  // the app passes no reach then, and the picker is not there to focus.
+  it('has nothing to focus while it is given no reach, and comes back when given one', async () => {
+    await offer('blaze', null)
+    expect(crown(m)).not.toBeNull() // reached the state: a word is offered
+    expect(picker(m)).toBeNull()
+    expect(m.el.shadowRoot!.querySelectorAll('[role="radio"]').length).toBe(0)
+    m.el.pickerReach = 1
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(picker(m)!.classList.contains('shown')).toBe(true)
+    m.el.pickerReach = null
+    await m.el.updateComplete
+    expect(picker(m)).toBeNull()
+    m.el.pickerReach = 3 // and again, in the same place as before
+    await m.el.updateComplete
+    m.frames.runUntilIdle()
+    expect(picker(m)!.classList.contains('shown')).toBe(true)
+  })
+
+  // Rule: a ring chosen beside the word asks the app, outside the graph, for that reach.
+  it('lets a ring chosen beside the word ask for its reach outside the graph', async () => {
+    await offer('blaze', 2)
+    await picker(m)!.updateComplete
+    const got: number[] = []
+    const hear = (e: Event) => got.push((e as CustomEvent<{ reach: number }>).detail.reach)
+    document.addEventListener('mf-reach-change', hear)
+    try {
+      rings(m)[2].click()
+      expect(got).toEqual([3])
+    } finally {
+      document.removeEventListener('mf-reach-change', hear)
+    }
   })
 })
 

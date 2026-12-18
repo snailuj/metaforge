@@ -171,7 +171,7 @@ import { createCamera, fitDistance, glideTo, look, move, orbit, resize, setCover
 import { createCoast } from '@/graph/coast'
 import {
   buildFrame, flickerKey, isVisible, motionRate, motionRun, MOTION_QUIET_MS, SPARK_MS,
-  type DrawEdge, type Frame, type FrameFilters, type FrameInput, type GlowMethod,
+  type DrawEdge, type DrawNode, type Frame, type FrameFilters, type FrameInput, type GlowMethod, type LabelBox,
 } from '@/graph/frame'
 import { createLabelMemory, placeLabels } from '@/graph/labels'
 import { createCanvasLayer, type CanvasLayer, type CanvasLayerOptions } from '@/graph/render/canvas2d'
@@ -187,6 +187,9 @@ import { FRAME_BUDGET_MS } from '@/perf/verdict'
 import { loadWasmBytes } from '@/perf/wasm-source'
 import { timingOn } from '@/lib/timing'
 import { getString } from '@/lib/strings'
+import type { Reach } from '@/lib/settings'
+import type { MfReachPicker } from './mf-reach-picker'
+import './mf-reach-picker'
 
 /** What the element needs from the layout (graph/layout.ts). Tests pass a fake. */
 export type GraphLayout = Pick<Layout, 'setGraph' | 'tick' | 'positions' | 'indexOf' | 'releaseHeld' | 'size'> & { holdOnArrival: boolean }
@@ -236,6 +239,46 @@ const GROUP_MARGIN = 14
 const REAIM_SHARE = 0.03
 /** The home button's size, and the space between it and its word, CSS pixels. */
 const HOME_BUTTON = { size: 44, gap: 2 } as const
+/** The reach picker beside it: three 44 px rings, and the space either side of it, CSS pixels. */
+const REACH_PICKER = { width: 3 * 44, height: 44, gap: 2 } as const
+
+/** Where the home button goes for a drawn word, and whether that is over the word. */
+export type HomeSpot = { x: number; y: number; above: boolean; node: DrawNode }
+
+/** Over the word, or under it when its label sits over it. Null when the word is not drawn. */
+function homeSpot(n: DrawNode | undefined, view: { width: number; height: number }): HomeSpot | null {
+  if (!n || n.opacity <= 0 || n.x < 0 || n.x > view.width || n.y < 0 || n.y > view.height) return null
+  const box = n.labelBox
+  const labelOver = !!box && box.y + box.h <= n.y
+  const off = n.radius + HOME_BUTTON.gap
+  const x = Math.round(Math.min(view.width - HOME_BUTTON.size, Math.max(0, n.x - HOME_BUTTON.size / 2)))
+  const y = Math.round(labelOver ? n.y + off : n.y - off - HOME_BUTTON.size)
+  return { x, y, above: !labelOver, node: n }
+}
+
+const overlaps = (x: number, y: number, w: number, h: number, b: LabelBox): boolean =>
+  x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h
+
+/**
+ * The reach picker's place in the home button's row: on the side away from the
+ * word's label (after the button, when the label is over or under the word), or
+ * the other side when that one has no room. Moved further from the word if it
+ * would still cover the label.
+ */
+export function besideHome(spot: HomeSpot, width: number): { x: number; y: number } {
+  const { node: n, above } = spot
+  const label = n.labelBox
+  const after = spot.x + HOME_BUTTON.size + REACH_PICKER.gap
+  const before = spot.x - REACH_PICKER.gap - REACH_PICKER.width
+  const labelAfter = !!label && label.x + label.w / 2 > n.x + 1
+  const fitsAfter = after + REACH_PICKER.width <= width
+  const x = labelAfter ? (before >= 0 || !fitsAfter ? before : after) : (fitsAfter || before < 0 ? after : before)
+  let y = spot.y
+  if (label && overlaps(x, y, REACH_PICKER.width, REACH_PICKER.height, label)) {
+    y = above ? label.y - REACH_PICKER.gap - REACH_PICKER.height : label.y + label.h + REACH_PICKER.gap
+  }
+  return { x: Math.round(x), y: Math.round(y) }
+}
 
 /** What a guided move keeps in view: every shown word round one word, or a named group. */
 type Framing = { kind: 'word'; id: string } | { kind: 'words'; ids: readonly string[] }
@@ -334,6 +377,17 @@ export class MfForceGraph extends LitElement {
     .make-home.shown {
       visibility: visible;
     }
+    /* Moved by the frame loop in canvas pixels, which run left to right, so it is
+       anchored at the left; inside, the rings follow the page's direction. */
+    .reach-beside {
+      position: absolute;
+      inset-block-start: 0;
+      left: 0;
+      visibility: hidden;
+    }
+    .reach-beside.shown {
+      visibility: visible;
+    }
     .make-home span {
       display: grid;
       place-items: center;
@@ -392,6 +446,9 @@ export class MfForceGraph extends LitElement {
   @property({ attribute: false }) cover: { top: number; bottom: number } | null = null
   /** The word offered as the next home (the last one clicked): it wears the home button. */
   @property({ attribute: false }) homeCandidateId: string | null = null
+  /** The reach shown by the picker beside the home button. Null shows no picker: the
+   *  app passes null while the graph is locked for loading, so it is not there to focus. */
+  @property({ attribute: false }) pickerReach: Reach | null = null
 
   /** Set before the element connects; read once, when it first renders. */
   deps: Partial<CanvasGraphDeps> = {}
@@ -443,6 +500,8 @@ export class MfForceGraph extends LitElement {
   private playerMoved = false
   private homeButton: HTMLButtonElement | null = null
   private homeShownAt = ''
+  private reachPicker: MfReachPicker | null = null
+  private pickerShownAt = ''
   /** Distance of the last framing flight: how deep the player works, for drag speeds. */
   private focusDepth = 150
   /** The first framing distance: where ghosts are faintest (ghost-fade.ts). */
@@ -653,6 +712,8 @@ export class MfForceGraph extends LitElement {
     this.lookOwed.clear()
     this.homeButton = null
     this.homeShownAt = ''
+    this.reachPicker = null
+    this.pickerShownAt = ''
   }
 
   /** The graph cannot run. The caller shows why; only a reload can help. */
@@ -714,11 +775,7 @@ export class MfForceGraph extends LitElement {
     }
     // After the feed above, so the last arrival's warm-up still ran held.
     if (changed.has('loading') && !this.loading) this.layout?.releaseHeld('loading finished')
-    const button = this.renderRoot.querySelector<HTMLButtonElement>('.make-home')
-    if (button !== this.homeButton) {
-      this.homeButton = button
-      this.homeShownAt = ''
-    }
+    this.findHomeControls()
     this.hoverDirty = true
     this.requestDraw()
   }
@@ -1437,31 +1494,50 @@ export class MfForceGraph extends LitElement {
     return input
   }
 
+  /** Pick up the home button and the reach picker after a render made or removed them. */
+  private findHomeControls(): void {
+    const button = this.renderRoot.querySelector<HTMLButtonElement>('.make-home')
+    if (button !== this.homeButton) {
+      this.homeButton = button
+      this.homeShownAt = ''
+    }
+    const picker = this.renderRoot.querySelector<MfReachPicker>('.reach-beside')
+    if (picker !== this.reachPicker) {
+      this.reachPicker = picker
+      this.pickerShownAt = ''
+    }
+  }
+
   /**
-   * Put the home button by the candidate word as this frame drew it: over the
-   * word, or under it when its label sits over it. Hidden when the word is not
-   * drawn. Writes a style only when the place changed, so a still graph writes none.
+   * Put the home button by the candidate word as this frame drew it (homeSpot),
+   * and the reach picker beside it (besideHome). Both hide when the word is not
+   * drawn. Writes a style only when a place changed, so a still graph writes none.
    */
   private placeHomeButton(frame: Frame): void {
-    const button = this.homeButton
-    if (!button) return
     const id = this.homeCandidateId
-    let at = ''
-    if (id !== null) {
-      const n = frame.nodes.find(d => d.id === id)
-      if (n && n.opacity > 0 && n.x >= 0 && n.x <= this.camera.width && n.y >= 0 && n.y <= this.camera.height) {
-        const box = n.labelBox
-        const labelOver = !!box && box.y + box.h <= n.y
-        const off = n.radius + HOME_BUTTON.gap
-        const x = Math.round(Math.min(this.camera.width - HOME_BUTTON.size, Math.max(0, n.x - HOME_BUTTON.size / 2)))
-        const y = Math.round(labelOver ? n.y + off : n.y - off - HOME_BUTTON.size)
-        at = `translate(${x}px, ${y}px)`
-      }
+    const spot = id === null ? null : homeSpot(frame.nodes.find(d => d.id === id), this.camera)
+    const button = this.homeButton
+    const at = spot ? `translate(${spot.x}px, ${spot.y}px)` : ''
+    if (button && at !== this.homeShownAt) {
+      this.homeShownAt = at
+      button.classList.toggle('shown', at !== '')
+      if (at) button.style.transform = at
     }
-    if (at === this.homeShownAt) return
-    this.homeShownAt = at
-    button.classList.toggle('shown', at !== '')
-    if (at) button.style.transform = at
+    this.placeReachPicker(spot)
+  }
+
+  /** The picker's words go on the side of it away from the word. */
+  private placeReachPicker(spot: HomeSpot | null): void {
+    const picker = this.reachPicker
+    if (!picker) return
+    const place = spot ? besideHome(spot, this.camera.width) : null
+    const at = place ? `translate(${place.x}px, ${place.y}px)` : ''
+    const key = `${at}|${spot?.above}`
+    if (key === this.pickerShownAt) return
+    this.pickerShownAt = key
+    picker.classList.toggle('shown', at !== '')
+    if (at) picker.style.transform = at
+    picker.captionAbove = spot?.above ?? false
   }
 
   /** Re-read the ghosts' fades only when the camera or the layout moved. */
@@ -1531,6 +1607,9 @@ export class MfForceGraph extends LitElement {
         ? html`<button class="make-home" type="button" title=${offer} aria-label=${offer} @click=${this.onMakeHome}>
             <span><svg aria-hidden="true" viewBox="0 0 20 14" width="18" height="13"><path d="M2 12.5V3.5l4 4 4-6 4 6 4-4v9z" /></svg></span>
           </button>`
+        : nothing}
+      ${offer && this.pickerReach !== null
+        ? html`<mf-reach-picker class="reach-beside" plate .reach=${this.pickerReach}></mf-reach-picker>`
         : nothing}
     `
   }

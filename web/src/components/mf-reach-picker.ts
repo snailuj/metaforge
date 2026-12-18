@@ -48,6 +48,21 @@ export class MfReachPicker extends LitElement {
     .rings {
       display: flex;
     }
+    /* Over the graph the rings sit on a plate as tall as the home button's disc. */
+    :host([plate]) .rings {
+      position: relative;
+      isolation: isolate;
+    }
+    :host([plate]) .rings::before {
+      content: '';
+      position: absolute;
+      inset-block: 6px;
+      inset-inline: 0;
+      z-index: -1;
+      border: 1px solid var(--colour-accent-gold-dim);
+      border-radius: 999px;
+      background: var(--colour-panel-deep);
+    }
     .ring {
       position: static;
       display: grid;
