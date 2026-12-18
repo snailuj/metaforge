@@ -2322,6 +2322,13 @@ describe('MfApp reach', () => {
       expect(waves()[2]).toEqual(huge.slice(2 * MAX_LOOKUP_WORDS))
     })
 
+    it('does not hold a new search behind requests still in flight for the old one', async () => {
+      vi.mocked(lookupWord).mockImplementation(w => w === 'water' ? Promise.resolve(syn('water', ['aqua'])) : lookup(w))
+      await search(el, 'water')
+      await flush()
+      expect(waves().at(-1)).toEqual(['aqua'])
+    })
+
     it('starts no further request once the reach drops, and both in flight still merge', async () => {
       el.setReach(1)
       pending.forEach(p => p.go())
