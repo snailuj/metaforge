@@ -1,0 +1,190 @@
+import { LitElement, html, svg, css, nothing } from 'lit'
+import { customElement, property } from 'lit/decorators.js'
+import { getString } from '@/lib/strings'
+import type { Reach } from '@/lib/settings'
+
+// How far a search or a clicked word reaches: a dot (the word) and three rings
+// spreading out from it, lit out to the current reach. Each ring is its own
+// 44 px button in a radio group. The picker only asks: it emits mf-reach-change
+// and shows whatever reach its owner passes back. The state machine and the
+// UX floor record are in docs/designs/reach-picker.md.
+
+/** Each ring's level, its name (a literal id, so the strings audit can read it), and its mark in a 44 px box. */
+const RINGS: ReadonlyArray<{ reach: Reach; name: () => string; arc: string; beadX: number }> = [
+  // A whole ring round the dot: the word's own close words.
+  { reach: 1, name: () => getString('reach-close'), arc: 'M22 14a8 8 0 1 1 0 16a8 8 0 1 1 0 -16', beadX: 30 },
+  // Wider arcs further out, as ripples spread from where a stone went in.
+  { reach: 2, name: () => getString('reach-neighbours'), arc: 'M16 11A13.1 13.1 0 0 1 16 33', beadX: 22 },
+  { reach: 3, name: () => getString('reach-further'), arc: 'M15.5 8A18.3 18.3 0 0 1 15.5 36', beadX: 22 },
+]
+
+@customElement('mf-reach-picker')
+export class MfReachPicker extends LitElement {
+  static styles = css`
+    :host {
+      display: inline-block;
+      position: relative;
+      flex: none;
+    }
+    .rings {
+      display: flex;
+    }
+    .ring {
+      position: static;
+      display: grid;
+      place-items: center;
+      inline-size: 44px;
+      block-size: 44px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: none;
+      color: var(--colour-accent-gold);
+      cursor: pointer;
+    }
+    .ring:focus-visible {
+      outline: 2px solid var(--colour-accent-gold);
+      outline-offset: -5px;
+    }
+    svg {
+      display: block;
+      overflow: visible;
+    }
+    .arc {
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      /* Unlit: a thin dotted ring, so a lit ring differs in shape as well as colour. */
+      stroke-width: 1.3;
+      stroke-dasharray: 0.5 3.2;
+    }
+    .lit .arc {
+      stroke-width: 2;
+      stroke-dasharray: none;
+    }
+    .dot {
+      fill: currentColor;
+    }
+    .bead {
+      fill: currentColor;
+      stroke: var(--colour-bg-primary);
+      stroke-width: 1.5;
+      visibility: hidden;
+    }
+    [aria-checked='true'] .bead {
+      visibility: visible;
+    }
+    /* Words: the question and the ring's name, under the rings (or over them,
+       where the owner asks), while a ring is hovered, keyboard-focused, or just chosen. */
+    .caption {
+      position: absolute;
+      inset-block-start: calc(100% + var(--space-xs, 0.25rem));
+      inset-inline-end: 0;
+      display: none;
+      padding-block: var(--space-xs, 0.25rem);
+      padding-inline: var(--space-sm, 0.5rem);
+      border: var(--hud-border);
+      border-radius: var(--hud-radius, 4px);
+      background: var(--colour-panel-deep);
+      text-align: end;
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 1;
+    }
+    :host([caption-above]) .caption {
+      inset-block-start: auto;
+      inset-block-end: calc(100% + var(--space-xs, 0.25rem));
+    }
+    .caption-label {
+      display: block;
+      color: var(--colour-text-secondary);
+      font-family: var(--font-heading, serif);
+      font-size: 0.75rem;
+      letter-spacing: 0.04em;
+    }
+    .caption-name {
+      display: block;
+      color: var(--colour-text-primary);
+      font-family: var(--font-body, serif);
+      font-style: italic;
+      font-size: 1rem;
+    }
+    .ring:focus-visible .caption {
+      display: block;
+    }
+    @media (hover: hover) {
+      .ring:hover .caption {
+        display: block;
+      }
+      /* The hovered ring's words win over a focused ring's. */
+      .rings:hover .ring:not(:hover) .caption {
+        display: none;
+      }
+      /* Preview: the rings out to the hovered one show solid, the rest fade back. */
+      .ring:hover .arc,
+      .rings:has(.ring:nth-child(2):hover) .ring:nth-child(1) .arc,
+      .rings:has(.ring:nth-child(3):hover) .ring:nth-child(-n + 2) .arc {
+        stroke-dasharray: none;
+      }
+      .rings:has(.ring:nth-child(1):hover) .ring:nth-child(n + 2),
+      .rings:has(.ring:nth-child(2):hover) .ring:nth-child(3) {
+        opacity: 0.45;
+      }
+      .ring:hover {
+        background: radial-gradient(circle, color-mix(in srgb, var(--colour-accent-gold) 16%, transparent) 0 15px, transparent 16px);
+      }
+    }
+    :host(:dir(rtl)) svg {
+      transform: scaleX(-1);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .ring {
+        transition: opacity 160ms ease;
+      }
+      .arc {
+        transition: stroke-width 160ms ease;
+      }
+    }
+  `
+
+  /** The reach the owner holds; the picker shows it and never changes it itself. */
+  @property({ type: Number }) reach: Reach = 2
+  /** Put the words over the rings rather than under them (beside a word on the graph, away from it). */
+  @property({ type: Boolean, reflect: true, attribute: 'caption-above' }) captionAbove = false
+
+  private renderRing(ring: (typeof RINGS)[number]) {
+    const current = ring.reach === this.reach
+    const name = ring.name()
+    return html`
+      <button
+        type="button"
+        class="ring ${ring.reach <= this.reach ? 'lit' : ''}"
+        role="radio"
+        data-reach=${ring.reach}
+        aria-checked=${current ? 'true' : 'false'}
+        aria-label=${name}
+        tabindex=${current ? 0 : -1}
+      >
+        <svg aria-hidden="true" viewBox="0 0 44 44" width="44" height="44">
+          ${ring.reach === 1 ? svg`<circle class="dot" cx="22" cy="22" r="3.2" />` : nothing}
+          <path class="arc" d=${ring.arc} />
+          <circle class="bead" cx=${ring.beadX} cy="22" r="2.8" />
+        </svg>
+        <span class="caption" aria-hidden="true">
+          <span class="caption-label">${getString('reach-label')}</span>
+          <span class="caption-name">${name}</span>
+        </span>
+      </button>
+    `
+  }
+
+  render() {
+    return html`<div class="rings" role="radiogroup" aria-label=${getString('reach-label')}>${RINGS.map(r => this.renderRing(r))}</div>`
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'mf-reach-picker': MfReachPicker
+  }
+}
