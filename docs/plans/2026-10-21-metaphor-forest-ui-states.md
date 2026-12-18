@@ -25,8 +25,8 @@ Rulings quoted verbatim. The tables fill the cells around them and do not overri
 | Part | Where |
 |---|---|
 | The whole state machine, as a pure reducer | `web/src/forest/state.ts:72` (`reduceForest`), `:68` (`litTarget`) |
-| Effects: start, abort, recompose, lit set | `web/src/components/mf-app.ts:577` (`dispatchForest`), `:602` (`runForest`), `:630` (`recomposeGraph`) |
-| Soft lookup | `web/src/components/mf-app.ts:1073`, 404 branch `:1093`; forest double-click `:544` |
+| Effects: start, abort, recompose, lit set | `web/src/components/mf-app.ts:581` (`dispatchForest`), `:602` (`runForest`), `:630` (`recomposeGraph`) |
+| Soft lookup | `web/src/components/mf-app.ts:1077`, 404 branch `:1093`; forest double-click `:544` |
 | Client and error mapping | `web/src/api/client.ts:94` (`fetchForest`), `:74` (status kinds), `:127` (body shape check) |
 | Transform, overlay, lit paths, depth force | `web/src/graph/forest.ts:51`, `:104`, `:143`, `:173` |
 | Graph rendering and gestures | `web/src/components/mf-force-graph.ts:339` onward (forest accessors), `:409` (hover, touch guard), `:685` (background click), `:738` (forest-node click) |
