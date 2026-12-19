@@ -1,0 +1,465 @@
+[
+  {
+    "name": "glm-5.2-off",
+    "path": "data-pipeline/output/bakeoff/glm-5.2-off.jsonl",
+    "wall_clock_s": 420.2,
+    "metrics": {
+      "chains": 148,
+      "topics": 15,
+      "vehicles_per_topic": 9.87,
+      "distinct_vehicles": 130,
+      "vehicle_diversity": 0.878,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 4.65,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "cartography",
+          3
+        ],
+        [
+          "loom",
+          3
+        ],
+        [
+          "scaffolding",
+          3
+        ],
+        [
+          "taxonomy",
+          2
+        ],
+        [
+          "clockwork",
+          2
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.932
+  },
+  {
+    "name": "deepseek-v4-pro-off",
+    "path": "data-pipeline/output/bakeoff/deepseek-v4-pro-off.jsonl",
+    "wall_clock_s": 555.1,
+    "metrics": {
+      "chains": 144,
+      "topics": 15,
+      "vehicles_per_topic": 9.6,
+      "distinct_vehicles": 126,
+      "vehicle_diversity": 0.875,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 4.5,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "fermentation",
+          4
+        ],
+        [
+          "seed",
+          3
+        ],
+        [
+          "forge",
+          3
+        ],
+        [
+          "loom",
+          2
+        ],
+        [
+          "scaffolding",
+          2
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.826
+  },
+  {
+    "name": "glm-5.2-on",
+    "path": "data-pipeline/output/bakeoff/glm-5.2-on.jsonl",
+    "wall_clock_s": 1230.3,
+    "metrics": {
+      "chains": 148,
+      "topics": 15,
+      "vehicles_per_topic": 9.87,
+      "distinct_vehicles": 118,
+      "vehicle_diversity": 0.797,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 4.29,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "loom",
+          6
+        ],
+        [
+          "crucible",
+          5
+        ],
+        [
+          "forge",
+          3
+        ],
+        [
+          "ecosystem",
+          2
+        ],
+        [
+          "battery",
+          2
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.897
+  },
+  {
+    "name": "kimi-k2.6-off",
+    "path": "data-pipeline/output/bakeoff/kimi-k2.6-off.jsonl",
+    "wall_clock_s": 468.1,
+    "metrics": {
+      "chains": 146,
+      "topics": 15,
+      "vehicles_per_topic": 9.73,
+      "distinct_vehicles": 128,
+      "vehicle_diversity": 0.877,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 3.85,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "tide",
+          4
+        ],
+        [
+          "palimpsest",
+          4
+        ],
+        [
+          "cathedral",
+          4
+        ],
+        [
+          "loom",
+          4
+        ],
+        [
+          "sediment",
+          3
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.862
+  },
+  {
+    "name": "deepseek-v4-pro-on",
+    "path": "data-pipeline/output/bakeoff/deepseek-v4-pro-on.jsonl",
+    "wall_clock_s": 1779.4,
+    "metrics": {
+      "chains": 139,
+      "topics": 14,
+      "vehicles_per_topic": 9.93,
+      "distinct_vehicles": 118,
+      "vehicle_diversity": 0.849,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 4.47,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "anchor",
+          4
+        ],
+        [
+          "garden",
+          3
+        ],
+        [
+          "compost",
+          3
+        ],
+        [
+          "fermentation",
+          3
+        ],
+        [
+          "tapestry",
+          2
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.866
+  },
+  {
+    "name": "deepseek-v4-flash-off",
+    "path": "data-pipeline/output/bakeoff/deepseek-v4-flash-off.jsonl",
+    "wall_clock_s": 324.1,
+    "metrics": {
+      "chains": 144,
+      "topics": 15,
+      "vehicles_per_topic": 9.6,
+      "distinct_vehicles": 131,
+      "vehicle_diversity": 0.91,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 3.6,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "seed",
+          3
+        ],
+        [
+          "bridge",
+          2
+        ],
+        [
+          "weir",
+          2
+        ],
+        [
+          "ligature",
+          2
+        ],
+        [
+          "sieve",
+          2
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.891
+  },
+  {
+    "name": "deepseek-v4-flash-on",
+    "path": "data-pipeline/output/bakeoff/deepseek-v4-flash-on.jsonl",
+    "wall_clock_s": 1011.3,
+    "metrics": {
+      "chains": 150,
+      "topics": 15,
+      "vehicles_per_topic": 10.0,
+      "distinct_vehicles": 120,
+      "vehicle_diversity": 0.8,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 3.62,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "forge",
+          5
+        ],
+        [
+          "crucible",
+          4
+        ],
+        [
+          "bridge",
+          3
+        ],
+        [
+          "garden",
+          3
+        ],
+        [
+          "tide",
+          3
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.827
+  },
+  {
+    "name": "qwen3.7-plus-off",
+    "path": "data-pipeline/output/bakeoff/qwen3.7-plus-off.jsonl",
+    "wall_clock_s": 816.2,
+    "metrics": {
+      "chains": 150,
+      "topics": 15,
+      "vehicles_per_topic": 10.0,
+      "distinct_vehicles": 124,
+      "vehicle_diversity": 0.827,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 4.73,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "loom",
+          4
+        ],
+        [
+          "current",
+          4
+        ],
+        [
+          "lens",
+          4
+        ],
+        [
+          "forge",
+          3
+        ],
+        [
+          "engine",
+          3
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.896
+  },
+  {
+    "name": "qwen3.7-plus-on",
+    "path": "data-pipeline/output/bakeoff/qwen3.7-plus-on.jsonl",
+    "wall_clock_s": 3696.0,
+    "metrics": {
+      "chains": 144,
+      "topics": 15,
+      "vehicles_per_topic": 9.6,
+      "distinct_vehicles": 105,
+      "vehicle_diversity": 0.729,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 4.01,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "ballast",
+          7
+        ],
+        [
+          "crucible",
+          6
+        ],
+        [
+          "mycelium",
+          4
+        ],
+        [
+          "loom",
+          4
+        ],
+        [
+          "metronome",
+          4
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.883
+  },
+  {
+    "name": "minimax-m3-off",
+    "path": "data-pipeline/output/bakeoff/minimax-m3-off.jsonl",
+    "wall_clock_s": 1704.2,
+    "metrics": {
+      "chains": 0,
+      "topics": 0,
+      "vehicles_per_topic": 0,
+      "distinct_vehicles": 0,
+      "vehicle_diversity": 0,
+      "gloss_coverage": 0,
+      "mean_chain_len": 0,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0
+    },
+    "gloss_accuracy": 0.0
+  },
+  {
+    "name": "kimi-k2.6-on",
+    "path": "data-pipeline/output/bakeoff/kimi-k2.6-on.jsonl",
+    "wall_clock_s": 7461.5,
+    "metrics": {
+      "chains": 134,
+      "topics": 14,
+      "vehicles_per_topic": 9.57,
+      "distinct_vehicles": 99,
+      "vehicle_diversity": 0.739,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 3.9,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "loom",
+          6
+        ],
+        [
+          "crucible",
+          5
+        ],
+        [
+          "palimpsest",
+          4
+        ],
+        [
+          "whetstone",
+          3
+        ],
+        [
+          "spore",
+          3
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.879
+  },
+  {
+    "name": "minimax-m3-on",
+    "path": "data-pipeline/output/bakeoff/minimax-m3-on.jsonl",
+    "wall_clock_s": 10380.4,
+    "metrics": {
+      "chains": 0,
+      "topics": 0,
+      "vehicles_per_topic": 0,
+      "distinct_vehicles": 0,
+      "vehicle_diversity": 0,
+      "gloss_coverage": 0,
+      "mean_chain_len": 0,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0
+    },
+    "gloss_accuracy": 0.0
+  },
+  {
+    "name": "claude",
+    "path": "data-pipeline/output/bakeoff/claude.jsonl",
+    "wall_clock_s": "-",
+    "metrics": {
+      "chains": 147,
+      "topics": 15,
+      "vehicles_per_topic": 9.8,
+      "distinct_vehicles": 132,
+      "vehicle_diversity": 0.898,
+      "gloss_coverage": 1.0,
+      "mean_chain_len": 3.9,
+      "self_metaphor": 0,
+      "zero_gloss_chains": 0,
+      "top_vehicles": [
+        [
+          "weaving",
+          2
+        ],
+        [
+          "climbing",
+          2
+        ],
+        [
+          "taxonomy",
+          2
+        ],
+        [
+          "calibration",
+          2
+        ],
+        [
+          "cartography",
+          2
+        ]
+      ]
+    },
+    "gloss_accuracy": 0.887
+  }
+]

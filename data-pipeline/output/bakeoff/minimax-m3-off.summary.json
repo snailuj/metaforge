@@ -1,0 +1,11 @@
+{
+  "topics_processed": 15,
+  "chains_written": 0,
+  "batches": 2,
+  "est_cost_usd": 3.78,
+  "paused": false,
+  "pause_reason": null,
+  "reset_text": null,
+  "reset_hour": null,
+  "reset_minute": null
+}

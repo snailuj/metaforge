@@ -1,0 +1,605 @@
+{
+ "n": 100,
+ "topics": [
+  {
+   "word": "game",
+   "topic_synset_id": "10142",
+   "gloss": "a contest with rules to determine a winner",
+   "semcor_tagged": null
+  },
+  {
+   "word": "history",
+   "topic_synset_id": "103633",
+   "gloss": "the aggregate of past events",
+   "semcor_tagged": null
+  },
+  {
+   "word": "morning",
+   "topic_synset_id": "103845",
+   "gloss": "the time period between dawn and noon",
+   "semcor_tagged": null
+  },
+  {
+   "word": "evening",
+   "topic_synset_id": "103853",
+   "gloss": "the latter part of the day (the period of decreasing daylight from late afternoon until nightfall)",
+   "semcor_tagged": null
+  },
+  {
+   "word": "night",
+   "topic_synset_id": "103856",
+   "gloss": "the time after sunset and before sunrise while it is dark outside",
+   "semcor_tagged": null
+  },
+  {
+   "word": "year",
+   "topic_synset_id": "104052",
+   "gloss": "a period of time containing 365 (or 366) days",
+   "semcor_tagged": null
+  },
+  {
+   "word": "century",
+   "topic_synset_id": "104060",
+   "gloss": "a period of 100 years",
+   "semcor_tagged": null
+  },
+  {
+   "word": "moment",
+   "topic_synset_id": "104282",
+   "gloss": "a particular point in time",
+   "semcor_tagged": null
+  },
+  {
+   "word": "rate",
+   "topic_synset_id": "104502",
+   "gloss": "a magnitude or frequency relative to a time unit",
+   "semcor_tagged": null
+  },
+  {
+   "word": "care",
+   "topic_synset_id": "13778",
+   "gloss": "the work of providing treatment for or attending to someone or something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "treatment",
+   "topic_synset_id": "13826",
+   "gloss": "care provided to improve a situation (especially medical procedures or applications that are intended to relieve illness or injury)",
+   "semcor_tagged": null
+  },
+  {
+   "word": "education",
+   "topic_synset_id": "17189",
+   "gloss": "the activities of educating or instructing; activities that impart knowledge or skill",
+   "semcor_tagged": null
+  },
+  {
+   "word": "course",
+   "topic_synset_id": "17205",
+   "gloss": "education imparted in a series of lessons or meetings",
+   "semcor_tagged": null
+  },
+  {
+   "word": "training",
+   "topic_synset_id": "17360",
+   "gloss": "activity leading to skilled behavior",
+   "semcor_tagged": null
+  },
+  {
+   "word": "production",
+   "topic_synset_id": "17649",
+   "gloss": "the act or process of producing something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "use",
+   "topic_synset_id": "18175",
+   "gloss": "the act of using",
+   "semcor_tagged": null
+  },
+  {
+   "word": "technology",
+   "topic_synset_id": "18212",
+   "gloss": "the application of the knowledge and usage of tools (such as machines or utensils) and techniques to control one's environment",
+   "semcor_tagged": null
+  },
+  {
+   "word": "charge",
+   "topic_synset_id": "18563",
+   "gloss": "an impetuous rush toward someone or something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "process",
+   "topic_synset_id": "19321",
+   "gloss": "a particular course of action intended to achieve a result",
+   "semcor_tagged": null
+  },
+  {
+   "word": "investment",
+   "topic_synset_id": "20544",
+   "gloss": "the act of investing; laying out money or capital in an enterprise with the expectation of profit",
+   "semcor_tagged": null
+  },
+  {
+   "word": "management",
+   "topic_synset_id": "21082",
+   "gloss": "the act of managing something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "support",
+   "topic_synset_id": "22368",
+   "gloss": "the activity of providing for or maintaining by supplying with money or necessities",
+   "semcor_tagged": null
+  },
+  {
+   "word": "food",
+   "topic_synset_id": "328",
+   "gloss": "any substance that can be metabolized by an animal to give energy and build tissue",
+   "semcor_tagged": null
+  },
+  {
+   "word": "feeling",
+   "topic_synset_id": "412",
+   "gloss": "the experiencing of affective and emotional states",
+   "semcor_tagged": null
+  },
+  {
+   "word": "bed",
+   "topic_synset_id": "45267",
+   "gloss": "a piece of furniture that provides a place to sleep",
+   "semcor_tagged": null
+  },
+  {
+   "word": "cell",
+   "topic_synset_id": "47406",
+   "gloss": "any small compartment",
+   "semcor_tagged": null
+  },
+  {
+   "word": "cup",
+   "topic_synset_id": "49335",
+   "gloss": "a small open container usually used for drinking; usually has a handle",
+   "semcor_tagged": null
+  },
+  {
+   "word": "floor",
+   "topic_synset_id": "50690",
+   "gloss": "the inside lower horizontal surface (as of a room, hallway, tent, or other structure)",
+   "semcor_tagged": null
+  },
+  {
+   "word": "product",
+   "topic_synset_id": "52948",
+   "gloss": "items for sale to the individual consumer",
+   "semcor_tagged": null
+  },
+  {
+   "word": "office",
+   "topic_synset_id": "53478",
+   "gloss": "place of business where professional or clerical duties are performed",
+   "semcor_tagged": null
+  },
+  {
+   "word": "picture",
+   "topic_synset_id": "54019",
+   "gloss": "a visual representation (of an object or scene or person or abstraction) produced on a surface",
+   "semcor_tagged": null
+  },
+  {
+   "word": "plant",
+   "topic_synset_id": "54172",
+   "gloss": "buildings for carrying on industrial labor",
+   "semcor_tagged": null
+  },
+  {
+   "word": "sound",
+   "topic_synset_id": "59897",
+   "gloss": "the particular auditory effect produced by a given cause",
+   "semcor_tagged": null
+  },
+  {
+   "word": "voice",
+   "topic_synset_id": "59901",
+   "gloss": "the distinctive quality or pitch or condition of a person's speech",
+   "semcor_tagged": null
+  },
+  {
+   "word": "number",
+   "topic_synset_id": "60623",
+   "gloss": "the property possessed by a sum or total or indefinite quantity of units or individuals",
+   "semcor_tagged": null
+  },
+  {
+   "word": "range",
+   "topic_synset_id": "60641",
+   "gloss": "an area in which something acts or operates or has power or control:",
+   "semcor_tagged": null
+  },
+  {
+   "word": "control",
+   "topic_synset_id": "60995",
+   "gloss": "power to direct or determine",
+   "semcor_tagged": null
+  },
+  {
+   "word": "hair",
+   "topic_synset_id": "61286",
+   "gloss": "a covering for the body (or parts of it) consisting of a dense growth of threadlike structures (as on the human head); helps to prevent heat loss",
+   "semcor_tagged": null
+  },
+  {
+   "word": "eye",
+   "topic_synset_id": "61586",
+   "gloss": "the organ of sight",
+   "semcor_tagged": null
+  },
+  {
+   "word": "head",
+   "topic_synset_id": "62743",
+   "gloss": "the upper part of the human body or the front part of the body in animals; contains the face and brains",
+   "semcor_tagged": null
+  },
+  {
+   "word": "leg",
+   "topic_synset_id": "62855",
+   "gloss": "a human limb; commonly used to refer to a whole limb but technically only the part of the limb between the knee and ankle",
+   "semcor_tagged": null
+  },
+  {
+   "word": "arm",
+   "topic_synset_id": "62868",
+   "gloss": "a human limb; technically the part of the superior limb between the shoulder and the elbow but commonly used to refer to the whole superior limb",
+   "semcor_tagged": null
+  },
+  {
+   "word": "face",
+   "topic_synset_id": "63063",
+   "gloss": "the front of the human head from the forehead to the chin and ear to ear",
+   "semcor_tagged": null
+  },
+  {
+   "word": "mind",
+   "topic_synset_id": "63116",
+   "gloss": "that which is responsible for one's thoughts, feelings, and conscious brain functions; the seat of the faculty of reason",
+   "semcor_tagged": null
+  },
+  {
+   "word": "sense",
+   "topic_synset_id": "63470",
+   "gloss": "a general conscious awareness",
+   "semcor_tagged": null
+  },
+  {
+   "word": "example",
+   "topic_synset_id": "64189",
+   "gloss": "an item of information that is typical of a class or group",
+   "semcor_tagged": null
+  },
+  {
+   "word": "evidence",
+   "topic_synset_id": "64206",
+   "gloss": "your basis for belief or disbelief; knowledge on which to base belief",
+   "semcor_tagged": null
+  },
+  {
+   "word": "feature",
+   "topic_synset_id": "64335",
+   "gloss": "a prominent attribute or aspect of something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "value",
+   "topic_synset_id": "64367",
+   "gloss": "a numerical quantity measured or assigned or computed",
+   "semcor_tagged": null
+  },
+  {
+   "word": "model",
+   "topic_synset_id": "64521",
+   "gloss": "a hypothetical description of a complex entity or process",
+   "semcor_tagged": null
+  },
+  {
+   "word": "scheme",
+   "topic_synset_id": "64592",
+   "gloss": "an elaborate and systematic plan of action",
+   "semcor_tagged": null
+  },
+  {
+   "word": "heart",
+   "topic_synset_id": "64659",
+   "gloss": "the locus of feelings and intuitions",
+   "semcor_tagged": null
+  },
+  {
+   "word": "theory",
+   "topic_synset_id": "65016",
+   "gloss": "a well-substantiated explanation of some aspect of the natural world; an organized system of accepted knowledge that applies in a variety of circumstances to explain a specific set of phenomena",
+   "semcor_tagged": null
+  },
+  {
+   "word": "name",
+   "topic_synset_id": "66488",
+   "gloss": "a language unit by which a person or thing is known",
+   "semcor_tagged": null
+  },
+  {
+   "word": "title",
+   "topic_synset_id": "66559",
+   "gloss": "a heading that names a statute or legislative bill; may give a brief summary of the matters it deals with",
+   "semcor_tagged": null
+  },
+  {
+   "word": "subject",
+   "topic_synset_id": "67721",
+   "gloss": "the subject matter of a conversation or discussion",
+   "semcor_tagged": null
+  },
+  {
+   "word": "letter",
+   "topic_synset_id": "67865",
+   "gloss": "a written message addressed to a person or organization",
+   "semcor_tagged": null
+  },
+  {
+   "word": "information",
+   "topic_synset_id": "67926",
+   "gloss": "a message received and understood",
+   "semcor_tagged": null
+  },
+  {
+   "word": "record",
+   "topic_synset_id": "67985",
+   "gloss": "anything (such as a document or a phonograph record or a photograph) providing permanent evidence of or information about past events",
+   "semcor_tagged": null
+  },
+  {
+   "word": "agreement",
+   "topic_synset_id": "68633",
+   "gloss": "the statement (oral or written) of an exchange of promises",
+   "semcor_tagged": null
+  },
+  {
+   "word": "figure",
+   "topic_synset_id": "69981",
+   "gloss": "a diagram or picture illustrating textual material",
+   "semcor_tagged": null
+  },
+  {
+   "word": "discussion",
+   "topic_synset_id": "70713",
+   "gloss": "an extended communication (often interactive) dealing with some particular topic",
+   "semcor_tagged": null
+  },
+  {
+   "word": "proposal",
+   "topic_synset_id": "70828",
+   "gloss": "something proposed (such as a plan or assumption)",
+   "semcor_tagged": null
+  },
+  {
+   "word": "question",
+   "topic_synset_id": "70994",
+   "gloss": "an instance of questioning",
+   "semcor_tagged": null
+  },
+  {
+   "word": "case",
+   "topic_synset_id": "71622",
+   "gloss": "an occurrence of something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "time",
+   "topic_synset_id": "71625",
+   "gloss": "an instance or single occasion for some event",
+   "semcor_tagged": null
+  },
+  {
+   "word": "factor",
+   "topic_synset_id": "71717",
+   "gloss": "anything that contributes causally to a result",
+   "semcor_tagged": null
+  },
+  {
+   "word": "love",
+   "topic_synset_id": "72913",
+   "gloss": "a strong positive emotion of regard and affection",
+   "semcor_tagged": null
+  },
+  {
+   "word": "government",
+   "topic_synset_id": "75921",
+   "gloss": "the organization that is the governing authority of a political unit",
+   "semcor_tagged": null
+  },
+  {
+   "word": "family",
+   "topic_synset_id": "76076",
+   "gloss": "a social unit living together",
+   "semcor_tagged": null
+  },
+  {
+   "word": "country",
+   "topic_synset_id": "76483",
+   "gloss": "a politically organized body of people under a single government",
+   "semcor_tagged": null
+  },
+  {
+   "word": "population",
+   "topic_synset_id": "76530",
+   "gloss": "the people who inhabit a territory or state",
+   "semcor_tagged": null
+  },
+  {
+   "word": "labour",
+   "topic_synset_id": "76534",
+   "gloss": "a social class comprising those who do manual labor or work for wages",
+   "semcor_tagged": null
+  },
+  {
+   "word": "college",
+   "topic_synset_id": "77040",
+   "gloss": "the body of faculty and students of a college",
+   "semcor_tagged": null
+  },
+  {
+   "word": "council",
+   "topic_synset_id": "77207",
+   "gloss": "a body serving in an administrative capacity",
+   "semcor_tagged": null
+  },
+  {
+   "word": "court",
+   "topic_synset_id": "77301",
+   "gloss": "an assembly (including one or more judges) to conduct judicial business",
+   "semcor_tagged": null
+  },
+  {
+   "word": "staff",
+   "topic_synset_id": "77865",
+   "gloss": "personnel who assist their superior in carrying out an assigned task",
+   "semcor_tagged": null
+  },
+  {
+   "word": "law",
+   "topic_synset_id": "77870",
+   "gloss": "the collection of rules imposed by authority",
+   "semcor_tagged": null
+  },
+  {
+   "word": "character",
+   "topic_synset_id": "79936",
+   "gloss": "an imaginary person represented in a work of fiction (play or film or story)",
+   "semcor_tagged": null
+  },
+  {
+   "word": "baby",
+   "topic_synset_id": "81149",
+   "gloss": "a very young child (birth to 1 year) who has not yet begun to walk or talk",
+   "semcor_tagged": null
+  },
+  {
+   "word": "child",
+   "topic_synset_id": "81732",
+   "gloss": "a young person of either sex",
+   "semcor_tagged": null
+  },
+  {
+   "word": "minister",
+   "topic_synset_id": "82111",
+   "gloss": "a person authorized to conduct religious worship",
+   "semcor_tagged": null
+  },
+  {
+   "word": "client",
+   "topic_synset_id": "82118",
+   "gloss": "a person who seeks the advice of a lawyer",
+   "semcor_tagged": null
+  },
+  {
+   "word": "player",
+   "topic_synset_id": "84823",
+   "gloss": "a person who participates in or is skilled at some game",
+   "semcor_tagged": null
+  },
+  {
+   "word": "secretary",
+   "topic_synset_id": "85563",
+   "gloss": "an assistant who handles correspondence and clerical work for a boss or an organization",
+   "semcor_tagged": null
+  },
+  {
+   "word": "wife",
+   "topic_synset_id": "86855",
+   "gloss": "a married woman; a man's partner in marriage",
+   "semcor_tagged": null
+  },
+  {
+   "word": "energy",
+   "topic_synset_id": "87202",
+   "gloss": "(physics) a thermodynamic quantity equivalent to the capacity of a physical system to do work; the units of energy are joules or ergs",
+   "semcor_tagged": null
+  },
+  {
+   "word": "sun",
+   "topic_synset_id": "87381",
+   "gloss": "the rays of the sun",
+   "semcor_tagged": null
+  },
+  {
+   "word": "activity",
+   "topic_synset_id": "9043",
+   "gloss": "any specific behavior",
+   "semcor_tagged": null
+  },
+  {
+   "word": "tree",
+   "topic_synset_id": "92708",
+   "gloss": "a tall perennial woody plant having a main trunk and branches forming a distinct elevated crown; includes both gymnosperms and angiosperms",
+   "semcor_tagged": null
+  },
+  {
+   "word": "cost",
+   "topic_synset_id": "93393",
+   "gloss": "the total spent for goods or services including money and time and labor",
+   "semcor_tagged": null
+  },
+  {
+   "word": "resource",
+   "topic_synset_id": "93729",
+   "gloss": "available source of wealth; a new or reserve supply that can be drawn upon when needed",
+   "semcor_tagged": null
+  },
+  {
+   "word": "capital",
+   "topic_synset_id": "93851",
+   "gloss": "assets available for use in the production of further assets",
+   "semcor_tagged": null
+  },
+  {
+   "word": "mile",
+   "topic_synset_id": "95412",
+   "gloss": "a unit of length equal to 1,760 yards or 5,280 feet; exactly 1609.344 meters",
+   "semcor_tagged": null
+  },
+  {
+   "word": "bit",
+   "topic_synset_id": "96160",
+   "gloss": "a small piece or quantity of something",
+   "semcor_tagged": null
+  },
+  {
+   "word": "relationship",
+   "topic_synset_id": "96297",
+   "gloss": "a relation between people; (\u2018relationship\u2019 is often used where \u2018relation\u2019 would serve, as in \u2018the relationship between inflation and unemployment\u2019, but the preferred usage of \u2018relationship\u2019 is for human relations or states of relatedness)",
+   "semcor_tagged": null
+  },
+  {
+   "word": "part",
+   "topic_synset_id": "96443",
+   "gloss": "something determined in relation to something that includes it",
+   "semcor_tagged": null
+  },
+  {
+   "word": "rest",
+   "topic_synset_id": "96449",
+   "gloss": "something left after other parts have been taken away",
+   "semcor_tagged": null
+  },
+  {
+   "word": "environment",
+   "topic_synset_id": "97140",
+   "gloss": "the totality of surrounding conditions",
+   "semcor_tagged": null
+  },
+  {
+   "word": "circumstance",
+   "topic_synset_id": "97182",
+   "gloss": "a condition that accompanies or influences some event or activity",
+   "semcor_tagged": null
+  }
+ ]
+}

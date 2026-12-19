@@ -1,0 +1,9 @@
+{
+  "topics": "(full-sample liveness)",
+  "outputs": {
+    "deepseek-v4-flash-off": "data-pipeline/output/bakeoff/deepseek-v4-flash-off.jsonl",
+    "glm-5.2-off": "data-pipeline/output/bakeoff/glm-5.2-off.jsonl",
+    "claude": "data-pipeline/output/bakeoff/claude.jsonl"
+  },
+  "wall_clock_s": {}
+}

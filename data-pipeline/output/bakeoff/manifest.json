@@ -1,0 +1,32 @@
+{
+  "topics": "data-pipeline/output/generation_topics_bakeoff_50.json",
+  "outputs": {
+    "glm-5.2-off": "data-pipeline/output/bakeoff/glm-5.2-off.jsonl",
+    "deepseek-v4-pro-off": "data-pipeline/output/bakeoff/deepseek-v4-pro-off.jsonl",
+    "glm-5.2-on": "data-pipeline/output/bakeoff/glm-5.2-on.jsonl",
+    "kimi-k2.6-off": "data-pipeline/output/bakeoff/kimi-k2.6-off.jsonl",
+    "deepseek-v4-pro-on": "data-pipeline/output/bakeoff/deepseek-v4-pro-on.jsonl",
+    "deepseek-v4-flash-off": "data-pipeline/output/bakeoff/deepseek-v4-flash-off.jsonl",
+    "deepseek-v4-flash-on": "data-pipeline/output/bakeoff/deepseek-v4-flash-on.jsonl",
+    "qwen3.7-plus-off": "data-pipeline/output/bakeoff/qwen3.7-plus-off.jsonl",
+    "qwen3.7-plus-on": "data-pipeline/output/bakeoff/qwen3.7-plus-on.jsonl",
+    "minimax-m3-off": "data-pipeline/output/bakeoff/minimax-m3-off.jsonl",
+    "kimi-k2.6-on": "data-pipeline/output/bakeoff/kimi-k2.6-on.jsonl",
+    "minimax-m3-on": "data-pipeline/output/bakeoff/minimax-m3-on.jsonl",
+    "claude": "data-pipeline/output/bakeoff/claude.jsonl"
+  },
+  "wall_clock_s": {
+    "glm-5.2-off": 420.2,
+    "deepseek-v4-pro-off": 555.1,
+    "glm-5.2-on": 1230.3,
+    "kimi-k2.6-off": 468.1,
+    "deepseek-v4-pro-on": 1779.4,
+    "deepseek-v4-flash-off": 324.1,
+    "deepseek-v4-flash-on": 1011.3,
+    "qwen3.7-plus-off": 816.2,
+    "qwen3.7-plus-on": 3696.0,
+    "minimax-m3-off": 1704.2,
+    "kimi-k2.6-on": 7461.5,
+    "minimax-m3-on": 10380.4
+  }
+}
