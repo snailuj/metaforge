@@ -109,3 +109,10 @@
 - Stage 3 gate: independent clean-clone re-run, no network (unshare -rn): 565, 565 and 1,947 rows agree; kappas 0.2966 and 0.3347. Pass.
 - STAGE2.md corrected: three of the 38 July pairs have vehicles named in the 5 July persona commit message, not two, and a 7 July edit cites palimpsest pairs while nostalgia to palimpsest is among the 38. Found by the teaching run's checker.
 - Decided without you: the marking page's one-line meaning of live and dead is new wording (the grading tool had none on screen). Overrule if you like.
+
+## Stage 4 and Stage 5 gates (orchestrator)
+
+- Stage 4: independent clean-clone re-run reproduced every AUC and interval to 3 decimals; the checker's own topic bootstrap on data/stage4_scores.jsonl agreed to 4 decimals; no gold topic in training, C chosen on training rows only; SPEC4.md predates all Stage 4 code. Pass. Result: a clear no for all three families.
+- Stage 5: independent check found none of the 60 pairs (by signature, synset pair or word pair) in any owner, judge or June label set; selection re-runs byte-identical; page holds no model output; marks persist; score_marks.py refuses a second run. Pass. Note: 55 owner rows share a topic with the 60, with other vehicles.
+- Marking page created as a private artifact, database readable and writable by the owner only: https://claude.ai/artifact/4FkUZHAaF7XKWspnRf9eU6. Its Export button cannot download inside the artifact viewer; the database is the store.
+- Write-up drafted privately at /mnt/project-files/writeups/judge-score/index.html (the repo is public, so it is not committed). Build script copied to /mnt/project-files/writeups/judge-score/build/.
