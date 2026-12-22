@@ -81,3 +81,25 @@
 - "Get Metaforge back on track without resorting to archaeology." Read as: July 0.52 is retired, no more digging to recover it. The write-up says so in one line and leads with figures that rebuild today. Every figure from here saves its inputs and raw replies.
 - Stage 3 safety note: a worker's argument check of the live Inspect command against an openrouter model was refused by auto mode (no key was set; no call made). Not retried.
 - Spec for Stage 4 and its pass mark committed in analysis/judge-score/SPEC4.md before any Stage 4 run.
+
+## 2026-12-22 -- Stage 4, better features
+
+- Command: `analysis/judge-score/reproduce.sh`, which now ends with the Stage 4 steps. Detail: `analysis/judge-score/STAGE4.md`.
+- Family-Beats-Baseline: FAIL for all three. AUC minus baseline: Path-Geometry -0.008 [-0.027, +0.009], Taxonomy-Distance -0.000 [-0.039, +0.039], Word-Frequency -0.025 [-0.081, +0.030]. All three together: -0.024, no pass mark.
+- Baseline: 0.6828 under the nested search (C=0.01), 0.6863 at C=1, which matches the saved 19 Dec scores on all 190 pairs.
+- Path-Geometry covers 132 of 190 gold pairs: the 58 others are stock chains with no committed geometry.
+- The first run drew topic words, not synset ids, in the bootstrap (92 groups instead of 95). Fixed after the results were seen. AUCs, differences and verdicts did not change.
+- Another agent was committing Stage 5 work in the same checkout. Its staged files made the complexity guard refuse two of the Stage 4 commits, which were redone naming only the Stage 4 paths. No Stage 5 file is in a Stage 4 commit.
+
+### Decided without you
+
+| Call | Reason |
+|---|---|
+| Inner C search scored by mean fold AUC, ties to the smallest C | the spec names no criterion |
+| Path-Geometry is six columns; no `path_total_cos` or `endpoint_cos_dist` | the spec's list; the endpoint distance is already a cascade feature (inferred from the 8 June spike) |
+| Pair fallback takes the first chain of the pair in geometry file order | the spec gives no rule for pairs with several chains |
+| SQLunet synset ids mapped to WordNet 3.0 by definition text, ratio 0.5 or more for reworded ones | the data holds no WordNet offsets; 4 synsets stay unmapped |
+| Path and Wu-Palmer only within nouns or within verbs; no depth for adjectives | WordNet has no is-a tree across parts of speech |
+| A word `wordfreq` does not list keeps Zipf 0 | it is a frequency, not a missing value |
+| Added `stage4/requirements.lock.txt` for `nltk` and `wordfreq` | the Stage 1 lock file was outside this stage |
+| Commit trailer names Claude Opus 5.5 as briefed | the worker that made the Stage 4 commits was Claude Sonnet 5.6 |
