@@ -9,7 +9,7 @@ import json
 import logging
 import re
 
-from inspect_ai.scorer import Score, metric, scorer
+from inspect_ai.scorer import SampleScore, Score, metric, scorer
 from sklearn.metrics import cohen_kappa_score
 
 log = logging.getLogger(__name__)
@@ -44,7 +44,8 @@ def verdict_of(reply: str) -> str:
     return ABSTAIN
 
 
-def _gold_and_pred(scores) -> tuple[list[str], list[str]]:
+# Inspect reads the annotation: without list[SampleScore] a metric is handed bare Scores.
+def _gold_and_pred(scores: list[SampleScore]) -> tuple[list[str], list[str]]:
     rows = [(s.score.metadata["gold"], s.score.value) for s in scores]
     rows = [(g, p) for g, p in rows if g in VERDICTS and p in VERDICTS]
     return [g for g, _ in rows], [p for _, p in rows]
@@ -52,7 +53,7 @@ def _gold_and_pred(scores) -> tuple[list[str], list[str]]:
 
 @metric
 def cohen_kappa():
-    def compute(scores) -> float:
+    def compute(scores: list[SampleScore]) -> float:
         gold, pred = _gold_and_pred(scores)
         if not gold:
             return float("nan")
@@ -63,7 +64,7 @@ def cohen_kappa():
 
 @metric
 def gold_accuracy():
-    def compute(scores) -> float:
+    def compute(scores: list[SampleScore]) -> float:
         gold, pred = _gold_and_pred(scores)
         if not gold:
             return float("nan")
