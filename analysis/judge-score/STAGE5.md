@@ -136,3 +136,23 @@ Merge rule: per pair, the record with the later `at` wins. A write goes out only
 Repeated gestures: the same answer twice is idempotent (no second write). Back and Next step one pair per press. Download twice downloads the same file twice. Try saving again ignores presses while its retry is in flight.
 
 Inverse of a mark: Back, then the other answer. There is no clear: every pair must end with a mark. Keys with Ctrl, Alt or Meta held are ignored, so browser shortcuts still work.
+
+## Scoring the marks, once (`stage5/score_marks.py`)
+
+    python analysis/judge-score/stage5/score_marks.py stage5-marks.json
+
+It takes the page's download or a dump of the `marks` collection. It refuses, writing nothing, unless each of the 60 pairs has one mark (live or dead; the latest `at` wins for a repeated pair) and no unknown pair appears. It then reports the live rate with a Wilson 95% interval and, for each model in `data/stage5_model_scores.jsonl` (Path-Geometry only), the AUC with a 95% interval from 2,000 resamples of pairs (`default_rng(0)`, percentile, one-class draws skipped and counted). One pair per topic, so a pair resample is a topic resample. It writes `data/stage5_result.json` with the sha256 of each input, and refuses to run while that file exists.
+
+## Tests and proofs
+
+| Test file | Rule it guards |
+|---|---|
+| `stage5/test_select_pairs.py` | no labelled signature, labelled word-id pair or example pair is picked; one pair per topic id and word; quotas by largest remainder; the committed pick equals a fresh run |
+| `stage5/test_model_scores.py` | no Stage 5 topic trains the model; saved scores equal a fresh fit |
+| `stage5/test_build_page.py` | the page embeds only the words, kinds, meanings and path, in the seeded order; no id, label or model output |
+| `stage5/test_marking_page.cjs` | the state tables above, plus the floor checks |
+| `stage5/test_score_marks.py` | one run only; complete marks only; Wilson and AUC equal hand values |
+
+Each break below was run with the prove-test script and turned its test red: dropping the topic-word check in `pick`, the labelled-pair check in `eligible`, the word filter in `training_rows`; adding `source` to the page payload; removing the result-exists refusal and the missing-mark check in `score_marks.py`; letting a second write start while one is in flight; unlocking on a cached snapshot; and writing an unchanged mark. The last one first stayed green, because a later change in the same test coalesced the repeat away; the test now repeats a saved answer after its write lands.
+
+Run: `cd analysis/judge-score/stage5 && python -m pytest -q` (numpy, scikit-learn, pytest as in `../requirements.lock.txt`) and `node test_marking_page.cjs` (Playwright; `AXE_PATH` pointing at `axe-core/axe.min.js`).

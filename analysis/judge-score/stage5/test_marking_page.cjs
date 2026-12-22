@@ -156,6 +156,12 @@ const checks = {
     assert(f.maxInflight === 1, `max in flight ${f.maxInflight}`);
     assert(f.store[id].mark === 'dead' && f.store[id].pair_id === id && f.store[id].at, 'stored record');
     assert(Object.keys(f.store[id]).sort().join() === 'at,mark,pair_id', `fields ${Object.keys(f.store[id])}`);
+    // The same answer again after its write has landed sends nothing.
+    await page.click('#back');
+    await page.click('#dead');
+    await page.waitForTimeout(900);
+    const again = await page.evaluate(() => window.__fake.writes.length);
+    assert(again === 2, `repeat of a saved answer wrote again (${again} writes)`);
     await ctx.close();
   },
 
