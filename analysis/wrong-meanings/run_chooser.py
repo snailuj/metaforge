@@ -22,7 +22,8 @@ import sense_chooser as sc  # noqa: E402  prepare puts data-pipeline/scripts on 
 def batches(stock: Path, db: str, parts: list[str]):
     chains = json.loads((HERE / "data" / "split.json").read_text())["chains"]
     by_sig = {r["chain_signature"]: r for r in read_jsonl(stock)}
-    owner = {r["chain_signature"]: r["record"] for r in read_jsonl(HERE / "data" / "owner_checks.jsonl")}
+    checks = read_jsonl(HERE / "data" / "owner_checks.jsonl")
+    owner = {r["chain_signature"]: r["record"] for r in checks}
     chains["owner"] = list(owner)
     by_sig = {**by_sig, **owner}
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
