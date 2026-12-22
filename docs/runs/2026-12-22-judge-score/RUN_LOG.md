@@ -75,3 +75,9 @@
 | Harvest gold uses the July filters on the AUC pin | it matches the Stage 1 fallback figure |
 | Repeated the harvest loading from `kappa_replay.harvest` | that file was outside this stage |
 | Commit trailer names Claude Opus 5.5 as briefed | the worker that made the Stage 3 commits was Claude Sonnet 5.6 |
+
+## Direction from you, 2026-12-22 09:45 UTC (relayed)
+
+- "Get Metaforge back on track without resorting to archaeology." Read as: July 0.52 is retired, no more digging to recover it. The write-up says so in one line and leads with figures that rebuild today. Every figure from here saves its inputs and raw replies.
+- Stage 3 safety note: a worker's argument check of the live Inspect command against an openrouter model was refused by auto mode (no key was set; no call made). Not retried.
+- Spec for Stage 4 and its pass mark committed in analysis/judge-score/SPEC4.md before any Stage 4 run.
