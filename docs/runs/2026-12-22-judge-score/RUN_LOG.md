@@ -56,7 +56,7 @@
 - A second agent coded the scoring from SPEC2.md alone, in a fresh clone, without reading the Stage 2 code. Every point, interval and spread matches to 4 decimal places. Only reported row counts differ (564 vs 565 for June cleaned: one abstention, counted before or after dropping). Pass.
 - Its claim that "38 pairs" contradicts 47 topics is wrong: 47 topics hold gold rows, but only the 8 topics with both live and dead pairs are scored (Stage 1 table, confirmed by the Stage 1 checker).
 - Both judge pass marks read an empty subset: no June pair is frozen. My spec error. Recorded as not evaluable, not retuned. Scoring the judge on frozen rows needs new model calls, which this run may not make: kept as a question for the end.
-- Persona history shows five edits of PERSONA in judge_stage2.py; the "v6" label counts versions. Write-up will say five edits, six versions.
+- Persona history shows five versions of PERSONA in judge_stage2.py (the first plus four edits); the "v6" label implies a sixth, possibly the 5 June persona document (inferred).
 
 ## 2026-12-22 -- Stage 3, the eval ported to Inspect
 
@@ -103,3 +103,9 @@
 | A word `wordfreq` does not list keeps Zipf 0 | it is a frequency, not a missing value |
 | Added `stage4/requirements.lock.txt` for `nltk` and `wordfreq` | the Stage 1 lock file was outside this stage |
 | Commit trailer names Claude Opus 5.5 as briefed | the worker that made the Stage 4 commits was Claude Sonnet 5.6 |
+
+## Stage 3 and Stage 5 notes (orchestrator)
+
+- Stage 3 gate: independent clean-clone re-run, no network (unshare -rn): 565, 565 and 1,947 rows agree; kappas 0.2966 and 0.3347. Pass.
+- STAGE2.md corrected: three of the 38 July pairs have vehicles named in the 5 July persona commit message, not two, and a 7 July edit cites palimpsest pairs while nostalgia to palimpsest is among the 38. Found by the teaching run's checker.
+- Decided without you: the marking page's one-line meaning of live and dead is new wording (the grading tool had none on screen). Overrule if you like.
