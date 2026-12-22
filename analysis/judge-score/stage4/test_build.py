@@ -1,6 +1,8 @@
 import json
+from types import SimpleNamespace
 
-from build import COVERED, cascade_lookup, family_rows, pair_rows, read_jsonl
+from build import (COVERED, cascade_lookup, family_rows, pair_rows, read_jsonl,
+                   read_training)
 from features import PATH_FEATURES
 
 CASCADE = [
@@ -85,3 +87,14 @@ def test_read_jsonl_skips_blank_lines(tmp_path):
     path = tmp_path / "a.jsonl"
     path.write_text(json.dumps({"a": 2}) + "\n\n" + json.dumps({"a": 3}) + "\n")
     assert read_jsonl(path) == [{"a": 2}, {"a": 3}]
+
+
+def test_training_rows_take_the_vehicle_word_from_the_verdict_of_the_same_chain(tmp_path):
+    harvest, verdicts = tmp_path / "harvest.jsonl", tmp_path / "verdicts.jsonl"
+    harvest.write_text(json.dumps({"chain_signature": "s1", "y": 1}) + "\n"
+                       + json.dumps({"chain_signature": "s2", "y": 0}) + "\n")
+    verdicts.write_text(json.dumps({"chain_signature": "s2", "vehicle": "anchor"}) + "\n"
+                        + json.dumps({"chain_signature": "s1", "vehicle": "swarm"}) + "\n")
+    got = read_training(SimpleNamespace(harvest=harvest, verdicts=verdicts))
+    assert [(r["chain_signature"], r["y"], r["vehicle"]) for r in got] == [
+        ("s1", 1, "swarm"), ("s2", 0, "anchor")]

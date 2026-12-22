@@ -99,7 +99,7 @@ def _gold(args) -> list[dict]:
     return liveness_rows(drop_bad_sense_tagged(load_resolved(args.gold)))
 
 
-def _train(args) -> list[dict]:
+def read_training(args) -> list[dict]:
     """Judge-labelled pairs; the vehicle word comes from the verdict file."""
     words = {r["chain_signature"]: r["vehicle"] for r in read_jsonl(args.verdicts)}
     return [{**r, "vehicle": words[r["chain_signature"]]} for r in read_jsonl(args.harvest)]
@@ -135,7 +135,7 @@ def main(argv=None) -> int:
     started = time.monotonic()
     harvest = read_jsonl(args.harvest)
     find = cascade_lookup(read_jsonl(args.cascade) + read_jsonl(args.gold_features), harvest)
-    train = _train(args)
+    train = read_training(args)
     pairs = (pair_rows("train", train, cascade_lookup([], harvest), label="y")
              + pair_rows("gold", _gold(args), find, label="y_live"))
     chains = [c for name in CHAIN_FILES

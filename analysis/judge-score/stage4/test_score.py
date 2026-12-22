@@ -93,3 +93,19 @@ def test_cli_scores_every_model_from_the_saved_files(tmp_path, capsys):
     assert figures["models"]["Baseline"]["diff"] == 0.0
     assert "PASSMARK Family-Beats-Baseline Path-Geometry: PASS" in out
     assert "PASSMARK Family-Beats-Baseline All-Families" not in out
+
+
+def test_cli_stops_when_the_saved_19_dec_scores_do_not_match(tmp_path):
+    pairs = [{"set": "train" if i < 40 else "gold", "chain_signature": f"c{i}", "y": i % 2,
+              "topic": f"t{i}", "topic_synset_id": f"t{i}",
+              **{n: float(i % (3 + j)) for j, n in enumerate(CASCADE_FEATURES)}}
+             for i in range(46)]
+    _write(tmp_path / "stage4_rows.jsonl", pairs)
+    for stem in ("path_geometry", "taxonomy_distance", "word_frequency"):
+        _write(tmp_path / f"stage4_features_{stem}.jsonl",
+               [{"set": p["set"], "chain_signature": p["chain_signature"], "join": "none",
+                 "wordnet": [None, None], "topic_zipf": 1.0, "vehicle_zipf": 1.0} for p in pairs])
+    _write(tmp_path / "saved.jsonl",
+           [{"chain_signature": p["chain_signature"], "score": 0.123} for p in pairs[40:]])
+    with pytest.raises(ValueError, match="differs from the saved"):
+        main(["--data", str(tmp_path), "--saved", str(tmp_path / "saved.jsonl")])
