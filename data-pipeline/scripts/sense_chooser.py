@@ -29,7 +29,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "grading_sidecar"))
-from metaphor_graph import _lemma_variants  # noqa: E402
+from metaphor_graph import _get_lemmatiser, _lemma_variants  # noqa: E402
 from models import vec_ref  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -50,9 +50,10 @@ Reply with only a JSON list holding one object per step, in order: [{"step": 1, 
 
 
 def _senses(conn: sqlite3.Connection, word: str) -> list[dict]:
+    """`word` must be lower case, as every stored lemma is; LOWER() would skip the index."""
     rows = conn.execute(
         "SELECT DISTINCT s.synset_id, s.pos, s.definition FROM lemmas l "
-        "JOIN synsets s ON s.synset_id = l.synset_id WHERE LOWER(l.lemma) = ? "
+        "JOIN synsets s ON s.synset_id = l.synset_id WHERE l.lemma = ? "
         "ORDER BY s.pos != 'n', CAST(s.synset_id AS INTEGER)", (word,)).fetchall()
     return [{"synset_id": s, "pos": p, "definition": d} for s, p, d in rows]
 
@@ -145,6 +146,24 @@ def _key(step: dict, model: str) -> str:
     return hashlib.sha256(f"{model}\n{build_prompt([step])}".encode()).hexdigest()
 
 
+def _load_cache(path: Path) -> dict[str, str | None]:
+    """Saved answers. A line cut short by a stopped run is dropped and asked again."""
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    if text and not text.endswith("\n"):
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n")
+    cache = {}
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+            cache[row["key"]] = row["synset_id"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            log.warning("sense_chooser: dropping an unreadable cache line in %s", path)
+    return cache
+
+
 def _read_jsonl(path: Path) -> list[dict]:
     with open(path, encoding="utf-8") as fh:
         return [json.loads(line) for line in fh if line.strip()]
@@ -153,7 +172,7 @@ def _read_jsonl(path: Path) -> list[dict]:
 def ask(steps: list[dict], cache_path: Path, model_fn: Callable[[str], list], model: str,
         batch_chains: int = BATCH_CHAINS) -> dict[str, str | None]:
     """Answers by cache key, asking only for steps the cache does not hold."""
-    cache = {r["key"]: r["synset_id"] for r in _read_jsonl(cache_path)} if cache_path.exists() else {}
+    cache = _load_cache(cache_path)
     todo: dict[tuple, dict[str, dict]] = {}
     for step in steps:
         key = _key(step, model)
@@ -183,21 +202,18 @@ def run_file(conn: sqlite3.Connection, src: Path, out: Path, cache_path: Path,
     steps = [steps_of(conn, r) for r in records]
     cache = ask([s for chain in steps for s in chain], cache_path, model_fn, model, batch_chains)
     counts = {"chains": len(records), "steps": 0, "changed": 0, "phrase_nodes": 0,
-              "kept_old_pick": 0}
+              "kept_old_pick": 0, "no_listed_sense": 0}
     tmp = out.with_suffix(out.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         for record, chain_steps in zip(records, steps, strict=True):
-            choices = {}
-            for step in chain_steps:
-                key = _key(step, model)
-                counts["steps"] += 1
-                if not step["senses"]:
-                    choices[step["index"]] = None
-                elif key in cache:
-                    choices[step["index"]] = cache[key]
-                else:
-                    counts["kept_old_pick"] += 1
+            keys = {s["index"]: _key(s, model) for s in chain_steps}
+            choices = {i: cache[k] for i, k in keys.items() if k in cache}
             new = apply_choices(record, choices)
+            taken = sum(new["chain"][i]["synset_id"] == sid for i, sid in choices.items())
+            unlisted = sum(not s["senses"] for s in chain_steps)
+            counts["steps"] += len(chain_steps)
+            counts["no_listed_sense"] += unlisted
+            counts["kept_old_pick"] += len(chain_steps) - taken - unlisted
             pairs = list(zip(record["chain"], new["chain"], strict=True))[1:]
             counts["changed"] += sum(a.get("synset_id") != b["synset_id"] for a, b in pairs)
             counts["phrase_nodes"] += sum(b["synset_id"] is None for _, b in pairs)
@@ -220,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "lib"))
     from claude_client import prompt_json
 
+    _get_lemmatiser()  # stop here if WordNet is missing: plurals would lose their senses unseen
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     counts = run_file(conn, args.src, args.out, args.out.with_suffix(".cache.jsonl"),
                       lambda p: prompt_json(p, model=args.model, expect=list), args.model)

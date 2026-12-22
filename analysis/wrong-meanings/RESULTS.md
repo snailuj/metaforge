@@ -1,34 +1,54 @@
 # Results
 
-Scored once, 22 Dec 2026, with the chooser frozen in `a023be5` and the scorer in `2289cfd`. Files: `data/score_held_out.json`, `data/score_owner.json`, `data/score_work.json`.
+Chooser prompt frozen in `a023be5`. Held-out topics scored on 22 Dec 2026. Files: `data/score_held_out.json`, `data/score_owner.json`, `data/score_owner_labels.json`, `data/score_work.json`.
 
 ## Held-out topics
 
-120 topics nobody had graded, one random chain each, 376 picks.
+120 topics whose chains nobody had graded, one random chain each, 376 picks. Judged by the blind labels.
 
 | | Before | After | 95% interval, after |
 |---|---|---|---|
 | Wrong picks | 42.6% (160) | 7.2% (27) | 4.7% to 9.9% |
-| Chains with a wrong pick | 78.3% | 20.8% | 14.2% to 28.3% |
+| Chains with a wrong pick | 78.3% (94) | 20.8% (25) | 14.2% to 28.3% |
 | Right picks that stay right | | 97.7% (211 of 216) | 95.5% to 99.5% |
 
-Wrong picks fell by 35.4 points (interval 29.9 to 40.9). The chooser fixed 138 picks and broke 5.
+Wrong picks fell by 35.4 points (interval 29.9 to 40.9). The chooser fixed 138 picks and broke 5. Of the 160 wrong picks, 17 were steps the snapper left with no sense although one fits. After the change it is 4 of 27.
+
+The gain is largest on phrases in the middle of a chain: 118 of 196 wrong before, 19 after.
 
 ## Why the picks were wrong
 
-Of the 160 wrong picks, 137 (86%) had a listed sense that fits, and 23 had none. On phrases it was 105 of 118. The work topics gave the same split: 127 of 146.
+Of the 160 wrong picks, 137 had a listed sense that fits and 23 had none. On phrases it was 105 of 118. The work and July chains, which decided the fix, gave 127 of 146.
 
-The two labellers agree well on whether today's pick is right (kappa 0.91) and whether any listed sense fits a wrong pick (kappa 0.89). They do not agree on what the modifier does (kappa 0.31): one called 68 of the 118 wrong phrases a new idea, the other 23. So the finer question has no reliable count. What is reliable is that the right sense was on the list about nine times in ten.
+| Agreement of the two first labellers (kappa) | Held-out | Work and July |
+|---|---|---|
+| Is today's pick right? | 0.91 | 0.90 |
+| Does any listed sense fit a wrong pick? | 0.89 | 0.68 |
+| What does the modifier do in a wrong phrase? | 0.31 | 0.37 |
+
+The last question has no reliable count: one labeller called 68 of the 118 wrong phrases a new idea, the other 23. What holds up is that the right sense was usually on the list and was not chosen.
 
 ## Checks against the owner
 
-- July chains, 24 topics: the owner tagged a wrong sense on 8. This audit marks at least one wrong pick on 20 of the same 24, because it checks every step. After the chooser it marks 4. The July 33% and its 10% target are on the owner's lighter reading, so they cannot be compared with the 78% here.
-- Named senses: the owner had named the right sense of 51 vehicle words by hand. Today's snapper matches 40 and the chooser 42, with 7 fixed and 5 broken. That is no clear gain. All 51 are single words at the end of a chain, where today's snapper already does best. The large gain is on phrases in the middle: 118 of 196 wrong before, 19 after.
+The owner had named the right sense of 56 vehicle words by hand, and 51 are still in the chain files. All are single words at the end of a chain. This is the only human evidence here.
+
+| | Judged by the owner's named sense | Judged by blind labels on the same 51 |
+|---|---|---|
+| Today's snapper right | 40 | 37 and 37 |
+| Chooser right | 42 | 46 and 47 |
+
+- Against the owner the chooser fixed 7 and broke 5, which is no clear gain.
+- The labels favour the chooser. Both labellers accept the owner's sense on 44 of the 51. On the other 7 the owner mostly took the nearest listed sense, and the labels mostly say none fits, as the chooser often does.
+- So the true held-out rate is likely above 7.2%. On this kind of word the owner's reading puts the chooser at 9 of 51 wrong (18%), where the held-out labels give 5 of 120 (4%).
+- The 40 is not a fresh baseline either. The owner had marked 34 of the 51 wrong, and 26 of those now carry the sense the owner named, from later work on the snapper. On the 8 still wrong the chooser gets 6. On the 26 already corrected it breaks 3.
+
+July chains: the owner tagged a wrong sense on 8 of 24. The labels mark all 8 and also 12 of the 16 the owner did not tag. After the chooser they mark 4, one of them among the 8. These chains helped choose the prompt and the labels are not the owner's, so this is not an independent check. It does show that the labels read more strictly than the owner did, so the July 33% and its 10% target cannot be compared with the 78% here.
 
 ## Limits
 
-- The labels come from Claude models, and so does the chooser (a different model). They may share blind spots. The owner's own named senses show a much smaller gain.
-- The prompts were answered by an agent on the small model reading a file, not by the command-line call in `sense_chooser.py`. The prompt text is the same.
+- The labellers and the chooser are Claude models, though different ones, and the check above shows a shared lean.
+- The prompts were answered by an agent on the small model reading a file, not by the command-line call in `sense_chooser.py`. The prompt text is the same, byte for byte.
 - Only the sampled chains were run. The full stock is 3,125 chains, about 125 calls and 1.5 million tokens of prompt.
 - The chooser fixes which sense a step gets. It does not give "tangled passage" more meaning than "passage", so the lost-modifier tag from July (5 of 24) is untouched.
 - A word with its own entry is not also looked up in its singular: "weeds" offers only the mourning garment.
+- The commit that added the scorer also added the raw held-out replies, so git does not prove that the scorer came first. The scorer has not changed since.

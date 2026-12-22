@@ -1,12 +1,14 @@
 """Rule under test: every step after the topic ends on a sense that was offered
 for that step, or on a phrase node, and nothing the model says can do more."""
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "grading_sidecar"))
 import sense_chooser as sc
 from models import ChainRecord, compute_chain_signature
@@ -25,6 +27,7 @@ def conn(monkeypatch):
     for sid, lemma, pos, definition in rows:
         c.execute("INSERT INTO synsets VALUES (?,?,?)", (sid, pos, definition))
         c.execute("INSERT INTO lemmas VALUES (?,?)", (lemma, sid))
+    c.commit()
     return c
 
 
@@ -148,6 +151,107 @@ def test_a_refused_answer_is_asked_again_on_the_next_run(conn, tmp_path):
     assert summary["kept_old_pick"] == 1
     summary, rows = run(conn, tmp_path, RECS[:1], lambda p: [{"step": 1, "sense": 2}])
     assert summary["kept_old_pick"] == 0 and rows[0]["vehicle_synset_id"] == "5"
+
+
+WANTED = {"buried wound": "a hurt to feeling", "wound": "an injury to the skin",
+          "critical mass": "the minimum amount required to start something",
+          "droplets": "a tiny drop"}
+
+
+def reads_the_prompt(calls=None):
+    """A model that finds each step's wanted definition and answers with the number
+    printed beside it, so a prompt numbered differently from the parser fails."""
+    def model(prompt):
+        if calls is not None:
+            calls.append(prompt)
+        reply = []
+        for block in re.split(r"\n\n(?=Step )", prompt)[1:]:
+            n, phrase = re.match(r"Step (\d+): (.+?) \(head word", block).groups()
+            number = re.search(rf"(\d+)\. \(\w\) {re.escape(WANTED[phrase])}$", block, re.M)
+            reply.append({"step": int(n), "sense": int(number.group(1))})
+        return reply[::-1]
+    return model
+
+
+LONG = [record(GRIEF, ("critical mass", "mass", "2"), ("wound", "wound", "5")),
+        record(GRIEF, ("droplets", "droplets", None), ("buried wound", "wound", "4"))]
+
+
+def test_every_step_of_a_mixed_batch_gets_the_sense_the_model_read(conn, tmp_path):
+    summary, rows = run(conn, tmp_path, LONG, reads_the_prompt())
+    assert [[s["synset_id"] for s in r["chain"][1:]] for r in rows] == [["3", "4"], ["7", "5"]]
+    assert summary["steps"] == summary["changed"] == 4
+    assert summary["kept_old_pick"] == summary["phrase_nodes"] == 0
+
+
+@pytest.mark.parametrize("change", ["gloss", "chain", "model"])
+def test_a_saved_answer_is_reused_only_for_the_same_question(conn, tmp_path, change):
+    calls = []
+    run(conn, tmp_path, LONG, reads_the_prompt(calls))
+    recs, model = json.loads(json.dumps(LONG)), "haiku"
+    if change == "gloss":
+        recs[0]["chain"][1]["gloss"] = "another meaning"
+    elif change == "chain":
+        recs[0]["chain"][0]["phrase"] = recs[0]["topic"] = "sorrow"
+    else:
+        model = "sonnet"
+    src = tmp_path / "again.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    sc.run_file(conn, src, tmp_path / "o2.jsonl", tmp_path / "cache.jsonl",
+                reads_the_prompt(calls), model)
+    assert len(calls) == 2
+
+
+def test_a_cache_line_cut_short_is_asked_again(conn, tmp_path, caplog):
+    calls = []
+    run(conn, tmp_path, LONG, reads_the_prompt(calls))
+    cache = tmp_path / "cache.jsonl"
+    cache.write_text(cache.read_text()[:-20])
+    _, rows = run(conn, tmp_path, LONG, reads_the_prompt(calls))
+    assert len(calls) == 2 and calls[1].count("\nStep ") == 1 and "unreadable" in caplog.text
+    assert rows[1]["vehicle_synset_id"] == "5"
+    run(conn, tmp_path, LONG, reads_the_prompt(calls))
+    assert len(calls) == 2
+
+
+def test_a_step_without_a_gloss_is_left_alone(conn, tmp_path):
+    rec = record(GRIEF, ("wound", "wound", "5"))
+    del rec["chain"][1]["gloss"]
+    summary, rows = run(conn, tmp_path, [rec], reads_the_prompt())
+    assert summary["steps"] == 0 and rows[0]["vehicle_synset_id"] == "5"
+
+
+def test_a_choice_refused_by_the_topic_rule_is_counted(conn, tmp_path):
+    rec = record(("wound", "wound", "5"), ("buried wound", "wound", "4"))
+    summary, rows = run(conn, tmp_path, [rec], reads_the_prompt())
+    assert summary["kept_old_pick"] == 1 and rows[0]["vehicle_synset_id"] == "4"
+
+
+def test_a_failed_write_leaves_the_old_output_whole(conn, tmp_path, monkeypatch):
+    run(conn, tmp_path, LONG, reads_the_prompt())
+    before = (tmp_path / "out.jsonl").read_text()
+    monkeypatch.setattr(sc, "apply_choices", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        run(conn, tmp_path, LONG, reads_the_prompt())
+    assert (tmp_path / "out.jsonl").read_text() == before
+
+
+def test_the_command_line_passes_the_chosen_model_on(conn, tmp_path, monkeypatch):
+    import types
+    seen = []
+    db = tmp_path / "lex.db"
+    disk = sqlite3.connect(db)
+    conn.backup(disk)
+    disk.close()
+    fake = types.ModuleType("claude_client")
+    fake.prompt_json = lambda p, model, expect: seen.append(model) or reads_the_prompt()(p)
+    monkeypatch.setitem(sys.modules, "claude_client", fake)
+    monkeypatch.setattr(sc, "_get_lemmatiser", lambda: None)
+    src = tmp_path / "in.jsonl"
+    src.write_text(json.dumps(LONG[0]) + "\n")
+    assert sc.main(["--db", str(db), "--in", str(src), "--out", str(tmp_path / "o.jsonl"),
+                    "--model", "small"]) == 0
+    assert seen == ["small"]
 
 
 def test_a_step_with_nothing_on_offer_costs_no_call(conn, tmp_path):

@@ -33,3 +33,9 @@ def test_an_interval_is_wider_when_errors_bunch_in_topics():
     even = [{"topic": f"t{i}", "before": j % 2 == 0, "after": True}
             for i in range(20) for j in range(4)]
     assert spread(bunched) > spread(even) + 0.1
+
+
+def test_the_bootstrap_keeps_each_drawn_topic_apart():
+    rows = [{"topic": f"t{i}", "before": i >= 2, "after": True} for i in range(20)]
+    lo, hi = paired_bootstrap(rows, n=500)["chains_before"]
+    assert 0 <= lo < 0.1 < hi < 0.4

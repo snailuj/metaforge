@@ -62,3 +62,12 @@ On work and July chains (332 picks) a listed sense fitted in 127 of the 146 wron
 Chosen: `data-pipeline/scripts/sense_chooser.py` with the second prompt. No further changes before the held-out score.
 
 Third check added at the same time: 51 vehicle words whose right sense the owner named by hand. They were not used for any choice above.
+
+## Changes after the held-out score
+
+None of these changes a pick or a held-out figure.
+
+- `rules.py` now holds the two no-model baselines, which were first run from a scratch file. It gives the same figures.
+- The blind labellers also labelled the owner's 51 words (`owner_labels.py`), to test the labels and not the chooser. This was added after the owner check and the held-out labels disagreed on single words.
+- The owner check covers 51 words and not the 67 planned above. The chooser never touches a topic, and 5 chains are no longer in any file.
+- `sense_chooser.py` had its cache, logging and word lookup tightened after review. The prompts it builds for the held-out chains are byte for byte the same.
