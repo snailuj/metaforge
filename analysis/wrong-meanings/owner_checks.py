@@ -21,7 +21,7 @@ def wanted(label: dict) -> str | None:
 
 
 def main() -> None:
-    last = {x["chain_signature"]: x for x in read_jsonl(Path(sys.argv[1])) if x["role"] == "vehicle"}
+    last = {x["chain_signature"]: x for x in read_jsonl(Path(sys.argv[1])) if x["role"] == "vehicle" and x["chain_signature"]}
     chains: dict[str, dict] = {}
     for path in sys.argv[2:]:
         for rec in read_jsonl(Path(path)):
