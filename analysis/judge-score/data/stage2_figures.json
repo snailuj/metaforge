@@ -1,0 +1,240 @@
+{
+  "June-Kappa-All": {
+    "old": {
+      "calls": {
+        "point": 0.2966362779000315,
+        "lo": 0.09214983404219225,
+        "hi": 0.4713572276242736,
+        "skipped": 0,
+        "n_rows": 565,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 0
+      },
+      "pairs": {
+        "point": 0.2895315938384156,
+        "lo": 0.08184094018055614,
+        "hi": 0.4730918030652127,
+        "skipped": 0,
+        "n_rows": 113,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 0
+      }
+    },
+    "cleaned": {
+      "calls": {
+        "point": 0.33468513275690565,
+        "lo": 0.1294323059695298,
+        "hi": 0.5104827459989385,
+        "skipped": 0,
+        "n_rows": 564,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 1
+      },
+      "pairs": {
+        "point": 0.3636363636363637,
+        "lo": 0.1547728242047522,
+        "hi": 0.5413270522584159,
+        "skipped": 0,
+        "n_rows": 112,
+        "n_pairs": 112,
+        "n_topics": 22,
+        "abstained": 1
+      }
+    }
+  },
+  "June-Kappa-Frozen": {
+    "old": {
+      "calls": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 0,
+        "n_pairs": 0,
+        "n_topics": 0,
+        "abstained": 0
+      },
+      "pairs": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 0,
+        "n_pairs": 0,
+        "n_topics": 0,
+        "abstained": 0
+      }
+    },
+    "cleaned": {
+      "calls": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 0,
+        "n_pairs": 0,
+        "n_topics": 0,
+        "abstained": 0
+      },
+      "pairs": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 0,
+        "n_pairs": 0,
+        "n_topics": 0,
+        "abstained": 0
+      }
+    }
+  },
+  "June-Kappa-Nonfrozen": {
+    "old": {
+      "calls": {
+        "point": 0.2966362779000315,
+        "lo": 0.09214983404219225,
+        "hi": 0.4713572276242736,
+        "skipped": 0,
+        "n_rows": 565,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 0
+      },
+      "pairs": {
+        "point": 0.2895315938384156,
+        "lo": 0.08184094018055614,
+        "hi": 0.4730918030652127,
+        "skipped": 0,
+        "n_rows": 113,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 0
+      }
+    },
+    "cleaned": {
+      "calls": {
+        "point": 0.33468513275690565,
+        "lo": 0.1294323059695298,
+        "hi": 0.5104827459989385,
+        "skipped": 0,
+        "n_rows": 564,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 1
+      },
+      "pairs": {
+        "point": 0.3636363636363637,
+        "lo": 0.1547728242047522,
+        "hi": 0.5413270522584159,
+        "skipped": 0,
+        "n_rows": 112,
+        "n_pairs": 112,
+        "n_topics": 22,
+        "abstained": 1
+      }
+    }
+  },
+  "June-Frozen-Minus-Nonfrozen": {
+    "old": {
+      "calls": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 565,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 0
+      },
+      "pairs": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 113,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 0
+      }
+    },
+    "cleaned": {
+      "calls": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 564,
+        "n_pairs": 113,
+        "n_topics": 22,
+        "abstained": 1
+      },
+      "pairs": {
+        "point": null,
+        "lo": null,
+        "hi": null,
+        "skipped": 2000,
+        "n_rows": 112,
+        "n_pairs": 112,
+        "n_topics": 22,
+        "abstained": 1
+      }
+    }
+  },
+  "AUC-All": {
+    "point": 0.6863354037267081,
+    "lo": 0.6122143066980024,
+    "hi": 0.7613911545860683,
+    "skipped": 0,
+    "n_rows": 190,
+    "n_pairs": 190,
+    "n_topics": 95
+  },
+  "AUC-Frozen": {
+    "point": 0.6936274509803921,
+    "lo": 0.5023214285714286,
+    "hi": 0.8671641361858752,
+    "skipped": 0,
+    "n_rows": 41,
+    "n_pairs": 41,
+    "n_topics": 41
+  },
+  "AUC-Nonfrozen": {
+    "point": 0.6722948438634713,
+    "lo": 0.5869590216691698,
+    "hi": 0.7581124396780671,
+    "skipped": 0,
+    "n_rows": 149,
+    "n_pairs": 149,
+    "n_topics": 55
+  },
+  "July-Kappa-Width": {
+    "point_reported": 0.524,
+    "pairs_table": [
+      [
+        21,
+        1
+      ],
+      [
+        7,
+        9
+      ]
+    ],
+    "point_of_table": 0.5449101796407186,
+    "lo": 0.27988338192419837,
+    "hi": 0.7865168539325843,
+    "sd": 0.13161405367564438,
+    "skipped": 0,
+    "n_rows": 38,
+    "n_pairs": 38,
+    "n_topics": null
+  },
+  "Tuning-Optimism": {
+    "sd": 0.13161405367564438,
+    "versions": 6,
+    "factor": 1.267,
+    "excess": 0.1667550060070414
+  }
+}
