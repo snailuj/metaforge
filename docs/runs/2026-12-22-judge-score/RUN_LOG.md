@@ -29,3 +29,23 @@
 - July kappa: confirmed not reproducible. The reply file was never committed (all 282 jsonl versions on 32 refs searched). A second attempt cannot differ without that file, so the gate is recorded as failed twice and the run moves on.
 - Decided without you: Stage 2 scores the June judge runs (fully replayable) for the honest kappa, and gives the July 0.524 only an interval from its confusion matrix, because its per-call replies are lost.
 - Decided without you: pass marks for Stage 2 committed in analysis/judge-score/SPEC2.md before any Stage 2 run.
+
+## 2026-12-22 -- Stage 2, honest numbers
+
+- Command: `analysis/judge-score/reproduce.sh`. Detail and tables: `analysis/judge-score/STAGE2.md`.
+- Judge-Clears-June-Gate and Judge-Not-Inflated-By-Tuning: FAIL (not evaluable). No June pair is in the frozen set, which first appears after the June runs.
+- Features-Beat-Chance: PASS. AUC 0.686 [0.612, 0.761] on 190 pairs, 0.694 [0.502, 0.867] on 41 frozen pairs. The frozen lower end is above 0.50 for 130 of 200 other seeds (a check outside the spec).
+- June kappa on all rows: 0.297 [0.092, 0.471] and 0.335 [0.129, 0.511], 113 pairs, 22 topics.
+- July 0.524 rests on 38 pairs over 8 topics. Interval from the matrix alone: [0.280, 0.787].
+
+### Decided without you
+
+| Call | Reason |
+|---|---|
+| June frozen flag read from the AUC gold pin `76fe3eb` | the June gold has no `grading-data` pin; no revision changes the result |
+| A mark with no interval is `FAIL (not evaluable)` | it was not passed, and it was not measured either |
+| June marks need both runs, calls and pairs | the spec names no run or unit |
+| Rows and topics counted after abstentions are dropped | the spec leaves the order open |
+| July resamples use the rounded cell shares; SD is `ddof=0` | the spec leaves both open |
+| Kept six prompt versions for Tuning-Optimism | the spec's number; the file history shows five |
+| Seed sensitivity reported for AUC-Frozen, verdict unchanged | the pass margin is 0.0023 |
