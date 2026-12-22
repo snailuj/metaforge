@@ -3,6 +3,8 @@
   june     the two 2026-06-22 runs, checked against their committed result JSON
   harvest  the 2026-07-10 harvest, a check that July prompts rebuild byte for byte
   july     the three runs behind 0.524 / 0.501 / 0.515
+
+`june --export` also writes the per-call rows that Stage 2 scores.
 """
 from __future__ import annotations
 
@@ -10,8 +12,11 @@ import argparse
 import json
 import logging
 import math
+import os
 import sys
 from pathlib import Path
+
+from sklearn.metrics import cohen_kappa_score, confusion_matrix
 
 import cache_only
 
@@ -34,6 +39,64 @@ def matches_saved(result: dict, saved: dict, *, misses: int) -> bool:
             and misses == saved["n_abstain"])
 
 
+def frozen_signatures(path) -> set[str]:
+    """Signatures of the frozen eval set: any guided-walk row with cohort "eval".
+    Same rule as judge_corpus.frozen_eval_signatures, which the June harness
+    predates."""
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines()
+            if line.strip()]
+    return {r["chain_signature"] for r in rows
+            if r.get("cohort") == "eval" and r.get("chain_signature")}
+
+
+def recorder(judge, run: str, frozen: set[str], rows: list[dict]):
+    """Wrap a judge so each call appends a row to `rows`. Returns the wrapped
+    judge and the harness checkpoint hook, which fires once after each repeat."""
+    repeat = [0]
+
+    def call(few_shot, item):
+        pred = None
+        try:
+            pred = judge(few_shot, item)
+            return pred
+        finally:
+            # A raising judge is an abstention: the row keeps pred None.
+            signature = item["chain_signature"]
+            rows.append({"run": run, "rep": repeat[0], "chain_signature": signature,
+                         "topic": str(item["topic_synset_id"]),
+                         "gold": int(item["y_live"]), "pred": pred,
+                         "frozen": signature in frozen})
+
+    def end_repeat(partial):
+        repeat[0] += 1
+
+    return call, end_repeat
+
+
+def auc_rows(gold_rows: list[dict], probs, frozen: set[str]) -> list[dict]:
+    return [{"chain_signature": r["sig"], "topic": str(r["topic_synset_id"]),
+             "y": int(r["y"]), "score": float(p), "frozen": r["sig"] in frozen}
+            for r, p in zip(gold_rows, probs, strict=True)]
+
+
+def calls_match_saved(rows: list[dict], saved: dict) -> bool:
+    """Do the written calls add up to the run's committed result?"""
+    scored = [(r["gold"], r["pred"]) for r in rows if r["pred"] is not None]
+    gold, pred = zip(*scored)
+    result = {"kappa": float(cohen_kappa_score(gold, pred, labels=[0, 1])),
+              "confusion": confusion_matrix(gold, pred, labels=[0, 1]).tolist()}
+    return matches_saved(result, saved, misses=len(rows) - len(scored))
+
+
+def write_jsonl(path, rows: list[dict]) -> None:
+    """Whole-file replace, so an interrupted run leaves the old file intact."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    os.replace(tmp, path)
+    log.info("wrote %d rows to %s", len(rows), path)
+
+
 def _load_modules(scripts: str):
     """The harness modules of ONE pinned checkout; one checkout per process."""
     sys.path.insert(0, scripts)
@@ -54,22 +117,34 @@ def _load_cache(judge_llm, paths: list[str]) -> dict:
     return cache
 
 
-def _replay(mods, rows: list[dict], cache: dict, model: str):
+def _replay(mods, rows: list[dict], cache: dict, model: str, record=None):
     jh, judge_llm, js2 = mods
     judge = cache_only.CacheOnlyJudge(
         cache, key_fn=lambda prompt: judge_llm.cache_key(model, prompt),
         build_prompt=js2.build_prompt, parse_verdict=js2.parse_verdict)
-    return jh.run_axis(rows, judge, "y_live", **HARNESS), judge
+    if record is None:
+        return jh.run_axis(rows, judge, "y_live", **HARNESS), judge
+    call, end_repeat = record(judge)
+    result = jh.run_axis(rows, call, "y_live", checkpoint_fn=end_repeat, **HARNESS)
+    return result, judge
 
 
 def june(args) -> int:
     mods = _load_modules(args.scripts)
     cache = _load_cache(mods[1], args.cache)
+    if bool(args.export) != bool(args.frozen):
+        raise SystemExit("--export and --frozen go together")
+    frozen = frozen_signatures(args.frozen) if args.frozen else set()
     failed = 0
+    calls: list[dict] = []
     for name in ("old", "cleaned"):
         rows = mods[0]._load_rows(
             "liveness", f"{args.data_dir}/gold_{name}.jsonl", args.data_dir)
-        result, judge = _replay(mods, rows, cache, "sonnet")
+        run_calls: list[dict] = []
+        result, judge = _replay(
+            mods, rows, cache, "sonnet",
+            record=lambda judge: recorder(judge, name, frozen, run_calls))
+        calls += run_calls
         saved = json.loads(Path(f"{args.data_dir}/result_{name}.json").read_text())
         ok = matches_saved(result, saved, misses=judge.misses)
         failed += not ok
@@ -79,6 +154,14 @@ def june(args) -> int:
               f"hits={judge.hits} misses={judge.misses} "
               f"saved_abstentions={saved['n_abstain']} "
               f"{'REPRODUCED' if ok else 'DOES NOT MATCH'}")
+        if args.export:
+            total_ok = calls_match_saved(run_calls, saved)
+            failed += not total_ok
+            print(f"CHECK June {name} call rows: rows={len(run_calls)} "
+                  f"frozen={sum(r['frozen'] for r in run_calls)} "
+                  f"{'OK' if total_ok else 'FAILED'}")
+    if args.export and not failed:
+        write_jsonl(args.export, calls)
     return 1 if failed else 0
 
 
@@ -169,6 +252,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--cache", required=True, action="append")
         for flag in extra:
             p.add_argument(f"--{flag}", required=True)
+        if name == "june":
+            p.add_argument("--export", help="write one JSONL row per judge call here")
+            p.add_argument("--frozen", help="guided_walk_provisional.jsonl")
         if name == "july":
             p.add_argument("--variant", required=True, action="append",
                            help="NAME=grading_dir, NAME one of " + ", ".join(REPORTED))
