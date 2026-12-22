@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stage 1: rebuild the July liveness-judge kappa and the 19 Dec AUC from saved files
 # only. Stage 2: score the saved calls as SPEC2.md defines, writing data/*.json*.
+# Stage 3: replay the same calls through the Inspect port and compare every row.
 # No model calls: kappa replays read saved responses and block sockets. The only
 # network use is git fetch (missing commits) and pip (a missing environment).
 #
@@ -8,6 +9,7 @@
 #   REMOTE             git remote to fetch from (default: origin)
 #   JUDGE_SCORE_VENV   keep and reuse the Python environment at this path
 #   JUDGE_CACHE_EXTRA  one more saved-response JSONL to try for the July runs
+#   JUDGE_SAMPLES_DIR  keep the Inspect sample files here (for a live run)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -136,6 +138,24 @@ step "19 Dec AUC" "$PY" -W ignore::FutureWarning \
     "$WORK/saved" "$WORK/completion" "$HERE/data/auc_scores.jsonl" "$FROZEN"
 step "Stage 2 scoring" "$PY" "$HERE/stage2_scoring.py"
 
+PORT="$HERE/inspect_port"
+SAMPLES=${JUDGE_SAMPLES_DIR:-$WORK/samples}
+step "Stage 3 June samples" "$PY" "$PORT/export_samples.py" june \
+    --scripts "$WORK/june-code/data-pipeline/scripts" \
+    --data-dir "$SNAP/liveness_resnap" --frozen "$FROZEN" --out "$SAMPLES"
+step "Stage 3 harvest samples" "$PY" "$PORT/export_samples.py" harvest \
+    --scripts "$JULY" --grading-dir "$WORK/gold-pre/data-pipeline/grading" \
+    --corpus-dir "$WORK/pan/data-pipeline/output/pan_migration" \
+    --edges "$SNAP/edge_harvest/edges_r1.jsonl" --quarantine "$QUARANTINE" \
+    --gold-grading-dir "$WORK/gold-auc/data-pipeline/grading" \
+    --frozen "$FROZEN" --out "$SAMPLES"
+step "Stage 3 Inspect port against the old harness" "$PY" "$PORT/compare.py" \
+    --samples-dir "$SAMPLES" --june-calls "$HERE/data/june_calls.jsonl" \
+    --june-results "$SNAP/liveness_resnap" \
+    --edges "$SNAP/edge_harvest/edges_r1.jsonl" \
+    --june-cache "$JUNE_CACHE" --harvest-cache "$HARVEST_CACHE" \
+    --log-dir "$WORK/inspect-logs" --summary "$HERE/data/inspect_port_summary.json"
+
 echo
 echo "===== RESULT"
-grep -E '^(FIGURE|CHECK|FALLBACK|STAGE2|PASSMARK)|^gold with features|^judge-trained, gold topics removed' "$OUT"
+grep -E '^(FIGURE|CHECK|FALLBACK|STAGE2|PASSMARK|PORT)|^gold with features|^judge-trained, gold topics removed' "$OUT"

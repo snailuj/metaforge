@@ -1,0 +1,52 @@
+{
+ "inspect_ai": "0.3.298",
+ "sets": {
+  "june_old": {
+   "model": "replay/sonnet",
+   "rows": 565,
+   "agree": 565,
+   "disagree": 0,
+   "missing": 0,
+   "extra": 0,
+   "gold_mismatch": 0,
+   "abstain": 0,
+   "cache_miss": 0,
+   "gold_rows": 565,
+   "kappa": 0.29663627790003144,
+   "accuracy": 0.6495575221238938,
+   "saved_kappa": 0.29663627790003144,
+   "ok": true
+  },
+  "june_cleaned": {
+   "model": "replay/sonnet",
+   "rows": 565,
+   "agree": 565,
+   "disagree": 0,
+   "missing": 0,
+   "extra": 0,
+   "gold_mismatch": 0,
+   "abstain": 1,
+   "cache_miss": 1,
+   "gold_rows": 564,
+   "kappa": 0.3346851327569057,
+   "accuracy": 0.6719858156028369,
+   "saved_kappa": 0.3346851327569057,
+   "ok": true
+  },
+  "harvest_r1": {
+   "model": "replay/anthropic/claude-sonnet-4.6",
+   "rows": 1947,
+   "agree": 1947,
+   "disagree": 0,
+   "missing": 0,
+   "extra": 0,
+   "gold_mismatch": 0,
+   "abstain": 0,
+   "cache_miss": 0,
+   "gold_rows": 15,
+   "kappa": 0.11764705882352955,
+   "accuracy": 0.6,
+   "ok": true
+  }
+ }
+}
