@@ -101,6 +101,8 @@ def test_matching_sets_pass_with_hand_computed_figures(files):
     assert sets["june_cleaned"]["kappa"] == pytest.approx(8 / 13)
     assert sets["harvest_r1"]["kappa"] == pytest.approx(0.4)
     assert sets["harvest_r1"]["accuracy"] == pytest.approx(2 / 3)
+    # The abstention has a gold label but no verdict, so it is not a scored row.
+    assert sets["june_cleaned"]["gold_rows"] == 5
     assert sets["harvest_r1"]["gold_rows"] == 3
 
 
