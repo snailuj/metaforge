@@ -63,3 +63,76 @@ No Stage 4 model is saved under `data/stage4_*`, so the only model scored in Par
 Path-Geometry alone: the six Stage 4 path features (max, mean, min and spread of hop cosines, hop count, detour), median impute, standard scale, logistic regression, `max_iter=2000`. Trained on the judge's 1,920 labels in `features_r1b.jsonl` (`16c29be`), the 19 Dec training file, after removing every row on a Stage 5 topic by id or word. None was removed: the judge harvest labelled whole topics, so no topic with a judge label has a chain left to pick. C = 0.01, chosen from {0.01, 0.1, 1, 10} by 5-fold StratifiedGroupKFold over topics (seed 0) on training rows only (inner AUC 0.631). The 60 scores in `data/stage5_model_scores.jsonl` were written and committed before any mark existed.
 
 The training topics are all from curated_v2 (the harvest stopped partway through that file); 49 of the 60 test pairs come from the spike files.
+
+## What the grading tool showed, and what the page shows
+
+The grade panel (`git show c0c1803^:web/src/components/mf-grade-panel.ts`, render at lines 486 to 559; deleted in `c0c1803`, 2026-12-11) showed, per chain:
+
+| Grading tool | Marking page |
+|---|---|
+| The path, each step's phrase, with its head word in small italics where the two differ (line 506) | Same: first and last words large, middle steps down a rule, head word muted beside its phrase |
+| Tap or hover a step: the WordNet meaning and kind of its word from `chain_glosses_provisional.jsonl`, or "no gloss for this sense" (lines 361 to 379) | Tap a step: its meaning, or "No meaning saved for this step" |
+| Topic and vehicle rows: word, kind (noun, verb, adj, adv), meaning (lines 231 to 251) | Shown under each large word, kinds spelled out |
+| A sense list per step, for ticking other apt senses (lines 300 to 355) | Left out: a sense tick, not a live/dead call |
+| "last saved" prior verdict, and a ring on the button of the prior verdict (lines 488 to 498, 512 to 517) | Left out: the owner's own earlier label |
+| Live, Dead, Irrelevant; linkage, tiers, confidence, tags, notes | Live and Dead only, as asked |
+| The walk's triage score and structural flags | Never sent to the panel (`grading.ts` lines 142 to 146); not on the page either |
+
+The grading tool had no on-screen definition of live and dead, so nothing could be copied verbatim. The page's line is new wording, close to the owner's rubric in `liveness_judge_persona.md` (lines 41 to 50): "Live: the pair makes you see the first word in a fresh way. Dead: the pair is worn out, says nearly the same thing twice, or your eye slides past it."
+
+The page embeds only `pair_id`, the two words with kind and meaning, and the path with meanings, in a fixed shuffle (`stage5/build_page.py`, `default_rng(20261228)`). `stage5/test_build_page.py` checks that nothing else is embedded: no signature, word id, source file, family, label or model output.
+
+### Saving
+
+Marks go to `db.doc("marks/" + pair_id).set({pair_id, mark, at})` and to this browser's `localStorage`. Editing waits for the first full read of `marks`, so a revisit opens at the first unmarked pair. If the store is missing, errors, or gives no full read within 10 s, the page says saving is off and keeps marks in the browser; Download my marks saves `stage5-marks.json` (a list of `{pair_id, mark, at}`) at any time. When publishing, a suggested declaration that lets only the owner read or write marks: `{db: {rules: [{path: "marks", read: "owner", write: "owner"}]}}`.
+
+### Floor (ux-floor)
+
+`stage5/test_marking_page.cjs` checks, light and dark: axe finds no violation and the junk-text check finds nothing in loading, unmarked, step open, marked with a failed save, saving off and done; every visible button is at least 44 by 44 px at 390, 720 (1440 at 200% zoom) and 1440 px wide, with no sideways scroll; Tab shows a 3 px ring. Colours are tokens with a dark set; text contrast is at least 6.5:1, control borders at least 3.2:1. The one motion (progress bar width) sits inside `prefers-reduced-motion: no-preference`. Layout uses logical properties. Live and Dead are a pair of equal controls on purpose: a dominant one would push the mark. N/A: form inputs (none), destructive actions (none; a mark changes, never clears), images (none), navigation (one page).
+
+Screenshots: `/mnt/project-files/screenshots/stage5/` (`pair-`, `marked-` at 390 and 1440, light and dark; `saving-off-` and `done-` at both widths).
+
+## Marking page: states and transitions (`stage5/marking.html`)
+
+Two regions, each its own table.
+
+### Saving
+
+| State | Shown as |
+|---|---|
+| Loading | "Loading your saved marks" (status); Live and Dead disabled |
+| On | "Saving is on" then "Saved" after each write (status) |
+| Failed | "Your last mark did not save online. It is kept in this browser." with Try saving again (alert) |
+| Off | "Saving is off on this page. Your marks stay in this browser. Download them when you finish." (alert) |
+
+| State | store found | no store | first full read | listener error | 10 s pass | write fails | write succeeds | Try saving again |
+|---|---|---|---|---|---|---|---|---|
+| Loading | subscribe, stay | Off | merge, write local-newer marks, On, open first unmarked pair | Off | Off, keep listening | no-op: no writes before a read | no-op | not shown |
+| On | no-op (resolves once) | no-op | merge newer marks from elsewhere, no write | Off | no-op: timer cleared | Failed | On, "Saved" | not shown |
+| Failed | no-op | no-op | merge as On | Off | no-op | stay Failed | On when nothing is left failed | retry each failed mark, button disabled while in flight |
+| Off | no-op | no-op | merge, write local-newer marks, On; stay on the same pair | stay Off | no-op | no-op: no store | no-op | not shown |
+
+Merge rule: per pair, the record with the later `at` wins. A write goes out only when the mark changed, one write at a time per document; a second change while one is in flight waits and sends only the latest value.
+
+### Pair
+
+| State | Shown as |
+|---|---|
+| Locked | the pair is shown, Live and Dead disabled |
+| Unmarked | "Not marked yet"; Next hidden |
+| Marked live / dead | that button filled with a tick and `aria-pressed`, "Your mark: live"; Next shown |
+| Done | "All 60 pairs are marked", Download my marks, Look over my marks |
+
+| State | Live or Dead (button, L, D) | Back (button, left arrow) | Next (button, right arrow) | mark from another device | Download my marks |
+|---|---|---|---|---|---|
+| Locked | no-op | no-op (disabled) | no-op | shown when it arrives | downloads this browser's marks |
+| Unmarked | sets the mark, saves, moves on | previous pair; disabled on the first | no-op (hidden) | shows it | downloads |
+| Marked, same answer | no write, moves on | previous pair | moves on | newer one shows | downloads |
+| Marked, other answer | changes the mark, saves, moves on | previous pair | moves on | newer one shows | downloads |
+| Done | no-op | pair 60 | no-op | counts update | downloads |
+
+"Moves on" means the next pair; after pair 60, the first unmarked pair, or Done when none is left.
+
+Repeated gestures: the same answer twice is idempotent (no second write). Back and Next step one pair per press. Download twice downloads the same file twice. Try saving again ignores presses while its retry is in flight.
+
+Inverse of a mark: Back, then the other answer. There is no clear: every pair must end with a mark. Keys with Ctrl, Alt or Meta held are ignored, so browser shortcuts still work.

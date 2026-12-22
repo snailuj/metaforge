@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live or dead: 60 pairs</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #F1F3F7;
+    --surface: #FFFFFF;
+    --ink: #17213A;
+    --ink-soft: #4B5672;
+    --line: #7D879E;
+    --accent: #7A4E00;
+    --track: #D5DAE3;
+    --font-words: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --size-small: 0.875rem;
+    --size-body: 1rem;
+    --size-answer: 1.25rem;
+    --size-word: clamp(2.25rem, 7vw, 3.25rem);
+    --space: 0.5rem;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0E1424;
+      --surface: #182036;
+      --ink: #E9EDF5;
+      --ink-soft: #A7B1C6;
+      --line: #6B7690;
+      --accent: #E3B65C;
+      --track: #2A3550;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  body {
+    margin: 0; color: var(--ink); background: var(--paper);
+    font: var(--size-body)/1.5 var(--font-ui);
+  }
+  .page { max-inline-size: 38rem; margin-inline: auto; padding-inline: calc(var(--space) * 4); }
+  .sr-only {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
+  header { padding-block: calc(var(--space) * 4) calc(var(--space) * 2); }
+  h1 { font: 600 var(--size-answer)/1.3 var(--font-ui); margin: 0; }
+  .defs { margin-block: var(--space) 0; color: var(--ink-soft); }
+  .defs strong { color: var(--ink); font-weight: 600; }
+  .progress { display: flex; flex-wrap: wrap; gap: calc(var(--space) * 2); align-items: baseline;
+    margin-block-start: calc(var(--space) * 3); font-size: var(--size-small); color: var(--ink-soft); }
+  #position { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar { flex-basis: 100%; block-size: 3px; background: var(--track); border-radius: 2px; overflow: hidden; }
+  .bar span { display: block; block-size: 100%; inline-size: 0; background: var(--ink); }
+  main { padding-block-end: calc(var(--space) * 3); }
+
+  /* The pair: first word, the path down a thin rule, last word. */
+  .pair { padding-block: calc(var(--space) * 2); outline-offset: 6px; }
+  .word p { margin: 0; }
+  .big {
+    font: 400 var(--size-word)/1.1 var(--font-words); letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
+  }
+  .meaning { color: var(--ink-soft); margin-block-start: var(--space); max-inline-size: 34rem; }
+  .meaning i { color: var(--ink); margin-inline-end: 0.35em; }
+  .path {
+    list-style: none; margin: calc(var(--space) * 2) 0; padding: 0;
+    border-inline-start: 2px solid var(--line); margin-inline-start: 0.6rem;
+  }
+  .path li { padding-inline-start: calc(var(--space) * 2); }
+  button.step {
+    font: inherit; color: var(--ink); background: none; border: 0; cursor: pointer;
+    min-block-size: 44px; min-inline-size: 44px; padding: 0.35rem 0; text-align: start;
+    text-decoration: underline dotted var(--ink-soft); text-underline-offset: 0.25em;
+  }
+  button.step[aria-expanded="true"] { text-decoration-style: solid; }
+  .head { color: var(--ink-soft); font-style: italic; font-size: var(--size-small); margin-inline-start: 0.4em; }
+  .step-meaning { margin: 0 0 var(--space); color: var(--ink-soft); }
+  .hint { font-size: var(--size-small); color: var(--ink-soft); margin: 0 0 calc(var(--space) * 2); }
+
+  /* Answer bar: kept in thumb reach at the bottom of the screen. */
+  .answer-bar {
+    position: sticky; inset-block-end: 0; background: var(--paper);
+    border-block-start: 1px solid var(--line);
+    padding-block: calc(var(--space) * 2) calc(var(--space) * 2 + env(safe-area-inset-bottom, 0px));
+  }
+  #current-mark { margin: 0 0 var(--space); font-size: var(--size-small); color: var(--ink-soft); }
+  .answers { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--space) * 2); }
+  button { font-family: var(--font-ui); }
+  .answer {
+    min-block-size: 64px; font-size: var(--size-answer); font-weight: 600;
+    color: var(--ink); background: var(--surface); border: 2px solid var(--line); border-radius: 10px;
+    cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 0.5em;
+  }
+  .answer[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .answer .tick { display: none; }
+  .answer[aria-pressed="true"] .tick { display: inline; }
+  kbd {
+    font: var(--size-small) var(--font-ui); border: 1px solid currentColor; border-radius: 4px;
+    padding: 0 0.35em; opacity: 0.85;
+  }
+  .moves { display: flex; justify-content: space-between; gap: calc(var(--space) * 2); margin-block-start: calc(var(--space) * 1.5); }
+  .quiet {
+    min-block-size: 44px; min-inline-size: 44px; padding-inline: calc(var(--space) * 2);
+    font-size: var(--size-body); color: var(--ink); background: none;
+    border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  }
+  .primary { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 600; }
+  button:disabled { cursor: not-allowed; opacity: 0.5; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  /* Headings that take focus after a move are not controls: a quieter ring. */
+  #pair:focus-visible, #done-heading:focus-visible { outline: 2px solid var(--line); }
+
+  footer { padding-block: calc(var(--space) * 3) calc(var(--space) * 5); }
+  .notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space) calc(var(--space) * 2); }
+  #save-alert:empty { display: none; }
+  #save-alert {
+    margin: calc(var(--space) * 2) 0 0; flex: 1 1 18rem; font-size: var(--size-small); color: var(--ink);
+    border-inline-start: 4px solid var(--accent); padding-inline-start: var(--space);
+  }
+  #retry { margin-block-start: calc(var(--space) * 2); }
+
+  #done-view h2 { font: 400 var(--size-word)/1.15 var(--font-words); margin: calc(var(--space) * 2) 0; outline-offset: 6px; }
+  .done-row { display: flex; flex-wrap: wrap; gap: calc(var(--space) * 2); }
+  [hidden] { display: none !important; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .bar span { transition: inline-size 200ms ease-out; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>Live or dead: 60 pairs</h1>
+    <p class="defs"><strong>Live</strong>: the pair makes you see the first word in a fresh way. <strong>Dead</strong>: the pair is worn out, says nearly the same thing twice, or your eye slides past it.</p>
+    <div class="progress">
+      <span id="position">1 of 60</span>
+      <span id="marked-count">0 marked</span>
+      <span id="save-state" role="status">Loading your saved marks&hellip;</span>
+      <div class="bar" aria-hidden="true"><span id="bar-fill"></span></div>
+    </div>
+    <div class="notice">
+      <p id="save-alert" role="alert"></p>
+      <button type="button" class="quiet" id="retry" hidden>Try saving again</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="pair-view" aria-label="Pair to mark">
+      <div class="pair" id="pair" tabindex="-1">
+        <div class="word">
+          <p class="big" id="topic-word"></p>
+          <p class="meaning" id="topic-meaning"></p>
+        </div>
+        <ol class="path" id="path" aria-label="Steps from the first word to the last"></ol>
+        <div class="word">
+          <p class="big" id="vehicle-word"></p>
+          <p class="meaning" id="vehicle-meaning"></p>
+        </div>
+      </div>
+      <p class="hint">Tap a step to see what it means.</p>
+    </section>
+
+    <section id="done-view" hidden aria-labelledby="done-heading">
+      <h2 id="done-heading" tabindex="-1">All 60 pairs are marked</h2>
+      <p id="done-save"></p>
+      <div class="done-row">
+        <button type="button" class="quiet" id="review">Look over my marks</button>
+        <button type="button" class="quiet" id="done-back">Back</button>
+      </div>
+    </section>
+    <div class="answer-bar" id="answer-bar">
+      <p id="current-mark">Not marked yet</p>
+      <div class="answers" role="group" aria-label="Your mark for this pair">
+        <button type="button" class="answer" id="live" aria-pressed="false" aria-keyshortcuts="L" disabled><span class="tick" aria-hidden="true">&#10003;</span>Live <kbd aria-hidden="true">L</kbd></button>
+        <button type="button" class="answer" id="dead" aria-pressed="false" aria-keyshortcuts="D" disabled><span class="tick" aria-hidden="true">&#10003;</span>Dead <kbd aria-hidden="true">D</kbd></button>
+      </div>
+      <div class="moves">
+        <button type="button" class="quiet" id="back" aria-keyshortcuts="ArrowLeft" disabled>Back</button>
+        <button type="button" class="quiet" id="next" aria-keyshortcuts="ArrowRight" hidden>Next</button>
+      </div>
+    </div>
+    <div class="sr-only" id="announce" aria-live="polite"></div>
+  </main>
+
+  <footer>
+    <button type="button" class="quiet" id="download">Download my marks</button>
+  </footer>
+</div>
+
+<script type="application/json" id="pairs-data">[{"pair_id":"pdd042e92bb","topic":{"word":"inclination","kind":"noun","meaning":"a characteristic likelihood of or natural disposition toward a certain condition or character or effect"},"vehicle":{"word":"keel","kind":"noun","meaning":"one of the main longitudinal beams (or plates) of the hull of a vessel; can extend vertically into the water to provide lateral stability"},"chain":[{"phrase":"inclination","meaning":"a characteristic likelihood of or natural disposition toward a certain condition or character or effect"},{"phrase":"leaning","meaning":"the act of deviating from a vertical position"},{"phrase":"ballast","meaning":"any heavy material used to stabilize a ship or airship"},{"phrase":"keel","meaning":"one of the main longitudinal beams (or plates) of the hull of a vessel; can extend vertically into the water to provide lateral stability"}]},{"pair_id":"p2dccf8af7d","topic":{"word":"refutation","kind":"noun","meaning":"the act of determining that something is false"},"vehicle":{"word":"crucible","kind":"noun","meaning":"a vessel made of material that does not melt easily; used for high temperature chemical reactions"},"chain":[{"phrase":"refutation","meaning":"the act of determining that something is false"},{"phrase":"trial","meaning":"(sports) a preliminary competition to determine qualifications"},{"phrase":"heat","meaning":"the trait of being intensely emotional"},{"phrase":"crucible","meaning":"a vessel made of material that does not melt easily; used for high temperature chemical reactions"}]},{"pair_id":"p87a60ba5e9","topic":{"word":"courage","kind":"noun","meaning":"a quality of spirit that enables you to face danger or pain without showing fear"},"vehicle":{"word":"compass","kind":"noun","meaning":"navigational instrument for finding directions"},"chain":[{"phrase":"courage","meaning":"a quality of spirit that enables you to face danger or pain without showing fear"},{"phrase":"orientation under disruption","meaning":"a course introducing a new situation or environment","head":"orientation"},{"phrase":"pointing true","meaning":null,"head":"pointing"},{"phrase":"magnetic needle","meaning":"a slender pointer for indicating the reading on the scale of a measuring instrument","head":"needle"},{"phrase":"compass","meaning":"navigational instrument for finding directions"}]},{"pair_id":"pc1a69a1d28","topic":{"word":"inbreeding","kind":"noun","meaning":"the act of mating closely related individuals"},"vehicle":{"word":"knot","kind":"noun","meaning":"any of various fastenings formed by looping and tying a rope (or cord) upon itself or to another rope or to another object"},"chain":[{"phrase":"inbreeding","meaning":"the act of mating closely related individuals"},{"phrase":"tangled bloodlines","meaning":null,"head":"bloodlines"},{"phrase":"tightened loop","meaning":"anything with a round or oval shape (formed by a curve that is closed and does not intersect itself)","head":"loop"},{"phrase":"knot","meaning":"any of various fastenings formed by looping and tying a rope (or cord) upon itself or to another rope or to another object"}]},{"pair_id":"p401da1dad7","topic":{"word":"reassembly","kind":"noun","meaning":"assembling again"},"vehicle":{"word":"mosaic","kind":"noun","meaning":"art consisting of a design made of small pieces of colored stone or glass"},"chain":[{"phrase":"reassembly","meaning":"assembling again"},{"phrase":"shards","meaning":null},{"phrase":"arrangement","meaning":"an orderly grouping (of things or persons) considered as a unit; the result of arranging"},{"phrase":"tessellation","meaning":"the careful juxtaposition of shapes in a pattern"},{"phrase":"mosaic","meaning":"art consisting of a design made of small pieces of colored stone or glass"}]},{"pair_id":"p3f70b37093","topic":{"word":"covenant","kind":"noun","meaning":"a signed written agreement between two or more parties (nations) to perform some action"},"vehicle":{"word":"mortar","kind":"noun","meaning":"used as a bond in masonry or for covering a wall"},"chain":[{"phrase":"covenant","meaning":"a signed written agreement between two or more parties (nations) to perform some action"},{"phrase":"adhesive between powers","meaning":"a substance that unites or bonds surfaces together","head":"adhesive"},{"phrase":"material filling the joint","meaning":"having material or physical form or substance","head":"material"},{"phrase":"mortar","meaning":"used as a bond in masonry or for covering a wall"}]},{"pair_id":"p923d897c2f","topic":{"word":"guitar","kind":"noun","meaning":"a stringed instrument usually having six strings; played by strumming or plucking"},"vehicle":{"word":"sail","kind":"noun","meaning":"a large piece of fabric (usually canvas fabric) by means of which wind is used to propel a sailing vessel"},"chain":[{"phrase":"guitar","meaning":"a stringed instrument usually having six strings; played by strumming or plucking"},{"phrase":"hollow body","meaning":"a resonating chamber in a musical instrument (as the body of a violin)","head":"body"},{"phrase":"billowing chamber","meaning":"a natural or artificial enclosed space","head":"chamber"},{"phrase":"sail","meaning":"a large piece of fabric (usually canvas fabric) by means of which wind is used to propel a sailing vessel"}]},{"pair_id":"p4e56ee5542","topic":{"word":"duplication","kind":"noun","meaning":"the act of copying or making a duplicate (or duplicates) of something"},"vehicle":{"word":"hologram","kind":"noun","meaning":"the intermediate photograph (or photographic record) that contains information for reproducing a three-dimensional image by holography"},"chain":[{"phrase":"duplication","meaning":"the act of copying or making a duplicate (or duplicates) of something"},{"phrase":"fragment containing the whole","meaning":"a piece broken off or cut off of something else","head":"fragment"},{"phrase":"distributed encoding","meaning":"the activity of converting data or information into code","head":"encoding"},{"phrase":"hologram","meaning":"the intermediate photograph (or photographic record) that contains information for reproducing a three-dimensional image by holography"}]},{"pair_id":"pe9a475a98b","topic":{"word":"plate","kind":"noun","meaning":"a rigid layer of the Earth's crust that is believed to drift slowly"},"vehicle":{"word":"raft","kind":"noun","meaning":"a flat float (usually made of logs or planks) that can be used for transport or as a platform for swimmers"},"chain":[{"phrase":"plate","meaning":"a rigid layer of the Earth's crust that is believed to drift slowly"},{"phrase":"buoyant slab","meaning":"block consisting of a thick piece of something","head":"slab"},{"phrase":"current","meaning":"a steady flow of a fluid (usually from natural causes)"},{"phrase":"passive drift","meaning":"the gradual departure from an intended course due to external influences (as a ship or plane)","head":"drift"},{"phrase":"raft","meaning":"a flat float (usually made of logs or planks) that can be used for transport or as a platform for swimmers"}]},{"pair_id":"pc13e83a285","topic":{"word":"ideology","kind":"noun","meaning":"imaginary or visionary theorization"},"vehicle":{"word":"map","kind":"noun","meaning":"(mathematics) a mathematical relation such that each element of a given set (the domain of the function) is associated with an element of another set (the range of the function)"},"chain":[{"phrase":"ideology","meaning":"imaginary or visionary theorization"},{"phrase":"theory of reality","meaning":"a well-substantiated explanation of some aspect of the natural world; an organized system of accepted knowledge that applies in a variety of circumstances to explain a specific set of phenomena","head":"theory"},{"phrase":"schematic model","meaning":"a hypothetical description of a complex entity or process","head":"model"},{"phrase":"navigational grid","meaning":"a system of high tension cables by which electrical power is distributed throughout a region","head":"grid"},{"phrase":"map","meaning":"(mathematics) a mathematical relation such that each element of a given set (the domain of the function) is associated with an element of another set (the range of the function)"}]},{"pair_id":"pbcd6c924b0","topic":{"word":"investment","kind":"noun","meaning":"outer layer or covering of an organ or part or organism"},"vehicle":{"word":"cocoon","kind":"noun","meaning":"silky envelope spun by the larvae of many insects to protect pupas and by spiders to protect eggs"},"chain":[{"phrase":"investment","meaning":"outer layer or covering of an organ or part or organism"},{"phrase":"enveloping membrane","meaning":"a thin pliable sheet of material","head":"membrane"},{"phrase":"spun casing","meaning":"the enclosing frame around a door or window opening","head":"casing"},{"phrase":"cocoon","meaning":"silky envelope spun by the larvae of many insects to protect pupas and by spiders to protect eggs"}]},{"pair_id":"p795e470e59","topic":{"word":"grief","kind":"noun","meaning":"intense sorrow caused by loss of a loved one (especially by death)"},"vehicle":{"word":"ocean","kind":"noun","meaning":"anything apparently limitless in quantity or volume"},"chain":[{"phrase":"grief","meaning":"intense sorrow caused by loss of a loved one (especially by death)"},{"phrase":"surging emotion","meaning":"any strong feeling","head":"emotion"},{"phrase":"ebb and flow","meaning":"dominant course (suggestive of running water) of successive events or ideas","head":"flow"},{"phrase":"tide","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"},{"phrase":"ocean","meaning":"anything apparently limitless in quantity or volume"}]},{"pair_id":"p2033c6c0ef","topic":{"word":"outset","kind":"noun","meaning":"the time at which something is supposed to begin"},"vehicle":{"word":"keel","kind":"noun","meaning":"one of the main longitudinal beams (or plates) of the hull of a vessel; can extend vertically into the water to provide lateral stability"},"chain":[{"phrase":"outset","meaning":"the time at which something is supposed to begin"},{"phrase":"foundation","meaning":"lowest support of a structure"},{"phrase":"structural spine","meaning":"the part of a book's cover that encloses the inner side of the book's pages and that faces outward when the book is shelved","head":"spine"},{"phrase":"keel","meaning":"one of the main longitudinal beams (or plates) of the hull of a vessel; can extend vertically into the water to provide lateral stability"}]},{"pair_id":"p0b00c51e8c","topic":{"word":"chino","kind":"noun","meaning":"a coarse twilled cotton fabric frequently used for uniforms"},"vehicle":{"word":"millstone","kind":"noun","meaning":"one of a pair of heavy flat disk-shaped stones that are rotated against one another to grind the grain"},"chain":[{"phrase":"chino","meaning":"a coarse twilled cotton fabric frequently used for uniforms"},{"phrase":"coarse grain","meaning":"the direction, texture, or pattern of fibers found in wood or leather or stone or in a woven fabric","head":"grain"},{"phrase":"grinding surface","meaning":"a device that provides reactive force when in motion relative to the surrounding air; can lift or control a plane in flight","head":"surface"},{"phrase":"millstone","meaning":"one of a pair of heavy flat disk-shaped stones that are rotated against one another to grind the grain"}]},{"pair_id":"p5ee9773a96","topic":{"word":"repulsion","kind":"noun","meaning":"intense aversion"},"vehicle":{"word":"venom","kind":"noun","meaning":"toxin secreted by animals; secreted by certain snakes and poisonous insects (e.g., spiders and scorpions)"},"chain":[{"phrase":"repulsion","meaning":"intense aversion"},{"phrase":"toxic contact","meaning":"the state or condition of touching or of being in immediate proximity","head":"contact"},{"phrase":"injected poison","meaning":"any substance that causes injury or illness or death of a living organism","head":"poison"},{"phrase":"venom","meaning":"toxin secreted by animals; secreted by certain snakes and poisonous insects (e.g., spiders and scorpions)"}]},{"pair_id":"p60dcc4f556","topic":{"word":"consistency","kind":"noun","meaning":"logical coherence and accordance with the facts"},"vehicle":{"word":"rhythm","kind":"noun","meaning":"(architecture) the repetitive use of a group of visual elements to establish a recognizable pattern"},"chain":[{"phrase":"consistency","meaning":"logical coherence and accordance with the facts"},{"phrase":"regularity","meaning":"the quality of being characterized by a fixed principle or rate"},{"phrase":"repetition","meaning":"the repeated use of the same word or word pattern as a rhetorical device"},{"phrase":"temporal pattern","meaning":"a customary way of operation or behavior","head":"pattern"},{"phrase":"rhythm","meaning":"(architecture) the repetitive use of a group of visual elements to establish a recognizable pattern"}]},{"pair_id":"p244ab895d9","topic":{"word":"neighborliness","kind":"noun","meaning":"a disposition to be friendly and helpful to neighbors"},"vehicle":{"word":"mycelium","kind":"noun","meaning":"the vegetative part of a fungus consisting of a mass of branching threadlike hyphae"},"chain":[{"phrase":"neighborliness","meaning":"a disposition to be friendly and helpful to neighbors"},{"phrase":"quiet reciprocity","meaning":"mutual exchange of commercial or other privileges","head":"reciprocity"},{"phrase":"root network","meaning":"an interconnected system of things or people","head":"network"},{"phrase":"mycelium","meaning":"the vegetative part of a fungus consisting of a mass of branching threadlike hyphae"}]},{"pair_id":"pe0ce48fe7c","topic":{"word":"time","kind":"noun","meaning":"the continuum of experience in which events pass from the future through the present to the past"},"vehicle":{"word":"amber","kind":"noun","meaning":"a hard yellowish to brownish translucent fossil resin; used for jewelry"},"chain":[{"phrase":"time","meaning":"the continuum of experience in which events pass from the future through the present to the past"},{"phrase":"preservation","meaning":"an occurrence of improvement by virtue of preventing loss or injury or other change"},{"phrase":"resin","meaning":"any of a class of solid or semisolid viscous substances obtained either as exudations from certain plants or prepared by polymerization of simple molecules"},{"phrase":"amber","meaning":"a hard yellowish to brownish translucent fossil resin; used for jewelry"}]},{"pair_id":"pacc7c99513","topic":{"word":"ton","kind":"noun","meaning":"a United States unit of weight equivalent to 2000 pounds"},"vehicle":{"word":"anvil","kind":"noun","meaning":"a heavy block of iron or steel on which hot metals are shaped by hammering"},"chain":[{"phrase":"ton","meaning":"a United States unit of weight equivalent to 2000 pounds"},{"phrase":"forging weight","meaning":"sports equipment used in calisthenic exercises and weightlifting; it is not attached to anything and is raised and lowered by use of the hands and arms","head":"weight"},{"phrase":"iron block","meaning":"a solid piece of something (usually having flat rectangular sides)","head":"block"},{"phrase":"anvil","meaning":"a heavy block of iron or steel on which hot metals are shaped by hammering"}]},{"pair_id":"p5ef3e625f4","topic":{"word":"putter","kind":"noun","meaning":"a golfer who is putting"},"vehicle":{"word":"dowser","kind":"noun","meaning":"someone who uses a divining rod to find underground water"},"chain":[{"phrase":"putter","meaning":"a golfer who is putting"},{"phrase":"subtle slope","meaning":"the property possessed by a line or surface that departs from the horizontal","head":"slope"},{"phrase":"water beneath","meaning":"binary compound that occurs at room temperature as a clear colorless odorless tasteless liquid; freezes into ice below 0 degrees centigrade and boils above 100 degrees centigrade; widely used as a solvent","head":"water"},{"phrase":"dowser","meaning":"someone who uses a divining rod to find underground water"}]},{"pair_id":"p2c4d025f68","topic":{"word":"impression","kind":"noun","meaning":"(dentistry) an imprint of the teeth and gums in wax or plaster"},"vehicle":{"word":"effigy","kind":"noun","meaning":"a representation of a person (especially in the form of sculpture)"},"chain":[{"phrase":"impression","meaning":"(dentistry) an imprint of the teeth and gums in wax or plaster"},{"phrase":"molded form","meaning":"(physical chemistry) a distinct state of matter in a system; matter that is identical in chemical composition and physical state and separated from other material by the phase boundary","head":"form"},{"phrase":"likeness","meaning":"similarity in appearance or character or nature between persons or things"},{"phrase":"effigy","meaning":"a representation of a person (especially in the form of sculpture)"}]},{"pair_id":"p730dbe29e1","topic":{"word":"showstopper","kind":"noun","meaning":"something that is strikingly attractive or has great popular appeal"},"vehicle":{"word":"aria","kind":"noun","meaning":"an elaborate song for solo voice"},"chain":[{"phrase":"showstopper","meaning":"something that is strikingly attractive or has great popular appeal"},{"phrase":"suspended breath","meaning":"a slight movement of the air","head":"breath"},{"phrase":"solo voice","meaning":"the melody carried by a particular voice or instrument in polyphonic music","head":"voice"},{"phrase":"operatic climax","meaning":"the decisive moment in a novel or play","head":"climax"},{"phrase":"aria","meaning":"an elaborate song for solo voice"}]},{"pair_id":"p6d2adb54b9","topic":{"word":"monarchy","kind":"noun","meaning":"an autocracy governed by a monarch who usually inherits the authority"},"vehicle":{"word":"tide","kind":"noun","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"},"chain":[{"phrase":"monarchy","meaning":"an autocracy governed by a monarch who usually inherits the authority"},{"phrase":"cyclical power","meaning":"a state powerful enough to influence events throughout the world","head":"power"},{"phrase":"rising dynasty","meaning":"a sequence of powerful leaders in the same family","head":"dynasty"},{"phrase":"cresting wave","meaning":"a member of the women's reserve of the United States Navy; originally organized during World War II but now no longer a separate branch","head":"wave"},{"phrase":"tide","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"}]},{"pair_id":"p370c2ed006","topic":{"word":"vulgarity","kind":"noun","meaning":"the quality of lacking taste and refinement"},"vehicle":{"word":"mud","kind":"noun","meaning":"water soaked soil; soft wet earth"},"chain":[{"phrase":"vulgarity","meaning":"the quality of lacking taste and refinement"},{"phrase":"base material","meaning":"having material or physical form or substance","head":"material"},{"phrase":"clay","meaning":"a very fine-grained soil that is plastic when moist but hard when fired"},{"phrase":"mud","meaning":"water soaked soil; soft wet earth"}]},{"pair_id":"p88cf449e52","topic":{"word":"whirlpool","kind":"noun","meaning":"a powerful circular current of water (usually the result of conflicting tides)"},"vehicle":{"word":"obsession","kind":"noun","meaning":"an irrational motive for performing trivial or repetitive actions, even against your will"},"chain":[{"phrase":"whirlpool","meaning":"a powerful circular current of water (usually the result of conflicting tides)"},{"phrase":"circular motion","meaning":"an optical illusion of motion produced by viewing a rapid succession of still pictures of a moving object","head":"motion"},{"phrase":"rumination","meaning":"regurgitation of small amounts of food; seen in some infants after feeding"},{"phrase":"obsession","meaning":"an irrational motive for performing trivial or repetitive actions, even against your will"}]},{"pair_id":"p1243767a33","topic":{"word":"disgust","kind":"noun","meaning":"strong feelings of dislike"},"vehicle":{"word":"carrion","kind":"noun","meaning":"the dead and rotting body of an animal; unfit for human food"},"chain":[{"phrase":"disgust","meaning":"strong feelings of dislike"},{"phrase":"death","meaning":"the permanent end of all life functions in an organism or part of an organism"},{"phrase":"putrid flesh","meaning":"remove adhering flesh from (hides) when preparing leather manufacture","head":"flesh"},{"phrase":"carrion","meaning":"the dead and rotting body of an animal; unfit for human food"}]},{"pair_id":"pe222bd94f0","topic":{"word":"mirage","kind":"noun","meaning":"something illusory and unattainable"},"vehicle":{"word":"horizon","kind":"noun","meaning":"the line at which the sky and Earth appear to meet"},"chain":[{"phrase":"mirage","meaning":"something illusory and unattainable"},{"phrase":"receding distance","meaning":"the property created by the space between two objects or points","head":"distance"},{"phrase":"vanishing line","meaning":"space for one line of print (one column wide and 1/14 inch deep) used to measure advertising","head":"line"},{"phrase":"horizon","meaning":"the line at which the sky and Earth appear to meet"}]},{"pair_id":"p381293fde7","topic":{"word":"ampersand","kind":"noun","meaning":"a punctuation mark (‘&’) used to represent conjunction (and)"},"vehicle":{"word":"graft","kind":"verb","meaning":"cause to grow together parts from different plants"},"chain":[{"phrase":"ampersand","meaning":"a punctuation mark (‘&’) used to represent conjunction (and)"},{"phrase":"union","meaning":"healing process involving the growing together of the edges of a wound or the growing together of broken bones"},{"phrase":"cut stem","meaning":"a slender or elongated structure that supports a plant or fungus or a plant part or plant organ","head":"stem"},{"phrase":"joined scion","meaning":"a descendant or heir","head":"scion"},{"phrase":"graft","meaning":"cause to grow together parts from different plants"}]},{"pair_id":"p807086ab70","topic":{"word":"life","kind":"noun","meaning":"living things collectively"},"vehicle":{"word":"tapestry","kind":"noun","meaning":"a wall hanging of heavy handwoven fabric often with pictorial designs"},"chain":[{"phrase":"life","meaning":"living things collectively"},{"phrase":"moments","meaning":null},{"phrase":"interwoven threads","meaning":"informal terms for clothing","head":"threads"},{"phrase":"emerging pattern","meaning":"plan or create according to a model or models","head":"pattern"},{"phrase":"whole image","meaning":"(Jungian psychology) a personal facade that one presents to the world","head":"image"},{"phrase":"tapestry","meaning":"a wall hanging of heavy handwoven fabric often with pictorial designs"}]},{"pair_id":"pef40fabe64","topic":{"word":"fibula","kind":"noun","meaning":"the outer and thinner of the two bones of the human leg between the knee and ankle"},"vehicle":{"word":"tine","kind":"noun","meaning":"prong on a fork or pitchfork or antler"},"chain":[{"phrase":"fibula","meaning":"the outer and thinner of the two bones of the human leg between the knee and ankle"},{"phrase":"thin outer bone","meaning":"rigid connective tissue that makes up the skeleton of vertebrates","head":"bone"},{"phrase":"projecting prong","meaning":"a pointed projection","head":"prong"},{"phrase":"tine","meaning":"prong on a fork or pitchfork or antler"}]},{"pair_id":"pca4086bfa3","topic":{"word":"quicksand","kind":"noun","meaning":"a pit filled with loose wet sand into which objects are sucked down"},"vehicle":{"word":"nostalgia","kind":"noun","meaning":"longing for something past"},"chain":[{"phrase":"quicksand","meaning":"a pit filled with loose wet sand into which objects are sucked down"},{"phrase":"invisible depth","meaning":"the attribute or quality of being deep, strong, or intense","head":"depth"},{"phrase":"sediment","meaning":"matter that has been deposited by some natural process"},{"phrase":"buried memory","meaning":"the cognitive processes whereby past experience is remembered","head":"memory"},{"phrase":"nostalgia","meaning":"longing for something past"}]},{"pair_id":"pb96a4a58d3","topic":{"word":"cohesion","kind":"noun","meaning":"(botany) the process in some plants of parts growing together that are usually separate (such as petals)"},"vehicle":{"word":"crystallisation","kind":"noun","meaning":"the formation of crystals"},"chain":[{"phrase":"cohesion","meaning":"(botany) the process in some plants of parts growing together that are usually separate (such as petals)"},{"phrase":"molecular attraction","meaning":"the force by which one object attracts another","head":"attraction"},{"phrase":"ordered bonding","meaning":"a close personal relationship that forms between people (as between husband and wife or parent and child)","head":"bonding"},{"phrase":"lattice","meaning":"an arrangement of points or particles or objects in a regular periodic pattern in 2 or 3 dimensions"},{"phrase":"crystal","meaning":"a solid formed by the solidification of a chemical and having a highly regular atomic structure"},{"phrase":"crystallisation","meaning":"the formation of crystals"}]},{"pair_id":"pb7dbd8f5a3","topic":{"word":"democracy","kind":"noun","meaning":"the political orientation of those who favor government by the people or by their elected representatives"},"vehicle":{"word":"flock","kind":"verb","meaning":"move as a crowd or in a group"},"chain":[{"phrase":"democracy","meaning":"the political orientation of those who favor government by the people or by their elected representatives"},{"phrase":"citizen agency","meaning":"the state of being in action or exerting power","head":"agency"},{"phrase":"collective action","meaning":"a judicial proceeding brought by one party against another; one party prosecutes another for a wrong done or for protection of a right or for prevention of a wrong","head":"action"},{"phrase":"emergent direction","meaning":"a general course along which something has a tendency to develop","head":"direction"},{"phrase":"flock","meaning":"move as a crowd or in a group"}]},{"pair_id":"p654a2ddc4f","topic":{"word":"appearance","kind":"noun","meaning":"outward or visible aspect of a person or thing"},"vehicle":{"word":"camouflage","kind":"noun","meaning":"fabric dyed with splotches of green and brown and black and tan; intended to make the wearer of a garment made of this fabric hard to distinguish from the background"},"chain":[{"phrase":"appearance","meaning":"outward or visible aspect of a person or thing"},{"phrase":"coloration","meaning":"choice and use of colors (as by an artist)"},{"phrase":"concealing pattern","meaning":"graphical representation (in polar or Cartesian coordinates) of the spatial distribution of radiation from an antenna as a function of angle","head":"pattern"},{"phrase":"camouflage","meaning":"fabric dyed with splotches of green and brown and black and tan; intended to make the wearer of a garment made of this fabric hard to distinguish from the background"}]},{"pair_id":"p694be5201e","topic":{"word":"roach","kind":"noun","meaning":"a roll of hair brushed back from the forehead"},"vehicle":{"word":"comb","kind":"noun","meaning":"the fleshy red crest on the head of the domestic fowl and other gallinaceous birds"},"chain":[{"phrase":"roach","meaning":"a roll of hair brushed back from the forehead"},{"phrase":"raised ridge","meaning":"any long raised strip","head":"ridge"},{"phrase":"fleshy crest","meaning":"a showy growth of e.g. feathers or skin on the head of a bird or other animal","head":"crest"},{"phrase":"comb","meaning":"the fleshy red crest on the head of the domestic fowl and other gallinaceous birds"}]},{"pair_id":"p6267f99fd8","topic":{"word":"posterity","kind":"noun","meaning":"all future generations"},"vehicle":{"word":"wake","kind":"noun","meaning":"the wave that spreads behind a boat as it moves forward"},"chain":[{"phrase":"posterity","meaning":"all future generations"},{"phrase":"trace of passage","meaning":"make one's course or travel along a path; travel or pass over, around, or along","head":"trace"},{"phrase":"turbulent trail","meaning":"a path or track roughly blazed through wild or hilly country","head":"trail"},{"phrase":"wake","meaning":"the wave that spreads behind a boat as it moves forward"}]},{"pair_id":"p0fb38d7c27","topic":{"word":"dime","kind":"noun","meaning":"a United States coin worth one tenth of a dollar"},"vehicle":{"word":"pawn","kind":"noun","meaning":"(chess) the least powerful piece; moves only forward and captures only to the side; it can be promoted to a more powerful piece if it reaches the 8th rank"},"chain":[{"phrase":"dime","meaning":"a United States coin worth one tenth of a dollar"},{"phrase":"smallest piece","meaning":"game equipment consisting of an object used in playing certain board games","head":"piece"},{"phrase":"sacrifice","meaning":"personnel that are sacrificed (e.g., surrendered or lost in order to gain an objective)"},{"phrase":"pawn","meaning":"(chess) the least powerful piece; moves only forward and captures only to the side; it can be promoted to a more powerful piece if it reaches the 8th rank"}]},{"pair_id":"pd34ea0596b","topic":{"word":"hostess","kind":"noun","meaning":"a woman steward on an airplane"},"vehicle":{"word":"river","kind":"noun","meaning":"a large natural stream of water (larger than a creek)"},"chain":[{"phrase":"hostess","meaning":"a woman steward on an airplane"},{"phrase":"flowing rounds","meaning":null,"head":"rounds"},{"phrase":"nourishing passage","meaning":"a way through or along which someone or something may pass","head":"passage"},{"phrase":"winding course","meaning":"a line or route along which something travels or moves","head":"course"},{"phrase":"river","meaning":"a large natural stream of water (larger than a creek)"}]},{"pair_id":"p9f57b0246d","topic":{"word":"way","kind":"noun","meaning":"a journey or passage"},"vehicle":{"word":"groove","kind":"noun","meaning":"a long narrow furrow cut either by a natural process (such as erosion) or by a tool (as e.g. a groove in a phonograph record)"},"chain":[{"phrase":"way","meaning":"a journey or passage"},{"phrase":"worn path","meaning":"a line or route along which something travels or moves","head":"path"},{"phrase":"carved depression","meaning":"a concavity in a surface produced by pressing","head":"depression"},{"phrase":"groove","meaning":"a long narrow furrow cut either by a natural process (such as erosion) or by a tool (as e.g. a groove in a phonograph record)"}]},{"pair_id":"p4eaae251cf","topic":{"word":"limitation","kind":"noun","meaning":"the quality of being limited or restricted"},"vehicle":{"word":"bottleneck","kind":"noun","meaning":"a narrowing that reduces the flow through a channel"},"chain":[{"phrase":"limitation","meaning":"the quality of being limited or restricted"},{"phrase":"flow","meaning":"the act of flowing or streaming; continuous progression"},{"phrase":"constriction","meaning":"a narrowing that reduces the flow through a channel"},{"phrase":"bottleneck","meaning":"a narrowing that reduces the flow through a channel"}]},{"pair_id":"p57fbbce1d8","topic":{"word":"patina","kind":"noun","meaning":"a fine coating of oxide (produced by oxidation over a long period of time) on the surface of a metal (particularly copper)"},"vehicle":{"word":"fresco","kind":"noun","meaning":"a durable method of painting on a wall by using watercolors on wet plaster"},"chain":[{"phrase":"patina","meaning":"a fine coating of oxide (produced by oxidation over a long period of time) on the surface of a metal (particularly copper)"},{"phrase":"carbonation","meaning":"saturation with carbon dioxide (as soda water)"},{"phrase":"lime plaster","meaning":"a mixture of lime or gypsum with sand and water; hardens into a smooth solid; used to cover walls and ceilings","head":"plaster"},{"phrase":"painted wall","meaning":"anything that suggests a wall in structure or function or effect","head":"wall"},{"phrase":"fresco","meaning":"a durable method of painting on a wall by using watercolors on wet plaster"}]},{"pair_id":"pa1e357d803","topic":{"word":"anxiety","kind":"noun","meaning":"a vague unpleasant emotion that is experienced in anticipation of some (usually ill-defined) misfortune"},"vehicle":{"word":"static","kind":"noun","meaning":"a crackling or hissing noise caused by electrical interference"},"chain":[{"phrase":"anxiety","meaning":"a vague unpleasant emotion that is experienced in anticipation of some (usually ill-defined) misfortune"},{"phrase":"mental noise","meaning":"the auditory experience of sound that lacks musical quality; sound that is a disagreeable auditory experience","head":"noise"},{"phrase":"interference","meaning":"electrical or acoustic activity that can disturb communication"},{"phrase":"static","meaning":"a crackling or hissing noise caused by electrical interference"}]},{"pair_id":"p7ce7e1569b","topic":{"word":"sending","kind":"noun","meaning":"the act of causing something to go (especially messages)"},"vehicle":{"word":"envoy","kind":"noun","meaning":"someone sent on a mission to represent the interests of someone else"},"chain":[{"phrase":"sending","meaning":"the act of causing something to go (especially messages)"},{"phrase":"diplomatic dispatch","meaning":"the act of sending off something","head":"dispatch"},{"phrase":"official representative","meaning":"being or characteristic of government by representation in which citizens exercise power through elected officers and representatives","head":"representative"},{"phrase":"envoy","meaning":"someone sent on a mission to represent the interests of someone else"}]},{"pair_id":"p4519d436bb","topic":{"word":"tide","kind":"noun","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"},"vehicle":{"word":"heartbeat","kind":"noun","meaning":"the rhythmic contraction and expansion of the arteries with each beat of the heart"},"chain":[{"phrase":"tide","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"},{"phrase":"rhythmic pulse","meaning":"produce or modulate (as electromagnetic waves) in the form of short bursts or pulses or cause an apparatus to produce pulses","head":"pulse"},{"phrase":"systole","meaning":"the contraction of the chambers of the heart (especially the ventricles) to drive blood into the aorta and pulmonary artery"},{"phrase":"heartbeat","meaning":"the rhythmic contraction and expansion of the arteries with each beat of the heart"}]},{"pair_id":"pcec981f7c6","topic":{"word":"doctrine","kind":"noun","meaning":"a belief (or system of beliefs) accepted as authoritative by some group or school"},"vehicle":{"word":"sediment","kind":"noun","meaning":"matter that has been deposited by some natural process"},"chain":[{"phrase":"doctrine","meaning":"a belief (or system of beliefs) accepted as authoritative by some group or school"},{"phrase":"settled conviction","meaning":"an unshakable belief in something without need for proof or evidence","head":"conviction"},{"phrase":"accreted layer","meaning":"a relatively thin sheetlike expanse or region lying over or under another","head":"layer"},{"phrase":"compacted deposit","meaning":"matter that has been deposited by some natural process","head":"deposit"},{"phrase":"sediment","meaning":"matter that has been deposited by some natural process"}]},{"pair_id":"p498d5b67d1","topic":{"word":"tuition","kind":"noun","meaning":"teaching pupils individually (usually by a tutor hired privately)"},"vehicle":{"word":"fermentation","kind":"noun","meaning":"a process in which an agent causes an organic substance to break down into simpler substances; especially, the anaerobic breakdown of sugar into alcohol"},"chain":[{"phrase":"tuition","meaning":"teaching pupils individually (usually by a tutor hired privately)"},{"phrase":"enabling conditions","meaning":"the prevailing context that influences the performance or the outcome of a process","head":"conditions"},{"phrase":"inner transformation","meaning":"a rule describing the conversion of one syntactic structure into another related syntactic structure","head":"transformation"},{"phrase":"slow ripening","meaning":"coming to full development; becoming mature","head":"ripening"},{"phrase":"fermentation","meaning":"a process in which an agent causes an organic substance to break down into simpler substances; especially, the anaerobic breakdown of sugar into alcohol"}]},{"pair_id":"p9b3f3a850b","topic":{"word":"waterloo","kind":"noun","meaning":"a final crushing defeat"},"vehicle":{"word":"quenching","kind":"noun","meaning":"the act of extinguishing; causing to stop burning"},"chain":[{"phrase":"waterloo","meaning":"a final crushing defeat"},{"phrase":"final defeat","meaning":"an unsuccessful ending to a struggle or contest","head":"defeat"},{"phrase":"spent force","meaning":"a putout of a base runner who is required to run; the putout is accomplished by holding the ball while touching the base to which the runner must advance before the runner reaches that base","head":"force"},{"phrase":"extinguished flame","meaning":"the process of combustion of inflammable materials producing heat and light and (often) smoke","head":"flame"},{"phrase":"quenching","meaning":"the act of extinguishing; causing to stop burning"}]},{"pair_id":"p5cc08be076","topic":{"word":"ancients","kind":"noun","meaning":"people who lived in times long past (especially during the historical period before the fall of the Roman Empire in western Europe)"},"vehicle":{"word":"amber","kind":"noun","meaning":"a hard yellowish to brownish translucent fossil resin; used for jewelry"},"chain":[{"phrase":"ancients","meaning":"people who lived in times long past (especially during the historical period before the fall of the Roman Empire in western Europe)"},{"phrase":"time-stopped lives","meaning":null,"head":"lives"},{"phrase":"resinous enclosure","meaning":"a structure consisting of an area that has been enclosed for some purpose","head":"enclosure"},{"phrase":"hardened casing","meaning":"the outermost covering of a pneumatic tire","head":"casing"},{"phrase":"amber","meaning":"a hard yellowish to brownish translucent fossil resin; used for jewelry"}]},{"pair_id":"pe316434d31","topic":{"word":"light","kind":"noun","meaning":"mental understanding as an enlightening experience"},"vehicle":{"word":"thread","kind":"noun","meaning":"any long object resembling a thin line"},"chain":[{"phrase":"light","meaning":"mental understanding as an enlightening experience"},{"phrase":"ray","meaning":"(mathematics) a straight line extending from a point"},{"phrase":"linearity","meaning":"the property of having one dimension"},{"phrase":"narrow filament","meaning":"a very slender natural or synthetic fiber","head":"filament"},{"phrase":"guidance","meaning":"the act of guiding or showing the way"},{"phrase":"thread","meaning":"any long object resembling a thin line"}]},{"pair_id":"p42bcb87d37","topic":{"word":"anchor","kind":"verb","meaning":"fix firmly and stably"},"vehicle":{"word":"root","kind":"noun","meaning":"(botany) the usually underground organ that lacks buds or leaves or nodes; absorbs water and mineral salts; usually it anchors the plant to the ground"},"chain":[{"phrase":"anchor","meaning":"fix firmly and stably"},{"phrase":"drops","meaning":null},{"phrase":"grips seabed","meaning":"the bottom of a sea or ocean","head":"seabed"},{"phrase":"buried hold","meaning":"the appendage to an object that is designed to be held in order to use or move it","head":"hold"},{"phrase":"root","meaning":"(botany) the usually underground organ that lacks buds or leaves or nodes; absorbs water and mineral salts; usually it anchors the plant to the ground"}]},{"pair_id":"pe930780adf","topic":{"word":"therapy","kind":"noun","meaning":"(medicine) the act of caring for someone (as by medication or remedial training etc.)"},"vehicle":{"word":"gardening","kind":"noun","meaning":"the cultivation of plants"},"chain":[{"phrase":"therapy","meaning":"(medicine) the act of caring for someone (as by medication or remedial training etc.)"},{"phrase":"tending","meaning":"the work of providing treatment for or attending to someone or something"},{"phrase":"cultivation","meaning":"the process of fostering the growth of something"},{"phrase":"gardening","meaning":"the cultivation of plants"}]},{"pair_id":"p15ffdc3e27","topic":{"word":"idiom","kind":"noun","meaning":"a manner of speaking that is natural to native speakers of a language"},"vehicle":{"word":"groove","kind":"noun","meaning":"a long narrow furrow cut either by a natural process (such as erosion) or by a tool (as e.g. a groove in a phonograph record)"},"chain":[{"phrase":"idiom","meaning":"a manner of speaking that is natural to native speakers of a language"},{"phrase":"habitual use","meaning":"(psychology) an automatic pattern of behavior in reaction to a specific situation; may be inherited or acquired through frequent repetition","head":"use"},{"phrase":"worn channel","meaning":"a long narrow furrow cut either by a natural process (such as erosion) or by a tool (as e.g. a groove in a phonograph record)","head":"channel"},{"phrase":"groove","meaning":"a long narrow furrow cut either by a natural process (such as erosion) or by a tool (as e.g. a groove in a phonograph record)"}]},{"pair_id":"pfa69c51225","topic":{"word":"ineffectiveness","kind":"noun","meaning":"lacking the power to be effective"},"vehicle":{"word":"weathervane","kind":"noun","meaning":"mechanical device attached to an elevated structure; rotates freely to show the direction of the wind"},"chain":[{"phrase":"ineffectiveness","meaning":"lacking the power to be effective"},{"phrase":"passivity","meaning":"the trait of remaining inactive; a lack of initiative"},{"phrase":"reaction","meaning":"a bodily process occurring due to the effect of some antecedent stimulus or agent"},{"phrase":"weathervane","meaning":"mechanical device attached to an elevated structure; rotates freely to show the direction of the wind"}]},{"pair_id":"pb93f6859cb","topic":{"word":"deadline","kind":"noun","meaning":"the point in time at which something must be completed"},"vehicle":{"word":"tide","kind":"noun","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"},"chain":[{"phrase":"deadline","meaning":"the point in time at which something must be completed"},{"phrase":"approach","meaning":"come near or verge on, resemble, come nearer in quality, or character"},{"phrase":"rising water","meaning":"binary compound that occurs at room temperature as a clear colorless odorless tasteless liquid; freezes into ice below 0 degrees centigrade and boils above 100 degrees centigrade; widely used as a solvent","head":"water"},{"phrase":"inexorable overwhelm","meaning":"cover completely or make imperceptible","head":"overwhelm"},{"phrase":"tide","meaning":"the periodic rise and fall of the sea level under the gravitational pull of the moon"}]},{"pair_id":"p98791e2d36","topic":{"word":"austerity","kind":"noun","meaning":"the trait of great self-denial (especially refraining from worldly pleasures)"},"vehicle":{"word":"granite","kind":"noun","meaning":"plutonic igneous rock having visibly crystalline texture; generally composed of feldspar and mica and quartz"},"chain":[{"phrase":"austerity","meaning":"the trait of great self-denial (especially refraining from worldly pleasures)"},{"phrase":"unyielding will","meaning":"a fixed and persistent intent or purpose","head":"will"},{"phrase":"compressed hardness","meaning":"the property of being rigid and resistant to pressure; not easily scratched; measured on Mohs scale","head":"hardness"},{"phrase":"dense stone","meaning":"building material consisting of a piece of rock hewn in a definite shape for a special purpose","head":"stone"},{"phrase":"granite","meaning":"plutonic igneous rock having visibly crystalline texture; generally composed of feldspar and mica and quartz"}]},{"pair_id":"pf62fef2e63","topic":{"word":"nipple","kind":"noun","meaning":"a flexible cap on a baby's feeding bottle or pacifier"},"vehicle":{"word":"bellows","kind":"noun","meaning":"(used in the plural) a mechanical device that blows a strong current of air; used to make a fire burn more fiercely or to sound a musical instrument"},"chain":[{"phrase":"nipple","meaning":"a flexible cap on a baby's feeding bottle or pacifier"},{"phrase":"compressible tip","meaning":"a relatively small amount of money given for services rendered (as by a waiter)","head":"tip"},{"phrase":"squeezed delivery","meaning":"the voluntary transfer of something (title or possession) from one party to another","head":"delivery"},{"phrase":"bellows","meaning":"(used in the plural) a mechanical device that blows a strong current of air; used to make a fire burn more fiercely or to sound a musical instrument"}]},{"pair_id":"p2baac21679","topic":{"word":"argument","kind":"noun","meaning":"a discussion in which reasons are advanced for and against some proposition or proposal"},"vehicle":{"word":"siege","kind":"noun","meaning":"the action of an armed force that surrounds a fortified place and isolates it while continuing to attack"},"chain":[{"phrase":"argument","meaning":"a discussion in which reasons are advanced for and against some proposition or proposal"},{"phrase":"entrenched position","meaning":"the post or function properly or customarily occupied or served by another","head":"position"},{"phrase":"sustained pressure","meaning":"to cause to do through pressure or necessity, by physical, moral or intellectual means","head":"pressure"},{"phrase":"siege","meaning":"the action of an armed force that surrounds a fortified place and isolates it while continuing to attack"}]},{"pair_id":"pf7a77f11fd","topic":{"word":"moon","kind":"noun","meaning":"any natural satellite of a planet"},"vehicle":{"word":"lantern","kind":"noun","meaning":"light in a transparent protective case"},"chain":[{"phrase":"moon","meaning":"any natural satellite of a planet"},{"phrase":"borrowed radiance","meaning":"the quality of being bright and sending out rays of light","head":"radiance"},{"phrase":"guiding light","meaning":"any device serving as a source of illumination","head":"light"},{"phrase":"lantern","meaning":"light in a transparent protective case"}]},{"pair_id":"p134ac5c1b4","topic":{"word":"road","kind":"noun","meaning":"an open way (generally public) for travel or transportation"},"vehicle":{"word":"scar","kind":"noun","meaning":"a mark left (usually on the skin) by the healing of injured tissue"},"chain":[{"phrase":"road","meaning":"an open way (generally public) for travel or transportation"},{"phrase":"cut","meaning":"a trench resembling a furrow that was made by erosion or excavation"},{"phrase":"wound","meaning":"an injury to living tissue (especially an injury involving a cut or break in the skin)"},{"phrase":"mark","meaning":"a visible indication made on a surface"},{"phrase":"scar","meaning":"a mark left (usually on the skin) by the healing of injured tissue"}]},{"pair_id":"p249905995f","topic":{"word":"ally","kind":"noun","meaning":"a friendly nation"},"vehicle":{"word":"tapestry","kind":"noun","meaning":"a wall hanging of heavy handwoven fabric often with pictorial designs"},"chain":[{"phrase":"ally","meaning":"a friendly nation"},{"phrase":"mutual investment","meaning":"the commitment of something other than money (time, energy, or effort) to a project with the expectation of some worthwhile result","head":"investment"},{"phrase":"interlaced bonds","meaning":null,"head":"bonds"},{"phrase":"tapestry","meaning":"a wall hanging of heavy handwoven fabric often with pictorial designs"}]}]</script>
+<script>
+(() => {
+  'use strict';
+  const PAIRS = JSON.parse(document.getElementById('pairs-data').textContent);
+  const N = PAIRS.length;
+  const IDS = new Set(PAIRS.map((p) => p.pair_id));
+  const LOCAL_KEY = 'metaforge-stage5-marks-v1';
+  const LOAD_MS = typeof window.__stage5TimeoutMs === 'number' ? window.__stage5TimeoutMs : 10000;
+  const $ = (id) => document.getElementById(id);
+  const log = (...a) => console.info('[marks]', ...a);
+
+  const marks = new Map();    // pair_id -> {pair_id, mark, at}, what this page shows
+  const stored = new Map();   // pair_id -> record the store last confirmed
+  const wanted = new Map();   // pair_id -> record waiting for its write
+  const inflight = new Set();
+  const failed = new Set();
+  let db = null;
+  let saving = 'loading';     // loading | on | off
+  let offReason = '';
+  let wroteOnce = false;
+  let unlocked = false;
+  let view = 'pair';          // pair | done
+  let index = 0;
+  let timer = null;
+
+  const isMark = (r) => !!r && IDS.has(r.pair_id) && (r.mark === 'live' || r.mark === 'dead')
+    && typeof r.at === 'string';
+  const newer = (a, b) => !b || a.at > b.at;
+  const firstUnmarked = () => PAIRS.findIndex((p) => !marks.has(p.pair_id));
+
+  function loadLocal() {
+    try {
+      const rows = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]');
+      rows.filter(isMark).forEach((r) => marks.set(r.pair_id, { pair_id: r.pair_id, mark: r.mark, at: r.at }));
+      log('loaded', marks.size, 'marks from this browser');
+    } catch (e) {
+      console.warn('[marks] could not read this browser\'s copy', e);
+    }
+  }
+
+  function saveLocal() {
+    try {
+      localStorage.setItem(LOCAL_KEY, JSON.stringify([...marks.values()]));
+    } catch (e) {
+      console.warn('[marks] could not keep a copy in this browser', e);
+    }
+  }
+
+  // ----- saving -----
+
+  function goOff(reason) {
+    clearTimeout(timer);
+    if (saving === 'off') return;
+    saving = 'off';
+    offReason = reason;
+    log('saving off:', reason);
+    unlock();
+    render();
+  }
+
+  function onSnapshot(snap) {
+    for (const d of snap.docs) {
+      const r = d.exists ? d.data() : null;
+      if (!isMark(r)) continue;
+      stored.set(r.pair_id, r);
+      if (newer(r, marks.get(r.pair_id))) marks.set(r.pair_id, { pair_id: r.pair_id, mark: r.mark, at: r.at });
+    }
+    if (!snap.metadata.fromCache && saving !== 'on') goOn();
+    saveLocal();
+    render();
+  }
+
+  function goOn() {
+    clearTimeout(timer);
+    const wasOff = saving === 'off';
+    saving = 'on';
+    log('saving on; store holds', stored.size, 'marks');
+    for (const [id, r] of marks) if (newer(r, stored.get(id))) queueWrite(id);
+    if (wasOff) announce('Saving is on again.');
+    unlock();
+  }
+
+  function onError(e) {
+    console.warn('[marks] store listener stopped', e && e.code, e && e.message);
+    goOff('error');
+  }
+
+  function attach(store) {
+    if (!store) { goOff('none'); return; }
+    db = store;
+    try {
+      db.collection('marks').onSnapshot(onSnapshot, onError);
+    } catch (e) {
+      onError({ code: 'unavailable', message: String(e) });
+    }
+  }
+
+  function queueWrite(id) {
+    if (!db || saving !== 'on') return;
+    wanted.set(id, marks.get(id));
+    if (!inflight.has(id)) pump(id);
+  }
+
+  // One write at a time per document; a change made meanwhile waits and only
+  // the latest value goes out.
+  async function pump(id) {
+    inflight.add(id);
+    renderSave();
+    while (wanted.has(id)) {
+      const rec = wanted.get(id);
+      wanted.delete(id);
+      const have = stored.get(id);
+      if (have && have.mark === rec.mark && have.at === rec.at) continue;
+      try {
+        await db.doc('marks/' + id).set({ pair_id: rec.pair_id, mark: rec.mark, at: rec.at });
+        stored.set(id, rec);
+        failed.delete(id);
+        wroteOnce = true;
+      } catch (e) {
+        console.warn('[marks] write failed for', id, e && e.code);
+        failed.add(id);
+      }
+    }
+    inflight.delete(id);
+    renderSave();
+  }
+
+  function retry() {
+    if (inflight.size || !failed.size) return;
+    const ids = [...failed];
+    failed.clear();
+    log('retrying', ids.length, 'marks');
+    ids.forEach(queueWrite);
+  }
+
+  // ----- marking -----
+
+  function unlock() {
+    if (unlocked) return;
+    unlocked = true;
+    const i = firstUnmarked();
+    if (i < 0) showDone(); else show(i, false);
+  }
+
+  function mark(value) {
+    if (!unlocked || view !== 'pair') return;
+    const id = PAIRS[index].pair_id;
+    const cur = marks.get(id);
+    if (!cur || cur.mark !== value) {
+      marks.set(id, { pair_id: id, mark: value, at: new Date().toISOString() });
+      saveLocal();
+      queueWrite(id);
+    }
+    moveOn('Marked ' + value + '. ');
+  }
+
+  function moveOn(said) {
+    if (index < N - 1) { show(index + 1, true, said); return; }
+    const i = firstUnmarked();
+    if (i < 0) showDone(); else show(i, true, said);
+  }
+
+  function back() {
+    if (!unlocked) return;
+    if (view === 'done') { show(N - 1, true); return; }
+    if (index > 0) show(index - 1, true);
+  }
+
+  function next() {
+    if (view === 'pair' && unlocked && marks.has(PAIRS[index].pair_id)) moveOn('');
+  }
+
+  function show(i, moved, said) {
+    const hadFocusInPath = $('path').contains(document.activeElement);
+    view = 'pair';
+    index = i;
+    renderPair();
+    render();
+    if (hadFocusInPath) $('pair').focus();
+    if (moved) announce((said || '') + 'Pair ' + (i + 1) + ' of ' + N + ': ' + PAIRS[i].topic.word + ' and ' + PAIRS[i].vehicle.word + '.');
+  }
+
+  function showDone() {
+    view = 'done';
+    render();
+    $('done-heading').focus();
+  }
+
+  function download() {
+    const rows = [...marks.values()].sort((a, b) => (a.pair_id < b.pair_id ? -1 : 1))
+      .map((r) => ({ pair_id: r.pair_id, mark: r.mark, at: r.at }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(rows, null, 2) + '\n'], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'stage5-marks.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    log('downloaded', rows.length, 'marks');
+  }
+
+  // ----- drawing (values only ever reach the page through textContent) -----
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function fillMeaning(node, word) {
+    node.replaceChildren();
+    if (word.kind) node.append(el('i', null, word.kind));
+    node.append(document.createTextNode(word.meaning || 'No meaning saved for this word.'));
+  }
+
+  function stepItem(step, k) {
+    const li = el('li');
+    const btn = el('button', 'step', step.phrase);
+    const panel = el('p', 'step-meaning');
+    btn.type = 'button';
+    btn.id = 'step-' + k;
+    panel.id = 'step-meaning-' + k;
+    panel.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-controls', panel.id);
+    if (step.head) {
+      const head = el('span', 'head', step.head);
+      head.setAttribute('aria-hidden', 'true');
+      btn.append(head);
+    }
+    const about = step.head ? step.head + ': ' : '';
+    panel.textContent = step.meaning ? about + step.meaning : 'No meaning saved for this step.';
+    btn.addEventListener('click', () => {
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(open));
+      panel.hidden = !open;
+    });
+    li.append(btn, panel);
+    return li;
+  }
+
+  function renderPair() {
+    const p = PAIRS[index];
+    $('topic-word').textContent = p.topic.word;
+    $('vehicle-word').textContent = p.vehicle.word;
+    fillMeaning($('topic-meaning'), p.topic);
+    fillMeaning($('vehicle-meaning'), p.vehicle);
+    $('path').replaceChildren(...p.chain.slice(1, -1).map(stepItem));
+  }
+
+  function renderControls() {
+    const id = PAIRS[index].pair_id;
+    const m = marks.get(id);
+    const onPair = view === 'pair';
+    for (const v of ['live', 'dead']) {
+      $(v).disabled = !unlocked || !onPair;
+      $(v).setAttribute('aria-pressed', String(!!m && m.mark === v));
+    }
+    $('current-mark').textContent = !unlocked ? 'Waiting for your saved marks' : m ? 'Your mark: ' + m.mark : 'Not marked yet';
+    $('back').disabled = !unlocked || index === 0;
+    $('next').hidden = !m;
+    $('position').textContent = (onPair ? index + 1 : N) + ' of ' + N;
+    $('marked-count').textContent = marks.size + ' marked';
+    $('bar-fill').style.inlineSize = (100 * marks.size / N) + '%';
+  }
+
+  function saveText() {
+    if (saving === 'loading') return 'Loading your saved marks\u2026';
+    if (saving === 'off') return '';
+    if (inflight.size) return 'Saving your mark\u2026';
+    if (failed.size) return '';
+    return wroteOnce ? 'Saving is on. Your marks are saved.' : 'Saving is on.';
+  }
+
+  function alertText() {
+    if (saving === 'off' && offReason === 'slow') {
+      return 'Saving is off for now: your saved marks can\'t be reached. New marks stay in this browser. Download them when you finish.';
+    }
+    if (saving === 'off') return 'Saving is off on this page. Your marks stay in this browser. Download them when you finish.';
+    if (failed.size && !inflight.size) return 'Your last mark did not save online. It is kept in this browser.';
+    return '';
+  }
+
+  function renderSave() {
+    const s = saveText();
+    const a = alertText();
+    if ($('save-state').textContent !== s) $('save-state').textContent = s;
+    if ($('save-alert').textContent !== a) $('save-alert').textContent = a;
+    $('retry').hidden = !(saving === 'on' && failed.size);
+    $('retry').disabled = inflight.size > 0;
+    $('done-save').textContent = saving === 'on' && !failed.size
+      ? 'Your marks are saved online and in this browser.'
+      : 'Your marks are in this browser only. Download them now so they are not lost.';
+    $('download').classList.toggle('primary', view === 'done');
+  }
+
+  function render() {
+    $('pair-view').hidden = view !== 'pair';
+    $('answer-bar').hidden = view !== 'pair';
+    $('done-view').hidden = view !== 'done';
+    renderControls();
+    renderSave();
+  }
+
+  function announce(text) {
+    $('announce').textContent = text;
+  }
+
+  const KEYS = { l: () => mark('live'), d: () => mark('dead'), arrowleft: back, arrowright: next };
+
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    const act = KEYS[e.key.toLowerCase()];
+    if (!act) return;
+    e.preventDefault();
+    act();
+  });
+  $('live').addEventListener('click', () => mark('live'));
+  $('dead').addEventListener('click', () => mark('dead'));
+  $('back').addEventListener('click', back);
+  $('next').addEventListener('click', next);
+  $('done-back').addEventListener('click', back);
+  $('review').addEventListener('click', () => show(0, true));
+  $('retry').addEventListener('click', retry);
+  $('download').addEventListener('click', download);
+
+  loadLocal();
+  renderPair();
+  render();
+  timer = setTimeout(() => { if (saving === 'loading') goOff('slow'); }, LOAD_MS);
+  const use = window.claude && typeof window.claude.use === 'function'
+    ? Promise.resolve(window.claude.use('db')) : Promise.resolve(null);
+  use.then(attach, (e) => { console.warn('[marks] store did not load', e); attach(null); });
+})();
+</script>
+</body>
+</html>
