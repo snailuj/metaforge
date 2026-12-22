@@ -22,11 +22,15 @@ import sense_chooser as sc  # noqa: E402  prepare puts data-pipeline/scripts on 
 def batches(stock: Path, db: str, parts: list[str]):
     chains = json.loads((HERE / "data" / "split.json").read_text())["chains"]
     by_sig = {r["chain_signature"]: r for r in read_jsonl(stock)}
+    owner = {r["chain_signature"]: r["record"] for r in read_jsonl(HERE / "data" / "owner_checks.jsonl")}
+    chains["owner"] = list(owner)
+    by_sig = {**by_sig, **owner}
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     for part in parts:
         sigs = chains[part]
         for k in range(0, len(sigs), sc.BATCH_CHAINS):
-            steps = [{**s, "id": h("item", sig, str(s["index"]))[:12]}
+            steps = [{**s, "id": h("item", sig, str(s["index"]))[:12], "sig": sig,
+                      "old": by_sig[sig]["chain"][s["index"]]["synset_id"]}
                      for sig in sigs[k:k + sc.BATCH_CHAINS] for s in sc.steps_of(conn, by_sig[sig])]
             yield f"{part}_{k // sc.BATCH_CHAINS + 1}", steps
 
@@ -39,13 +43,12 @@ def main() -> None:
             (folder / f"{name}.txt").write_text(sc.build_prompt(steps), encoding="utf-8")
             print(name, len(steps))
         return
-    today = {r["id"]: r["synset_id"] for r in read_jsonl(HERE / "data" / "today.jsonl")}
     rows, unanswered = [], 0
     for name, steps in batches(stock, db, sys.argv[6:]):
         chosen = sc.parse_reply(json.loads((folder / f"{name}.reply.json").read_text()), steps)
         unanswered += len(steps) - len(chosen)
-        rows += [{"id": s["id"], "synset_id": chosen.get(k, today[s["id"]])}
-                 for k, s in enumerate(steps)]
+        rows += [{"id": s["id"], "chain_signature": s["sig"], "step": s["index"],
+                  "synset_id": chosen.get(k, s["old"])} for k, s in enumerate(steps)]
     write_jsonl(HERE / "data" / f"picks_{sys.argv[5]}.jsonl", rows)
     print(len(rows), "picks,", unanswered, "kept the old pick")
 

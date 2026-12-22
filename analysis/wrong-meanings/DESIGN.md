@@ -44,3 +44,21 @@ Every candidate is tuned and compared on work and July chains only. One is chose
 
 Any fix that uses a Claude model is run on a different model from the first two labellers, since a shared model could agree with itself.
 A second check uses the owner's own corrections in `sense_labels_provisional.jsonl` (43 wrong picks with the right sense named, 24 confirmed right). It is never tuned on.
+
+## Frozen choice
+
+22 Dec 2026, before any held-out result was read. The held-out labels were made in the same blind pass as the work labels; only the import count and the number of disputed items had been looked at.
+
+On work and July chains (332 picks) a listed sense fitted in 127 of the 146 wrong picks. The fault is mostly in choosing from the list, so the fix is a chooser and not a new kind of node.
+
+| Candidate | Wrong picks | Chains with one | Right picks kept |
+|---|---|---|---|
+| Today's snapper | 44.0% | 86.5% | 100% |
+| Most common noun sense | 40.7% | 79.8% | 71.0% |
+| Word-overlap rules, best of 48 settings | 25.6% | 63.5% | 88.7% |
+| Small model (Haiku), first prompt | 8.7% | 27.9% | 95.7% |
+| Small model (Haiku), second prompt | 8.4% | 26.0% | 97.3% |
+
+Chosen: `data-pipeline/scripts/sense_chooser.py` with the second prompt. No further changes before the held-out score.
+
+Third check added at the same time: 51 vehicle words whose right sense the owner named by hand. They were not used for any choice above.

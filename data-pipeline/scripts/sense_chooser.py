@@ -42,7 +42,8 @@ For each step choose the one sense that says what the head word means in this ph
 - The gloss decides between a literal and a figurative sense.
 - Prefer a noun sense. Take a verb or adjective sense only when no noun sense says the same thing.
 - A broader sense that covers the gloss is fine. A sense from a special field the gloss does not mention is not.
-- If no listed sense says what the gloss says, answer 0. Do not force a choice.
+- When two senses are close, take the one that names the same kind of thing as the gloss: an act, an object, a state or a property.
+- Answer 0 only when every listed sense means something else. If a sense says the same in plainer or wider words, choose it.
 
 Reply with only a JSON list holding one object per step, in order: [{"step": 1, "sense": 2}, {"step": 2, "sense": 0}]
 """
