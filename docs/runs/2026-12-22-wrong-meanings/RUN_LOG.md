@@ -1,0 +1,14 @@
+# Wrong-meanings run log
+
+Autonomous build mode until 12:00 PM NZDT Sat 2 Jan 2027 (23:00 UTC Fri 1 Jan 2027).
+
+Resume here after a stop. Method: `analysis/wrong-meanings/DESIGN.md`. Branch: `claude/project-thread-0kmw9v`.
+
+| When (UTC) | What |
+|---|---|
+| 22 Dec 20:05 | Split frozen before any held-out pick was read: 120 held-out topics, 80 work topics, the owner's 24 July chains. 708 picks in all. |
+
+## Setup on a fresh machine
+
+- `git show origin/metaphor-graph/phrase-as-node:data-pipeline/output/pan_migration/chain-topics_stock_v2.jsonl` gives the chains; the owner's grades are on `origin/grading-data`.
+- The word database: load the `synsets` and `lemmas` tables of `data-pipeline/output/baseline_lexicon.sql.gz` into sqlite. Every sense id and definition in the July sense inventory matches it (14,662 of 14,662), so the server's database is not needed.
