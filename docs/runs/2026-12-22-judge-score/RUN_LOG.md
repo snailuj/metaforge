@@ -22,3 +22,10 @@
 | Sparse read-only worktrees | a full checkout is about 350 MB, and nine are needed |
 | Pinned Python 3.13 package versions | they are what produced the figures |
 | Commit trailer names Claude Opus 5.5 as briefed | the worker that made the commits was Claude Sonnet 5.6 |
+
+## 2026-12-22 Stage 1 gate (orchestrator)
+
+- Independent clean-clone re-run: AUC 0.686 [0.612, 0.761], 190 pairs, 95 topics. Pass.
+- July kappa: confirmed not reproducible. The reply file was never committed (all 282 jsonl versions on 32 refs searched). A second attempt cannot differ without that file, so the gate is recorded as failed twice and the run moves on.
+- Decided without you: Stage 2 scores the June judge runs (fully replayable) for the honest kappa, and gives the July 0.524 only an interval from its confusion matrix, because its per-call replies are lost.
+- Decided without you: pass marks for Stage 2 committed in analysis/judge-score/SPEC2.md before any Stage 2 run.
