@@ -2,14 +2,17 @@
 # Stage 1: rebuild the July liveness-judge kappa and the 19 Dec AUC from saved files
 # only. Stage 2: score the saved calls as SPEC2.md defines, writing data/*.json*.
 # Stage 3: replay the same calls through the Inspect port and compare every row.
+# Stage 4: build the SPEC4 feature families and score them against the 19 Dec model.
 # No model calls: kappa replays read saved responses and block sockets. The only
-# network use is git fetch (missing commits) and pip (a missing environment).
+# network use is git fetch (missing commits), pip (a missing environment or the
+# Stage 4 packages) and one download of the WordNet 3.0 data.
 #
 # Environment:
 #   REMOTE             git remote to fetch from (default: origin)
 #   JUDGE_SCORE_VENV   keep and reuse the Python environment at this path
 #   JUDGE_CACHE_EXTRA  one more saved-response JSONL to try for the July runs
 #   JUDGE_SAMPLES_DIR  keep the Inspect sample files here (for a live run)
+#   NLTK_DATA          use the WordNet 3.0 data here instead of downloading it
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -26,6 +29,9 @@ GOLD_PRE=b180c4c5262cf0cfbad287060d3290d8f1d8ff88     # old senses, old verdicts
 GOLD_CUT=2771e30051cfecf074d7b5c651f229ec5e1af471     # corrected senses, old verdicts
 GOLD_REGRADE=cd50ec003341b2a6f622b26a9b23d7435a095a7c # corrected senses and verdicts
 GOLD_AUC=76fe3eb36434752ecb2afdcc6ccd3028738666e7     # gold for the 19 Dec AUC
+LEXICON=203607d084def6fdca17cf93f7da0d4698b6b116      # baseline lexicon for Stage 4
+WORDNET_URL=https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip
+WORDNET_SHA256=cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/judge-score.XXXXXX")
 TREES=()
@@ -156,6 +162,32 @@ step "Stage 3 Inspect port against the old harness" "$PY" "$PORT/compare.py" \
     --june-cache "$JUNE_CACHE" --harvest-cache "$HARVEST_CACHE" \
     --log-dir "$WORK/inspect-logs" --summary "$HERE/data/inspect_port_summary.json"
 
+# Stage 4: better features (SPEC4.md). Build the feature files, then score them.
+S4="$HERE/stage4"
+"$VENV/bin/pip" install -q --disable-pip-version-check -r "$S4/requirements.lock.txt"
+checkout stage4-train "$COMPLETION" metaphor-graph/completion-harness \
+    data-pipeline/output/edge_harvest/verdicts_r1b.jsonl
+checkout stage4-lexicon "$LEXICON" claude/project-thread-jh6fcx \
+    data-pipeline/output/baseline_lexicon.sql.gz
+if [ -z "${NLTK_DATA:-}" ]; then
+    export NLTK_DATA="$WORK/nltk_data"
+    mkdir -p "$NLTK_DATA/corpora"
+    curl -sSfL -o "$NLTK_DATA/corpora/wordnet.zip" "$WORDNET_URL"
+    echo "$WORDNET_SHA256  $NLTK_DATA/corpora/wordnet.zip" | sha256sum --check --quiet
+fi
+step "Stage 4 feature files" "$PY" "$S4/build.py" \
+    --scripts "$JULY" \
+    --gold "$WORK/gold-auc/data-pipeline/grading/judgements_provisional.jsonl" \
+    --harvest "$WORK/completion/data-pipeline/output/edge_harvest/features_r1b.jsonl" \
+    --verdicts "$WORK/stage4-train/data-pipeline/output/edge_harvest/verdicts_r1b.jsonl" \
+    --cascade "$WORK/completion/data-pipeline/output/cascade_features.jsonl" \
+    --gold-features "$HERE/data/2026-12-19-gold_features.jsonl" \
+    --geometry "$WORK/gold-auc/data-pipeline/grading/chain_geometry_provisional.jsonl" \
+    --chains-dir "$WORK/gold-auc/data-pipeline/grading" \
+    --lexicon "$WORK/stage4-lexicon/data-pipeline/output/baseline_lexicon.sql.gz"
+step "Stage 4 scoring" "$PY" -W ignore::FutureWarning "$S4/score.py" \
+    --saved "$HERE/data/auc_scores.jsonl"
+
 echo
 echo "===== RESULT"
-grep -E '^(FIGURE|CHECK|FALLBACK|STAGE2|PASSMARK|PORT)|^gold with features|^judge-trained, gold topics removed' "$OUT"
+grep -E '^(FIGURE|CHECK|FALLBACK|STAGE2|STAGE4|PASSMARK|PORT)|^gold with features|^judge-trained, gold topics removed' "$OUT"

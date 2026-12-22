@@ -1,0 +1,10 @@
+# Added on top of ../requirements.lock.txt for the Stage 4 feature build.
+defusedxml==0.7.1
+ftfy==6.3.1
+langcodes==3.5.1
+locate==1.1.1
+msgpack==1.2.4
+nltk==3.10.4
+tqdm==4.70.2
+wcwidth==0.9.6
+wordfreq==3.1.1
