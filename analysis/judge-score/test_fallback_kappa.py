@@ -45,6 +45,6 @@ def test_an_unreadable_verdict_is_not_counted_as_dead():
 
 
 def test_no_shared_chains_is_an_error_not_a_score():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no chain has both"):
         fallback_kappa.overlap_kappa([_gold("a", 0, "t")], [_edge("b", "dead")],
                                      exclude_signatures=set())

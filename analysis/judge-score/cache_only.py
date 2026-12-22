@@ -9,8 +9,7 @@ NETWORK_ENTRY_POINTS = (
     (socket.socket, "connect"),
     (socket.socket, "connect_ex"),
     (socket.socket, "sendto"),
-    (socket, "create_connection"),
-    (socket, "getaddrinfo"),
+    (socket, "getaddrinfo"),  # socket.create_connection goes through this
 )
 
 
