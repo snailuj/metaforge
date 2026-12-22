@@ -69,7 +69,7 @@ def paired_bootstrap(rows: list[dict], scores: dict, baseline: str) -> dict:
     scores = {name: np.asarray(s, dtype=float) for name, s in scores.items()}
     by_topic: dict[str, list[int]] = {}
     for i, r in enumerate(rows):
-        by_topic.setdefault(str(r["topic"]), []).append(i)
+        by_topic.setdefault(str(r["topic_synset_id"]), []).append(i)
     topics = sorted(by_topic)
     rng = np.random.default_rng(0)
     drawn_aucs = {name: [] for name in scores}

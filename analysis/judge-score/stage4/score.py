@@ -102,7 +102,7 @@ def _figures(train: list[dict], gold: list[dict], files: dict, fits: dict) -> di
         if name in FAMILIES:
             figure["verdict"] = verdict(figure)
     return {"n_train": len(train), "n_gold": len(gold),
-            "n_topics": len({r["topic"] for r in gold}),
+            "n_topics": len({r["topic_synset_id"] for r in gold}),
             "coverage": {name: coverage(stem, files[name], kept)
                          for name, (stem, _) in FAMILIES.items()},
             "models": models}
@@ -121,7 +121,8 @@ def main(argv=None) -> int:
         print(f"CHECK stage4 baseline at C=1 against saved 19 Dec scores: max gap={gap:.1e} OK")
     figures = _figures(train, gold, files, fits)
     write_jsonl(data / "stage4_scores.jsonl",
-                [{"chain_signature": r["chain_signature"], "topic": r["topic"], "y": r["y"],
+                [{"chain_signature": r["chain_signature"], "topic": r["topic"],
+                  "topic_synset_id": r["topic_synset_id"], "y": r["y"],
                   "scores": {name: float(f["scores"][i]) for name, f in fits.items()}}
                  for i, r in enumerate(gold)])
     (data / "stage4_figures.json").write_text(json.dumps(figures, indent=2) + "\n")

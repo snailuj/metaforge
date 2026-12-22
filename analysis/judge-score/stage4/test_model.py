@@ -111,12 +111,15 @@ def test_paired_bootstrap_matches_a_hand_written_one():
     rng = np.random.default_rng(11)
     scores = {"base": list(rng.random(60)),
               "cand": [0.4 * label + rng.random() for label in y]}
-    topics = sorted({r["topic"] for r in rows})
+    # two synsets can share a topic word; the unit is the synset, as in Stage 2
+    for r in rows:
+        r["topic"] = "w" + str(int(r["topic_synset_id"][1:]) // 3)
+    topics = sorted({r["topic_synset_id"] for r in rows})
     draws = np.random.default_rng(0)
     diffs = []
     for _ in range(2000):
         idx = [i for t in draws.integers(0, len(topics), len(topics))
-               for i, r in enumerate(rows) if r["topic"] == topics[t]]
+               for i, r in enumerate(rows) if r["topic_synset_id"] == topics[t]]
         ys = [y[i] for i in idx]
         if 0 < sum(ys) < len(ys):
             diffs.append(pair_auc(ys, [scores["cand"][i] for i in idx])
@@ -135,7 +138,7 @@ def test_paired_bootstrap_matches_a_hand_written_one():
 
 
 def test_one_class_draws_are_skipped_and_counted():
-    rows = [{"y": 1, "topic": "a"}, {"y": 0, "topic": "b"}]
+    rows = [{"y": 1, "topic_synset_id": "a"}, {"y": 0, "topic_synset_id": "b"}]
     got = paired_bootstrap(rows, {"base": [0.7, 0.2]}, "base")
     assert 900 < got["base"]["skipped"] < 1100
     assert got["base"]["auc95"] == [1.0, 1.0]
