@@ -1,0 +1,194 @@
+{
+  "commits": {
+    "judge_edges": "6b9992b26ae2289d32ae650602e61b377661089d",
+    "judge_verdicts_r1b": "16c29be88c48a64933d0986cd622617d4acbdf75",
+    "owner": "76fe3eb36434752ecb2afdcc6ccd3028738666e7",
+    "pool": "7669ae56595e6f00126737ceb6234d0e2d085d02"
+  },
+  "eligible_by_source": {
+    "curated_v2": 430,
+    "spike_r1_v2": 155,
+    "spike_r2_v2": 1704
+  },
+  "eligible_topics_by_source": {
+    "curated_v2": 44,
+    "spike_r1_v2": 18,
+    "spike_r2_v2": 182
+  },
+  "example_pairs": [
+    [
+      "anger",
+      "fermentation"
+    ],
+    [
+      "anger",
+      "fire"
+    ],
+    [
+      "certainty",
+      "bedrock"
+    ],
+    [
+      "discontent",
+      "hunger"
+    ],
+    [
+      "fear",
+      "alarm"
+    ],
+    [
+      "fear",
+      "anxiety"
+    ],
+    [
+      "fear",
+      "cage"
+    ],
+    [
+      "fear",
+      "fog"
+    ],
+    [
+      "fear",
+      "ice"
+    ],
+    [
+      "fear",
+      "pain"
+    ],
+    [
+      "fear",
+      "predator"
+    ],
+    [
+      "fear",
+      "quicksand"
+    ],
+    [
+      "feud",
+      "fermentation"
+    ],
+    [
+      "knowledge",
+      "edifice"
+    ],
+    [
+      "knowledge",
+      "encyclopedia"
+    ],
+    [
+      "knowledge",
+      "food"
+    ],
+    [
+      "knowledge",
+      "light"
+    ],
+    [
+      "knowledge",
+      "map"
+    ],
+    [
+      "knowledge",
+      "seed"
+    ],
+    [
+      "knowledge",
+      "treasure"
+    ],
+    [
+      "knowledge",
+      "understanding"
+    ],
+    [
+      "loneliness",
+      "island"
+    ],
+    [
+      "longing",
+      "need"
+    ],
+    [
+      "love",
+      "anchor"
+    ],
+    [
+      "love",
+      "attraction"
+    ],
+    [
+      "love",
+      "devotion"
+    ],
+    [
+      "love",
+      "fire"
+    ],
+    [
+      "love",
+      "flood"
+    ],
+    [
+      "love",
+      "garden"
+    ],
+    [
+      "love",
+      "gravity"
+    ],
+    [
+      "love",
+      "journey"
+    ],
+    [
+      "love",
+      "warmth"
+    ],
+    [
+      "time",
+      "money"
+    ]
+  ],
+  "exclusions": {
+    "eligible": 2289,
+    "in_example_block": 1,
+    "labelled": 2043,
+    "no_word_id": 47,
+    "same_pair_as_labelled": 10
+  },
+  "judge_signatures": 1947,
+  "judge_signatures_in_pool": 1947,
+  "labelled_by_both_in_pool": 36,
+  "labelled_by_either_in_pool": 2043,
+  "missing_meanings": {
+    "steps": 8,
+    "topic_or_vehicle": 0
+  },
+  "n_pairs": 60,
+  "owner_rows": 319,
+  "owner_signatures": 219,
+  "owner_signatures_in_pool": 132,
+  "picked_by_source": {
+    "curated_v2": 11,
+    "spike_r1_v2": 5,
+    "spike_r2_v2": 44
+  },
+  "pool_rows": 4390,
+  "pool_rows_by_source": {
+    "curated_v2": 2386,
+    "spike_r1_v2": 200,
+    "spike_r2_v2": 1804
+  },
+  "quota": {
+    "curated_v2": 11,
+    "spike_r1_v2": 5,
+    "spike_r2_v2": 44
+  },
+  "seed": 20261222,
+  "unlabelled": 2347,
+  "unlabelled_by_source": {
+    "curated_v2": 439,
+    "spike_r1_v2": 174,
+    "spike_r2_v2": 1734
+  }
+}
