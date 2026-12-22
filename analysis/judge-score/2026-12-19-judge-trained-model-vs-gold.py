@@ -1,5 +1,7 @@
+# usage: script GOLD_JUDGEMENTS GOLD_FEATURES JUDGE_HARNESS_CHECKOUT COMPLETION_HARNESS_CHECKOUT
 import json, sys, numpy as np
-sys.path.insert(0, "/tmp/jh/data-pipeline/scripts")
+JH, CH = sys.argv[3], sys.argv[4]
+sys.path.insert(0, JH + "/data-pipeline/scripts")
 from judge_corpus import load_resolved, liveness_rows, drop_bad_sense_tagged
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
@@ -11,11 +13,11 @@ F=["shared_props_count","topic_props_count","vehicle_props_count","jaccard_raw",
 rd=lambda p:[json.loads(l) for l in open(p) if l.strip()]
 gold=liveness_rows(drop_bad_sense_tagged(load_resolved(sys.argv[1])))
 print("gold live/dead rows", len(gold), "live", sum(r["y_live"] for r in gold) if "y_live" in gold[0] else gold[0].keys())
-CF=rd("/tmp/ch/data-pipeline/output/cascade_features.jsonl")+rd(sys.argv[2])
+CF=rd(CH + "/data-pipeline/output/cascade_features.jsonl")+rd(sys.argv[2])
 cf={r["chain_signature"]:r for r in CF}
 key=lambda r:(str(r.get("topic_synset_id")),str(r.get("vehicle_synset_id")))
 pf={key(r):r for r in CF}
-J=rd("/tmp/ch/data-pipeline/output/edge_harvest/features_r1b.jsonl")
+J=rd(CH + "/data-pipeline/output/edge_harvest/features_r1b.jsonl")
 jf={r["chain_signature"]:r for r in J}
 pf.update({key(r):r for r in J})
 G=[]
