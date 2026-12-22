@@ -57,3 +57,9 @@ Result: 60 chains, 60 topic ids, 60 topic words. `stage5/test_select_pairs.py` r
 | Cascade baseline (the 15 features of 19 Dec) | 0 of 60 | built from the server's `lexicon_v2.db`; unlabelled pairs have no saved cascade features |
 
 No Stage 4 model is saved under `data/stage4_*`, so the only model scored in Part C is Path-Geometry.
+
+## The model scored against the marks (`stage5/model_scores.py`, fit in `data/stage5_model_fit.json`)
+
+Path-Geometry alone: the six Stage 4 path features (max, mean, min and spread of hop cosines, hop count, detour), median impute, standard scale, logistic regression, `max_iter=2000`. Trained on the judge's 1,920 labels in `features_r1b.jsonl` (`16c29be`), the 19 Dec training file, after removing every row on a Stage 5 topic by id or word. None was removed: the judge harvest labelled whole topics, so no topic with a judge label has a chain left to pick. C = 0.01, chosen from {0.01, 0.1, 1, 10} by 5-fold StratifiedGroupKFold over topics (seed 0) on training rows only (inner AUC 0.631). The 60 scores in `data/stage5_model_scores.jsonl` were written and committed before any mark existed.
+
+The training topics are all from curated_v2 (the harvest stopped partway through that file); 49 of the 60 test pairs come from the spike files.

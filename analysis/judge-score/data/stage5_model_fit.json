@@ -1,0 +1,39 @@
+{
+  "c": 0.01,
+  "c_grid": [
+    0.01,
+    0.1,
+    1.0,
+    10.0
+  ],
+  "coefficients": {
+    "detour_ratio": -0.41093962324445665,
+    "max_hop_cos": 0.04543106515827403,
+    "mean_hop_cos": 0.09994264549225221,
+    "min_hop_cos": 0.11757930702227395,
+    "n_hops": 0.22681328831600248,
+    "std_hop_cos": -0.03139825959054742
+  },
+  "dropped_for_stage5_topics": 0,
+  "features": [
+    "max_hop_cos",
+    "mean_hop_cos",
+    "min_hop_cos",
+    "std_hop_cos",
+    "n_hops",
+    "detour_ratio"
+  ],
+  "inner_auc_by_c": {
+    "0.01": 0.6313735423969742,
+    "0.1": 0.6295623957738005,
+    "1.0": 0.6271216574480151,
+    "10.0": 0.6264981393067094
+  },
+  "labels": "16c29be88c48a64933d0986cd622617d4acbdf75:data-pipeline/output/edge_harvest/features_r1b.jsonl",
+  "model": "Path-Geometry",
+  "n_label_rows": 1920,
+  "n_train": 1920,
+  "n_train_live": 929,
+  "n_train_topics": 197,
+  "train_rows_without_geometry": 0
+}
