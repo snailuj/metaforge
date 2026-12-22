@@ -89,10 +89,14 @@ def test_topic_bootstrap_draws_whole_topics_in_string_order():
 
 
 def test_each_figure_starts_from_a_fresh_rng():
-    stat = lambda rows: float(sum(r["n"] for r in rows) % 7)
-    first = s2.topic_interval(UNEVEN, stat)
-    s2.topic_interval(UNEVEN[:4], stat)
-    assert s2.topic_interval(UNEVEN, stat) == first
+    def draws_of(rows):
+        seen = []
+        s2.topic_interval(rows, lambda r: seen.append([x["n"] for x in r]) or 0.0)
+        return seen
+
+    first = draws_of(UNEVEN)
+    draws_of(UNEVEN[:4])
+    assert draws_of(UNEVEN) == first
 
 
 def test_undefined_draws_are_skipped_and_counted():
@@ -244,6 +248,7 @@ def test_cli_writes_one_entry_per_figure_id_from_the_input_files(tmp_path, capsy
         "June-Kappa-All", "June-Kappa-Frozen", "June-Kappa-Nonfrozen",
         "June-Frozen-Minus-Nonfrozen", "AUC-All", "AUC-Frozen", "AUC-Nonfrozen",
         "July-Kappa-Width", "Tuning-Optimism"]
+    assert got["June-Kappa-All"]["old"]["calls"]["n_rows"] == 18
     assert got["AUC-All"]["n_rows"] == 8
     assert got["July-Kappa-Width"]["pairs_table"] == [[21, 1], [7, 9]]
     assert got["Tuning-Optimism"]["sd"] == got["July-Kappa-Width"]["sd"]
