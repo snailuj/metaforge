@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Rebuild the July liveness-judge kappa and the 19 Dec AUC from saved files only.
+# Stage 1: rebuild the July liveness-judge kappa and the 19 Dec AUC from saved files
+# only. Stage 2: score the saved calls as SPEC2.md defines, writing data/*.json*.
 # No model calls: kappa replays read saved responses and block sockets. The only
 # network use is git fetch (missing commits) and pip (a missing environment).
 #
@@ -133,7 +134,8 @@ step "19 Dec AUC" "$PY" -W ignore::FutureWarning \
     "$WORK/gold-auc/data-pipeline/grading/judgements_provisional.jsonl" \
     "$HERE/data/2026-12-19-gold_features.jsonl" \
     "$WORK/saved" "$WORK/completion" "$HERE/data/auc_scores.jsonl" "$FROZEN"
+step "Stage 2 scoring" "$PY" "$HERE/stage2_scoring.py"
 
 echo
 echo "===== RESULT"
-grep -E '^(FIGURE|CHECK|FALLBACK)|^gold with features|^judge-trained, gold topics removed' "$OUT"
+grep -E '^(FIGURE|CHECK|FALLBACK|STAGE2|PASSMARK)|^gold with features|^judge-trained, gold topics removed' "$OUT"
