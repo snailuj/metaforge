@@ -49,3 +49,4 @@
 | July resamples use the rounded cell shares; SD is `ddof=0` | the spec leaves both open |
 | Kept six prompt versions for Tuning-Optimism | the spec's number; the file history shows five |
 | Seed sensitivity reported for AUC-Frozen, verdict unchanged | the pass margin is 0.0023 |
+| Commit trailer names Claude Opus 5.5 as briefed | the worker that made the Stage 2 commits was Claude Sonnet 5.6 |
