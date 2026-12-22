@@ -57,3 +57,21 @@
 - Its claim that "38 pairs" contradicts 47 topics is wrong: 47 topics hold gold rows, but only the 8 topics with both live and dead pairs are scored (Stage 1 table, confirmed by the Stage 1 checker).
 - Both judge pass marks read an empty subset: no June pair is frozen. My spec error. Recorded as not evaluable, not retuned. Scoring the judge on frozen rows needs new model calls, which this run may not make: kept as a question for the end.
 - Persona history shows five edits of PERSONA in judge_stage2.py; the "v6" label counts versions. Write-up will say five edits, six versions.
+
+## 2026-12-22 -- Stage 3, the eval ported to Inspect
+
+- Detail: `analysis/judge-score/STAGE3.md`. Command: `analysis/judge-score/reproduce.sh`, which now ends with the Stage 3 steps.
+- Gate: the port and the old harness agree on every row. june_old 565 of 565 (kappa 0.2966), june_cleaned 565 of 565 with 1 abstention in both (0.3347), harvest_r1 1,947 of 1,947 (0.1176 on the 15 pairs with gold). `inspect_ai` 0.3.298, no model calls.
+- The live command in STAGE3.md has not been run.
+- Refused command: auto mode blocked a call that ran `inspect eval` against an `openrouter/` model with `OPENROUTER_API_KEY` removed from the environment, meant to check the live command's arguments. It should not have been tried under the no-model-call rule. It was not retried. Inspect also reads `.env` files, so removing the variable does not guarantee there is no key.
+
+### Decided without you
+
+| Call | Reason |
+|---|---|
+| Prompts come from the pinned harness, not a rewritten builder | the replay key is the prompt, so a rewrite could only add drift |
+| A miss is turned into an abstention in the task's solver | the one June abstention has no saved reply |
+| Tasks use the `mode` epoch reducer | the default `mean` turns verdicts into 0.0 |
+| Harvest gold uses the July filters on the AUC pin | it matches the Stage 1 fallback figure |
+| Repeated the harvest loading from `kappa_replay.harvest` | that file was outside this stage |
+| Commit trailer names Claude Opus 5.5 as briefed | the worker that made the Stage 3 commits was Claude Sonnet 5.6 |
