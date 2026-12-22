@@ -1,4 +1,5 @@
 # usage: script GOLD_JUDGEMENTS GOLD_FEATURES JUDGE_HARNESS_CHECKOUT COMPLETION_HARNESS_CHECKOUT
+#        [SCORES_OUT GUIDED_WALK]   write the gold-topics-removed scores for Stage 2
 import json, sys, numpy as np
 JH, CH = sys.argv[3], sys.argv[4]
 sys.path.insert(0, JH + "/data-pipeline/scripts")
@@ -40,6 +41,11 @@ for name,train in [("judge-trained, gold topics removed",[r for r in J if r["top
                    ("judge-trained, only gold chains removed",[r for r in J if key(r) not in gpair])]:
     m=mk().fit(X(train),[r["y"] for r in train]); p=m.predict_proba(X(G))[:,1]
     print(f"{name}: n_train={len(train)} AUC on gold={roc_auc_score(yG,p):.3f} band={boot(p)}")
+    if len(sys.argv) > 5 and name == "judge-trained, gold topics removed":
+        from kappa_replay import auc_rows, frozen_signatures, write_jsonl
+        scored=auc_rows(G,p,frozen_signatures(sys.argv[6]))
+        write_jsonl(sys.argv[5], scored)
+        print(f"CHECK auc_scores.jsonl: rows={len(scored)} frozen={sum(r['frozen'] for r in scored)}")
     pc=np.array([r["cascade_score_prod"] or 0 for r in G]); 
 print(f"cascade scalar alone on gold: AUC={roc_auc_score(yG,pc):.3f} band={boot(pc)}")
 # gold-only grouped CV

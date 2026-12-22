@@ -105,10 +105,13 @@ if [ -n "${JUDGE_CACHE_EXTRA:-}" ]; then
     EXTRA=(--cache "$JUDGE_CACHE_EXTRA")
 fi
 
+FROZEN="$WORK/gold-auc/data-pipeline/grading/guided_walk_provisional.jsonl"
+
 step "tests" "$PY" -m pytest -q -p no:cacheprovider "$HERE"
 step "June runs, replayed (control)" "$PY" "$HERE/kappa_replay.py" june \
     --scripts "$WORK/june-code/data-pipeline/scripts" --cache "$JUNE_CACHE" \
-    --data-dir "$SNAP/liveness_resnap"
+    --data-dir "$SNAP/liveness_resnap" \
+    --export "$HERE/data/june_calls.jsonl" --frozen "$FROZEN"
 step "July prompt rebuild (control)" "$PY" "$HERE/kappa_replay.py" harvest \
     --scripts "$JULY" --cache "$HARVEST_CACHE" \
     --grading-dir "$WORK/gold-pre/data-pipeline/grading" \
@@ -129,7 +132,7 @@ step "19 Dec AUC" "$PY" -W ignore::FutureWarning \
     "$HERE/2026-12-19-judge-trained-model-vs-gold.py" \
     "$WORK/gold-auc/data-pipeline/grading/judgements_provisional.jsonl" \
     "$HERE/data/2026-12-19-gold_features.jsonl" \
-    "$WORK/saved" "$WORK/completion"
+    "$WORK/saved" "$WORK/completion" "$HERE/data/auc_scores.jsonl" "$FROZEN"
 
 echo
 echo "===== RESULT"
