@@ -8,6 +8,7 @@ Resume here after a stop. Method: `analysis/wrong-meanings/DESIGN.md`. Branch: `
 |---|---|
 | 22 Dec 20:05 | Split frozen before any held-out pick was read: 120 held-out topics, 80 work topics, the owner's 24 July chains. 708 picks in all. |
 | 22 Dec 20:20 | Labels in. Work topics: a listed sense fits in 127 of 146 wrong picks. Chooser prompt v2 frozen (DESIGN.md, "Frozen choice"). Next: answer held-out and owner prompts, then score once with score.py. |
+| 22 Dec 20:35 | Held-out scored once: wrong picks 42.6% to 7.2%, 97.7% of right picks kept. Owner-named senses 40 to 42 of 51. See `analysis/wrong-meanings/RESULTS.md`. Next: independent check, private page, one pull request. |
 
 ## Setup on a fresh machine
 

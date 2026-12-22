@@ -1,0 +1,174 @@
+[
+ {
+  "group": "fixed",
+  "chain": [
+   "fortress",
+   "hardened surface",
+   "protective thickening",
+   "callus"
+  ],
+  "step": 2,
+  "phrase": "protective thickening",
+  "gloss": "an increase in thickness or density of tissue that forms a shield against further damage",
+  "today": "any material used to thicken",
+  "chooser": "any thickened enlargement",
+  "accepted": [
+   "the act of thickening",
+   "any thickened enlargement"
+  ]
+ },
+ {
+  "group": "fixed",
+  "chain": [
+   "redemption",
+   "instrument drift",
+   "correction",
+   "true reading",
+   "calibration"
+  ],
+  "step": 1,
+  "phrase": "instrument drift",
+  "gloss": "the gradual deviation of a measuring instrument from its accurate baseline, accumulating error over time",
+  "today": "a process of linguistic change over a period of time",
+  "chooser": "the gradual departure from an intended course due to external influences (as a ship or plane)",
+  "accepted": [
+   "the gradual departure from an intended course due to external influences (as a ship or plane)"
+  ]
+ },
+ {
+  "group": "fixed",
+  "chain": [
+   "tradition",
+   "repeated cycle",
+   "growth ring",
+   "grain"
+  ],
+  "step": 2,
+  "phrase": "growth ring",
+  "gloss": "one of the concentric rings visible in a tree's cross-section, each marking a single year's growth",
+  "today": "a rigid circular band of metal or wood or other material used for holding or fastening or hanging or pulling",
+  "chooser": "an annual formation of wood in plants as they grow",
+  "accepted": [
+   "an annual formation of wood in plants as they grow"
+  ]
+ },
+ {
+  "group": "fixed",
+  "chain": [
+   "erosion",
+   "slow consumption",
+   "invisible working",
+   "termite"
+  ],
+  "step": 2,
+  "phrase": "invisible working",
+  "gloss": "a hidden, unseen process operating beneath the surface without visible outward signs",
+  "today": "adequate for practical use; especially sufficient in strength or numbers to accomplish something",
+  "chooser": null,
+  "accepted": []
+ },
+ {
+  "group": "fixed",
+  "chain": [
+   "fault line",
+   "lateral offset",
+   "planar distortion",
+   "warp"
+  ],
+  "step": 3,
+  "phrase": "warp",
+  "gloss": "a broad, gentle buckling or bending of the earth's crust or rock strata without fracturing",
+  "today": "bend out of shape, as under pressure or from heat",
+  "chooser": "a shape distorted by twisting or folding",
+  "accepted": [
+   "a shape distorted by twisting or folding"
+  ]
+ },
+ {
+  "group": "fixed",
+  "chain": [
+   "crusade",
+   "central conviction",
+   "circling adherents",
+   "accelerating pull",
+   "vortex"
+  ],
+  "step": 3,
+  "phrase": "accelerating pull",
+  "gloss": "an attractive force that grows stronger as objects draw closer, pulling them inward at increasing speed",
+  "today": "cause to move in a certain direction by exerting a force upon, either physically or in an abstract sense",
+  "chooser": "the force used in pulling",
+  "accepted": [
+   "the force used in pulling"
+  ]
+ },
+ {
+  "group": "broken",
+  "chain": [
+   "conformity",
+   "prescribed answers",
+   "rote recitation",
+   "catechism"
+  ],
+  "step": 2,
+  "phrase": "rote recitation",
+  "gloss": "the mechanical repetition of memorised text without independent thought or interpretation",
+  "today": "a public instance of reciting or repeating (from memory) something prepared in advance",
+  "chooser": "systematic training by multiple repetitions",
+  "accepted": [
+   "a public instance of reciting or repeating (from memory) something prepared in advance"
+  ]
+ },
+ {
+  "group": "broken",
+  "chain": [
+   "ritual",
+   "rule-governed form",
+   "generative system",
+   "grammar"
+  ],
+  "step": 2,
+  "phrase": "generative system",
+  "gloss": "a formal mechanism that produces valid outputs by applying rules recursively",
+  "today": "a complex of methods or rules governing behavior",
+  "chooser": "a procedure or process for obtaining an objective",
+  "accepted": [
+   "a complex of methods or rules governing behavior"
+  ]
+ },
+ {
+  "group": "still wrong",
+  "chain": [
+   "splendour",
+   "iridescence",
+   "courtship display",
+   "peacock"
+  ],
+  "step": 2,
+  "phrase": "courtship display",
+  "gloss": "a species-typical behavioural display performed to attract a mate, characterised by elaborate visual signals such as colour, pattern, or movement",
+  "today": "an electronic device that represents information in visual form",
+  "chooser": "something intended to communicate a particular impression",
+  "accepted": [
+   "attract attention by displaying some body part or posing; of animals",
+   "exhibiting openly in public view"
+  ]
+ },
+ {
+  "group": "still wrong",
+  "chain": [
+   "retaliation",
+   "absorbed strike",
+   "counter-swing",
+   "counterpunch"
+  ],
+  "step": 1,
+  "phrase": "absorbed strike",
+  "gloss": "a blow received and absorbed that becomes the direct impetus for a retaliatory response",
+  "today": "hit against; come into sudden contact with",
+  "chooser": "an attack that is intended to seize or inflict damage on or destroy an objective",
+  "accepted": [
+   "deliver a sharp blow, as with the hand, fist, or weapon"
+  ]
+ }
+]
