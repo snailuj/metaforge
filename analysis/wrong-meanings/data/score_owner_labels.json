@@ -1,0 +1,15 @@
+{
+ "words": 51,
+ "a": {
+  "accepts_owner_sense": 44,
+  "today_right": 37,
+  "chooser_right": 46,
+  "chooser_right_but_not_owner_sense": 7
+ },
+ "b": {
+  "accepts_owner_sense": 44,
+  "today_right": 37,
+  "chooser_right": 47,
+  "chooser_right_but_not_owner_sense": 8
+ }
+}

@@ -1,0 +1,100 @@
+{
+ "topics": 104,
+ "picks": 332,
+ "counts": {
+  "right_both": 178,
+  "fixed": 125,
+  "broken": 8,
+  "wrong_both": 21
+ },
+ "rates": {
+  "picks_before": 0.4397590361445783,
+  "chains_before": 0.8653846153846154,
+  "picks_after": 0.08734939759036145,
+  "chains_after": 0.27884615384615385,
+  "picks_drop": 0.3524096385542168,
+  "chains_drop": 0.5865384615384616,
+  "kept_right": 0.956989247311828
+ },
+ "intervals": {
+  "picks_before": [
+   0.38953488372093026,
+   0.4896755162241888
+  ],
+  "chains_before": [
+   0.7980769230769231,
+   0.9230769230769231
+  ],
+  "picks_after": [
+   0.06116207951070336,
+   0.11470588235294117
+  ],
+  "chains_after": [
+   0.19230769230769232,
+   0.36538461538461536
+  ],
+  "picks_drop": [
+   0.29761904761904767,
+   0.407185628742515
+  ],
+  "chains_drop": [
+   0.4807692307692308,
+   0.6826923076923077
+  ],
+  "kept_right": [
+   0.9270833333333334,
+   0.9835164835164835
+  ]
+ },
+ "agreement": {
+  "kappa_today_right": 0.9020468375437949,
+  "sent_to_third_label": 54
+ },
+ "causes": {
+  "wrong": 146,
+  "one_word": {
+   "a_sense_fits": 29,
+   "none_fits": 10
+  },
+  "phrase": {
+   "a_sense_fits": 98,
+   "none_fits": 9
+  },
+  "phrase_modifier": {
+   "split": 35,
+   "picks": 24,
+   "plain": 16,
+   "new": 32
+  },
+  "phrase_modifier_a": {
+   "new": 65,
+   "picks": 28,
+   "plain": 14
+  },
+  "phrase_modifier_b": {
+   "plain": 53,
+   "picks": 31,
+   "new": 23
+  },
+  "kappa_modifier": 0.37164429530201337,
+  "kappa_any_sense_fits": 0.6832971800433837
+ },
+ "judged_by_a_alone": {
+  "picks_before": 0.4367469879518072,
+  "chains_before": 0.8557692307692307,
+  "picks_after": 0.09036144578313253,
+  "chains_after": 0.28846153846153844,
+  "picks_drop": 0.3463855421686747,
+  "chains_drop": 0.5673076923076923,
+  "kept_right": 0.946524064171123
+ },
+ "judged_by_b_alone": {
+  "picks_before": 0.4367469879518072,
+  "chains_before": 0.8557692307692307,
+  "picks_after": 0.08433734939759036,
+  "chains_after": 0.25,
+  "picks_drop": 0.35240963855421686,
+  "chains_drop": 0.6057692307692307,
+  "kept_right": 0.9572192513368984
+ }
+}
