@@ -338,7 +338,7 @@ async function readRefusal(response: Response, word: string): Promise<ForestErro
   const suggestions = asArray(offered).map(toSuggestion).filter(s => s !== null)
   const alternatives = { storedHops: [...new Set(asArray(stored_hops).filter(isStepCount))], suggestions: suggestions.slice(0, MAX_SUGGESTIONS) }
   console.info('[forest] no new forest can be made', { word, kind, storedHops: alternatives.storedHops, suggestions: alternatives.suggestions.length })
-  return new ForestError(kind, response.status, null, alternatives)
+  return new ForestError(kind, response.status, parseRetryAfter(response.headers.get('Retry-After')), alternatives)
 }
 
 async function statusError(response: Response, word: string): Promise<ForestError> {

@@ -1506,11 +1506,78 @@ describe('mf-app metaphor forest', () => {
   })
 
   describe('when no new forest can be made', () => {
-    const refusal = async (kind: string, storedHops: number[]) => {
+    const refusal = async (kind: string, storedHops: number[], retryAfterSeconds: number | null = null) => {
       const { ForestError } = await import('@/api/client')
       const alternatives = { storedHops, suggestions: [{ word: 'anchor', forestId: 8 }] }
-      return new (ForestError as any)(kind, 503, null, alternatives)
+      return new (ForestError as any)(kind, retryAfterSeconds === null ? 503 : 429, retryAfterSeconds, alternatives)
     }
+    const primaryHeld = () => panel().shadowRoot!.querySelector('[data-testid="forest-primary"]')!.getAttribute('aria-disabled') === 'true'
+
+    it('a repeat search for the same word frees Forge', async () => {
+      vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', []))
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(primaryHeld()).toBe(true)
+      await lookUp(patienceLookup)
+      expect(primaryHeld()).toBe(false)
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(fetchForest).toHaveBeenCalledTimes(2)
+    })
+
+    // Rule: a ceiling holds Forge for the time the server gave, no longer; a
+    // server with no key gives no time, so nothing is set to run.
+    describe('while the clock runs', () => {
+      const turn = async () => { await vi.advanceTimersByTimeAsync(0); await el.updateComplete; await panel()?.updateComplete }
+      const refuseWith = async (seconds: number | null) => {
+        vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', [], seconds))
+        // Not the animation frames: an hour of them would take minutes to step through.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        panelEvent({ type: 'forge' })
+        await turn()
+        expect(primaryHeld()).toBe(true)
+      }
+      afterEach(() => { vi.useRealTimers() })
+
+      it('frees Forge when the ceiling lifts, and not before', async () => {
+        await refuseWith(3600)
+        await vi.advanceTimersByTimeAsync(3_599_000)
+        expect(primaryHeld()).toBe(true)
+        await vi.advanceTimersByTimeAsync(1000)
+        await turn()
+        expect(primaryHeld()).toBe(false)
+        expect(panel().state.request).toEqual({ kind: 'idle' })
+        expect(fetchForest).toHaveBeenCalledTimes(1) // freed, not retried for them
+      })
+
+      it('goes by its own clock when the page was asleep', async () => {
+        let now = 5_000
+        ;(el as any).now = () => now
+        await refuseWith(3600)
+        now += 3_600_000
+        document.dispatchEvent(new Event('visibilitychange'))
+        await turn()
+        expect(primaryHeld()).toBe(false)
+      })
+
+      it('keeps holding when the server gave no time', async () => {
+        await refuseWith(null)
+        await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+        expect(primaryHeld()).toBe(true)
+      })
+
+      it.each([
+        ['the page goes', () => el.remove()],
+        ['another step count is chosen', () => panelEvent({ type: 'set-max-hops', maxHops: 4 })],
+      ])('leaves no timer behind once %s', async (_, leave) => {
+        await refuseWith(3600)
+        const held = vi.getTimerCount()
+        expect(held).toBeGreaterThan(0)
+        leave()
+        await turn()
+        expect(vi.getTimerCount()).toBe(held - 1)
+      })
+    })
 
     it('hands the panel what can be opened instead, and a second press asks for nothing', async () => {
       vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', []))

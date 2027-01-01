@@ -214,7 +214,7 @@ describe('fetchForest', () => {
       ['no_new_forests', 503, 'no-new-forests'],
       ['no_new_forests', 429, 'no-new-forests'],
     ] as const)('maps %s on a %i to %s with what is stored', async (reason, status, kind) => {
-      refuse({ error: 'server text', reason, stored_hops: [3], try: [{ word: 'anchor', forest_id: 8, max_hops: 3 }] }, status, { 'Retry-After': '3600' })
+      refuse({ error: 'server text', reason, stored_hops: [3], try: [{ word: 'anchor', forest_id: 8, max_hops: 3 }] }, status)
       const err = await failure()
       expect(err.kind).toBe(kind)
       expect(err.status).toBe(status)
@@ -235,6 +235,13 @@ describe('fetchForest', () => {
       expect(await failure()).toMatchObject({ kind: 'not-configured', alternatives: null })
       refuse(body, 429, { 'Retry-After': '12' })
       expect(await failure()).toMatchObject({ kind: 'busy', retryAfterSeconds: 12, alternatives: null })
+    })
+
+    it('says how long the ceiling lasts when the server does', async () => {
+      refuse({ reason: 'not_stored' }, 429, { 'Retry-After': '3600' })
+      expect((await failure()).retryAfterSeconds).toBe(3600)
+      refuse({ reason: 'not_stored' }, 429, { 'Retry-After': 'soon' })
+      expect((await failure()).retryAfterSeconds).toBeNull()
     })
 
     it('ignores a reason on any other status', async () => {

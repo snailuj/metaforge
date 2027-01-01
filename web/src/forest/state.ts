@@ -120,16 +120,18 @@ export function forgeBlocked(s: ForestState): boolean {
   return s.request.kind === 'failed' && (s.request.error === 'not-stored' || s.request.error === 'no-new-forests')
 }
 
-function storedHops(s: ForestState): readonly number[] {
-  return (s.request.kind === 'failed' && s.request.alternatives?.storedHops) || []
+/** How long a refusal holds Forge, or null when none shows or none was given. */
+export function refusalSeconds(s: ForestState): number | null {
+  return forgeBlocked(s) && s.request.kind === 'failed' ? s.request.retryAfterSeconds : null
 }
 
 /** After a refusal, the stored step count nearest the chosen one (fewer steps
  *  on a tie), leaving out the one on screen or, with none, the one refused. */
 export function storedOffer(s: ForestState): number | null {
   const answered = s.content.kind === 'forest' ? s.content.response.max_hops : s.maxHops
+  const storedHops = (s.request.kind === 'failed' && s.request.alternatives?.storedHops) || []
   const distance = (h: number) => Math.abs(h - s.maxHops)
-  return storedHops(s).filter(h => h !== answered).sort((a, b) => distance(a) - distance(b) || a - b)[0] ?? null
+  return storedHops.filter(h => h !== answered).sort((a, b) => distance(a) - distance(b) || a - b)[0] ?? null
 }
 
 /** The request in flight only reads a saved forest: nothing is being forged. */
@@ -230,22 +232,31 @@ export function reduceForest(s: ForestState, e: ForestEvent): ForestState {
 export interface OpenedEvent { type: 'opened'; response: ForestResponse }
 /** The panel's offer after a refusal: fetch the forest stored at these steps. */
 export interface ShowStoredEvent { type: 'show-stored'; maxHops: number }
-export type AppForestEvent = ForestEvent | OpenedEvent | ShowStoredEvent
+/** The wait the server gave with a refusal is over. */
+export interface CeilingLiftedEvent { type: 'ceiling-lifted'; seq: number }
+export type AppForestEvent = ForestEvent | OpenedEvent | ShowStoredEvent | CeilingLiftedEvent
 
 /** reduceForest plus opened forests and refusals. A separate function so the
  *  panel's reducer, already past the complexity limit, does not grow. */
 export function reduceForestApp(s: ForestState, e: AppForestEvent): ForestState {
   if (e.type === 'opened') return openForest(s, e.response)
   if (e.type === 'show-stored') return showStored(s, e.maxHops)
-  if (e.type === 'forge' && forgeBlocked(s)) return s
-  const next = reduceForest(s, e)
-  return e.type === 'set-max-hops' && refusalLifted(next) ? { ...next, request: { kind: 'idle' } } : next
+  if (forgeBlocked(s)) return reduceRefused(s, e)
+  return e.type === 'ceiling-lifted' ? s : reduceForest(s, e)
 }
 
-/** With nothing shown, Forge serves a stored forest, so it works again at a
- *  stored step count. Over a shown forest it asks for a new one at any count. */
-function refusalLifted(s: ForestState): boolean {
-  return s.content.kind !== 'forest' && storedHops(s).includes(s.maxHops)
+/** While a refusal shows, Forge is held. The refusal was for one word at one
+ *  step count until the ceiling lifts, so a search (even for the same word), a
+ *  new step count or the end of the wait puts it away and frees Forge. */
+function reduceRefused(s: ForestState, e: ForestEvent | CeilingLiftedEvent): ForestState {
+  if (e.type === 'forge') return s
+  if (e.type === 'ceiling-lifted') return e.seq === s.seq ? lifted(s) : s
+  const next = reduceForest(s, e)
+  return e.type === 'word-committed' || next.maxHops !== s.maxHops ? lifted(next) : next
+}
+
+function lifted(s: ForestState): ForestState {
+  return { ...s, request: { kind: 'idle' } }
 }
 
 function showStored(s: ForestState, maxHops: number): ForestState {

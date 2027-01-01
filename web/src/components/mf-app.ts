@@ -6,7 +6,7 @@ import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
 } from '@/graph/forest'
-import { initialForestState, inFlight, readingStored, reduceForestApp, litTarget, sameTarget, type AppForestEvent, type ForestState, type StreamPath } from '@/forest/state'
+import { initialForestState, inFlight, readingStored, reduceForestApp, refusalSeconds, litTarget, sameTarget, type AppForestEvent, type ForestState, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
 import { holdGraphEnabled, reachSetting, storeReach, type Reach } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
@@ -15,6 +15,7 @@ import { computeCrossLinks } from '@/graph/cross-links'
 import { DEFAULT_HIDDEN_RELATIONS, HOME_HASH, MAX_LINK_WORDS, buildLink, isHomeHash, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
+import { Deadline } from '@/lib/deadline'
 import { StringsController } from '@/lib/strings-controller'
 import type { ForestResponse, LookupResult } from '@/types/api'
 import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
@@ -411,6 +412,13 @@ export class MfApp extends LitElement {
   @state() private forestLit: ReadonlySet<string> | null = null
   private forestGraph: ForestGraph | null = null
   private forestAbort: AbortController | null = null
+  /** Wall clock for the ceiling's wait; a field, so a test can move it. */
+  private now: () => number = () => Date.now()
+  // Frees Forge once the spending ceiling the server named has lifted.
+  private readonly ceiling = new Deadline(() => {
+    console.info('[forest] the ceiling has lifted, Forge works again')
+    this.dispatchForest({ type: 'ceiling-lifted', seq: this.forestState.seq })
+  }, () => this.now())
   private savedAbort: AbortController | null = null
   private forestLitTarget: ForestTarget | null = null
   // Streaming: the marks drawn beyond the latest snapshot (pending, kept or
@@ -591,6 +599,7 @@ export class MfApp extends LitElement {
     window.removeEventListener('resize', this.handleResize)
     if (this.forestFadeTimer) clearTimeout(this.forestFadeTimer)
     this.forestFadeTimer = null
+    this.ceiling.clear()
     this.glimpseBatch.cancel()
   }
 
@@ -1282,6 +1291,7 @@ export class MfApp extends LitElement {
     const next = reduceForestApp(prev, event)
     if (next === prev) return
     this.forestState = next
+    this.watchCeiling(prev, next)
 
     // Any seq move ends the request in flight: Cancel, or a new word.
     if (next.seq !== prev.seq && inFlight(prev)) this.reportProgress({ type: 'forest-ended', outcome: 'cancelled' })
@@ -1317,6 +1327,14 @@ export class MfApp extends LitElement {
       const lit = this.forestGraph ? litPaths(this.forestGraph, target) : null
       this.forestLit = lit && lit.size > 0 ? lit : null
     }
+  }
+
+  /** Time a refusal's wait for as long as that refusal shows. */
+  private watchCeiling(prev: ForestState, next: ForestState): void {
+    if (next.request === prev.request) return
+    const seconds = refusalSeconds(next)
+    if (seconds === null) this.ceiling.clear()
+    else this.ceiling.set(seconds * 1000)
   }
 
   private startForest(s: ForestState): Promise<void> {

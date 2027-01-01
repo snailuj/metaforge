@@ -528,24 +528,52 @@ describe('forest state: no new forest can be made', () => {
     expect(forgeBlocked(start())).toBe(false)
   })
 
-  it('another word lifts the refusal', () => {
-    const s = app(refuse(loading(), 'not-stored'), { type: 'word-committed', word: 'anchor' })
-    expect(s.request.kind).toBe('idle')
-    expect(forgeBlocked(s)).toBe(false)
-  })
+  // Rule: the answer was for one word at one step count, until the server's wait
+  // is over. Any of these may change it, so each puts the message away.
+  describe('lifts', () => {
+    const overNothing = () => refuse(loading(), 'not-stored', [5])
+    const overForest = () => refuse(app(withForest(3), { type: 'forge' }), 'no-new-forests', [3, 5])
+    const states: [string, () => ForestState][] = [['nothing shown', overNothing], ['a forest shown', overForest]]
+    const expectLifted = (s: ForestState, before: ForestState) => {
+      expect(s.request).toEqual({ kind: 'idle' })
+      expect(s.content).toBe(before.content)
+      expect(app(s, { type: 'forge' }).request.kind).toBe('loading')
+    }
 
-  it('choosing a stored step count lifts it when nothing is shown; any other count leaves it', () => {
-    const s = refuse(asked(5), 'not-stored', [3])
-    const four = app(s, { type: 'set-max-hops', maxHops: 4 })
-    expect(four).toMatchObject({ maxHops: 4, request: { kind: 'failed', error: 'not-stored' } })
-    const three = app(four, { type: 'set-max-hops', maxHops: 3 })
-    expect(three).toMatchObject({ maxHops: 3, request: { kind: 'idle' } })
-    expect(app(three, { type: 'forge' }).request.kind).toBe('loading')
-  })
+    it.each(states)('when the same word is searched again, with %s', (_, make) => {
+      const before = make()
+      expectLifted(app(before, { type: 'word-committed', word: 'Patience ' }), before)
+    })
 
-  it('over a shown forest no step count lifts it: New forest always asks for a new one', () => {
-    const s = refuse(app(withForest(3), { type: 'forge' }), 'no-new-forests', [3, 5])
-    expect(forgeBlocked(app(s, { type: 'set-max-hops', maxHops: 5 }))).toBe(true)
+    it.each(states)('when the step count changes, and not when it stays, with %s', (_, make) => {
+      const before = make()
+      expect(app(before, { type: 'set-max-hops', maxHops: before.maxHops })).toBe(before)
+      expectLifted(app(before, { type: 'set-max-hops', maxHops: 4 }), before)
+    })
+
+    it.each(states)('when the ceiling lifts, with %s', (_, make) => {
+      const before = make()
+      expectLifted(app(before, { type: 'ceiling-lifted', seq: before.seq }), before)
+    })
+
+    it('when another word is searched, which clears the forest too', () => {
+      const s = app(overForest(), { type: 'word-committed', word: 'anchor' })
+      expect(s).toMatchObject({ word: 'anchor', request: { kind: 'idle' }, content: { kind: 'none' } })
+    })
+
+    it('not on a ceiling notice for an older request, nor one with nothing refused', () => {
+      const s = overNothing()
+      expect(app(s, { type: 'ceiling-lifted', seq: s.seq - 1 })).toBe(s)
+      for (const other of [start(), loading(), fail(loading()), withForest(3)]) {
+        expect(app(other, { type: 'ceiling-lifted', seq: other.seq })).toBe(other)
+      }
+    })
+
+    it('leaves every other failure on screen for the same word and another step count', () => {
+      const s = fail(loading())
+      expect(app(s, { type: 'word-committed', word: 'patience' })).toBe(s)
+      expect(app(s, { type: 'set-max-hops', maxHops: 4 }).request.kind).toBe('failed')
+    })
   })
 
   it('browsing the saved forests puts the message away', () => {

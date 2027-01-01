@@ -343,9 +343,20 @@ describe('MfForestPanel', () => {
       expect(primary().getAttribute('aria-disabled')).toBe('true')
     })
 
-    it('restates the message for another step count that is not stored', async () => {
+    it('puts the message away and frees Forge when the step count changes', async () => {
       await render(reduceForestApp(refused(asked(5), 'not-stored', [3]), { type: 'set-max-hops', maxHops: 4 }))
-      expect(message()).toBe('There’s no 4-step forest for “patience” yet, but there is a 3-step one.')
+      expect(text(alert())).toBe('')
+      expect(primary().getAttribute('aria-disabled')).toBe('false')
+      primary().click()
+      expect(events).toEqual([{ type: 'forge' }])
+    })
+
+    it('moves focus from a word to the primary when the ceiling lifts', async () => {
+      const s = refused(loading(), 'not-stored', [])
+      await render(s)
+      links()[0].focus()
+      await render(reduceForestApp(s, { type: 'ceiling-lifted', seq: s.seq }))
+      expect(el.shadowRoot!.activeElement).toBe(primary())
     })
 
     it.each([
