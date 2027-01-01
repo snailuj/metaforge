@@ -84,6 +84,13 @@ export class MfForestPanel extends LitElement {
       flex-direction: column;
     }
 
+    /* The message and words over a shown forest can outgrow a short window or
+       200% zoom: the panel then scrolls as a whole, and the list keeps some height. */
+    section[data-refused] { overflow-y: auto; }
+    section[data-refused] .head { flex: none; }
+    section[data-refused] .body[data-has-list] { min-height: 9rem; }
+    :host([dragging]) section { overflow: hidden; }
+
     .head {
       padding: var(--space-md, 1rem) var(--space-md, 1rem) 0;
     }
@@ -241,36 +248,45 @@ export class MfForestPanel extends LitElement {
       color: var(--colour-text-primary);
     }
 
+    #forest-alert-text { text-wrap: pretty; } /* no lone last word above the links */
+
+    /* Two even columns, so 4 words of any length make a tidy block. */
     .suggestions {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: var(--space-sm, 0.5rem);
+      max-inline-size: 24rem;
       list-style: none;
       margin: var(--space-sm, 0.5rem) 0 0;
       padding: 0;
     }
 
     .suggestions a {
-      display: inline-flex;
+      display: flex;
       align-items: center;
       justify-content: center;
       box-sizing: border-box;
       min-block-size: 2.75rem;
-      min-inline-size: 2.75rem;
-      padding: var(--space-xs, 0.25rem) var(--space-md, 1rem);
+      block-size: 100%;
+      padding: var(--space-xs, 0.25rem) var(--space-sm, 0.5rem);
       border: 1px solid var(--colour-forest-hop);
       border-radius: var(--hud-radius, 4px);
       color: var(--colour-forest-endpoint);
       font-family: var(--font-heading);
       font-size: 1.05rem;
+      text-align: center;
       text-decoration: none;
       overflow-wrap: anywhere;
     }
 
-    .suggestions a:hover {
-      border-color: var(--colour-forest-branch);
-      text-decoration: underline;
-      text-underline-offset: 0.2em;
+    /* Not on touch: the sheet grows under the finger that pressed Forge, and a
+       word there would look chosen. */
+    @media (hover: hover) {
+      .suggestions a:hover {
+        border-color: var(--colour-forest-branch);
+        text-decoration: underline;
+        text-underline-offset: 0.2em;
+      }
     }
 
     .show-stored { margin-block-start: var(--space-sm, 0.5rem); }
@@ -945,11 +961,12 @@ export class MfForestPanel extends LitElement {
   render() {
     const { request, content, word, onGraph } = this.state
     const loadingNow = inFlight(this.state)
+    const refused = forgeBlocked(this.state)
     const response = this.forestResponse(this.state)
     const status = this.statusText()
 
     return html`
-      <section aria-labelledby="forest-heading" @keydown=${this.onKeydown}>
+      <section aria-labelledby="forest-heading" ?data-refused=${refused} @keydown=${this.onKeydown}>
       <div
         class="head"
         @pointerdown=${this.onDragStart}
@@ -1003,7 +1020,7 @@ export class MfForestPanel extends LitElement {
         <div class="status" role="status" aria-live="polite" aria-atomic="true">${status
           ? html`${loadingNow ? html`<span class="ring" aria-hidden="true"></span>` : nothing}<span>${status}</span>`
           : nothing}</div>
-        <div class=${forgeBlocked(this.state) ? 'alert calm' : 'alert'} role="alert">${this.renderAlert()}</div>
+        <div class=${refused ? 'alert calm' : 'alert'} role="alert">${this.renderAlert()}</div>
       </div>
 
       <div
