@@ -57,3 +57,11 @@ def test_replies_to_other_prompts_are_refused(tmp_path):
     full_run.advance(steps(2), tmp_path)
     with pytest.raises(SystemExit):
         full_run.advance(steps(3), tmp_path)
+
+
+def test_labelled_steps_get_the_ids_the_labels_use_and_none_may_be_missing():
+    chain = {"chain_signature": "s", "chain": [{"synset_id": x} for x in ("1", "2", None)]}
+    want = full_run.h("item", "s", "2")[:12]
+    assert [(r["id"], r["synset_id"]) for r in full_run.labelled_picks([chain], {want})] == [(want, None)]
+    with pytest.raises(SystemExit):
+        full_run.labelled_picks([chain], {want, "other"})

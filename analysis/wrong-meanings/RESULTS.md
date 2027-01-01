@@ -48,7 +48,39 @@ July chains: the owner tagged a wrong sense on 8 of 24. The labels mark all 8 an
 
 - The labellers and the chooser are Claude models, though different ones, and the check above shows a shared lean.
 - The prompts were answered by an agent on the small model reading a file, not by the command-line call in `sense_chooser.py`. The prompt text is the same, byte for byte.
-- Only the sampled chains were run. The full stock is 3,125 chains, about 125 calls and 1.5 million tokens of prompt.
+- The held-out and owner figures above come from the sampled chains only. The whole stock was run later, see "Full run" below.
 - The chooser fixes which sense a step gets. It does not give "tangled passage" more meaning than "passage", so the lost-modifier tag from July (5 of 24) is untouched.
 - A word with its own entry is not also looked up in its singular: "weeds" offers only the mourning garment.
 - The commit that added the scorer also added the raw held-out replies, so git does not prove that the scorer came first. The scorer has not changed since.
+
+## Full run
+
+2 Jan 2027: all 3,125 chains (320 topics, 9,862 steps after the topic), 125 prompts of 25 chains, answered by Haiku agents that took three prompts each. Every prompt got a usable answer for every step in the first round.
+
+| | Count |
+|---|---|
+| Picks changed | 4,423 (44.8%) |
+| One sense to another | 3,862 |
+| No sense to a sense | 332 |
+| A sense to no sense | 229 |
+| Picks kept | 5,439 (55.2%) |
+| Steps with no sense after the run | 283, was 386. 236 the model answered "none fits", 47 have no entry to choose from |
+| Chains with at least one change | 2,646 of 3,125 |
+| Vehicles changed | 671 of 3,125 |
+
+Every output record passes the chain.v2 model, and nothing differs from the source apart from the picks and the fields built from them.
+
+The labelled chains were answered again as part of this run, in different batches:
+
+| Wrong picks | Today | December | Full run |
+|---|---|---|---|
+| Held-out, 376 picks | 42.6% | 7.2% | 8.0% (5.3% to 10.8%) |
+| Work and July, 332 picks | 44.0% | 8.4% | 8.1% (5.4% to 11.1%) |
+
+Right picks kept on held-out topics: 211 of 216, as before. The held-out labels had been scored once already, so this is a repeat and not a second independent test. The chooser gave December's answer on 634 of 704 steps (90%), so about one pick in ten depends on the run. The place of a prompt in an agent's three made no visible difference (92%, 88% and 90% agreement).
+
+31 of the owner's 51 named words are in this stock: 23 right before, 25 after. That is still no clear gain by the owner's reading.
+
+Side effects: 85 chains now use one sense twice, up from 73. On three vehicles the model chose the topic's own sense, so the old pick stayed. Two of those already shared the topic's sense in the source.
+
+Files: `data/chain-topics_stock_rechosen.jsonl.gz` (the re-chosen stock), `data/replies/full/` (raw replies), `data/picks_full.jsonl`, `data/score_full_held_out.json`, `data/score_full_work.json`. The source, `data-pipeline/grading/stock/chain-topics_stock.jsonl`, is unchanged and nothing reads the new file. To rebuild it, copy the replies to an empty folder and run `full_run.py STOCK DB FOLDER OUT`.

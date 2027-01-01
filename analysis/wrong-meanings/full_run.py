@@ -7,7 +7,8 @@ the named model answers each prompt file and its raw reply is kept beside it.
 
 Each call reads every reply in DIR and prints the prompts still waiting for one.
 Round 2 asks again for steps whose first answer was unusable. When nothing is
-waiting, OUT gets the re-chosen chains. Safe to repeat after a stop.
+waiting, OUT gets the re-chosen chains and data/picks_full.jsonl the picks on the
+labelled chains, for score.py. Safe to repeat after a stop.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from prepare import read_jsonl
+from prepare import HERE, h, read_jsonl, write_jsonl
 
 import sense_chooser as sc  # noqa: E402  prepare puts data-pipeline/scripts on the path
 
@@ -74,6 +75,17 @@ def advance(steps: list[dict], folder: Path,
     return cache, []
 
 
+def labelled_picks(chains: list[dict], item_ids: set[str]) -> list[dict]:
+    """The picks on steps that carry blind labels, in the form score.py reads."""
+    rows = [{"id": h("item", r["chain_signature"], str(i))[:12],
+             "chain_signature": r["chain_signature"], "step": i, "synset_id": s["synset_id"]}
+            for r in chains for i, s in enumerate(r["chain"]) if i]
+    found = [r for r in rows if r["id"] in item_ids]
+    if len(found) != len(item_ids):
+        raise SystemExit(f"{len(item_ids) - len(found)} labelled steps are not in this stock")
+    return found
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     stock, db, folder = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
@@ -88,6 +100,9 @@ def main() -> None:
         # Every answer is in the cache by now; a step still without one keeps its old pick.
         print(json.dumps(sc.run_file(conn, stock, Path(sys.argv[4]),
                                      folder / "answers.cache.jsonl", lambda _: [], MODEL)))
+        ids = {i["id"] for i in read_jsonl(HERE / "data" / "items.jsonl")}
+        write_jsonl(HERE / "data" / "picks_full.jsonl",
+                    labelled_picks(read_jsonl(Path(sys.argv[4])), ids))
 
 
 if __name__ == "__main__":
