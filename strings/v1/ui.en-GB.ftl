@@ -149,6 +149,8 @@ forest-error-no-new-forests = We can’t make new forests right now. { $saved ->
   }
 forest-not-stored-steps = There’s no { $n }-step forest for “{ $word }” yet, but there is a { $stored }-step one.
 forest-show-stored = Show the { $n }-step forest
+forest-loading-stored = Getting the saved forest…
+forest-error-stored-unavailable = That forest isn’t available right now. Try another word.
 forest-error-timeout = The forge took too long and stopped. Try again, or choose fewer steps.
 forest-error-network = Couldn’t reach the server. Check your connection, then try again.
 forest-error-kept = Your last forest is still shown.

@@ -28,7 +28,7 @@ export interface StreamPath {
 
 export type ForestRequest =
   | { kind: 'idle' }
-  // `stored`: asks for a forest already made, never for a new one.
+  // `stored`: reads a saved forest (/forge/forest/saved), so it can never make one.
   | { kind: 'loading'; stored?: true }
   // `snapshot` is the latest judged forest of this stream (null until the first).
   | { kind: 'streaming'; snapshot: ForestResponse | null; paths: Readonly<Record<string, StreamPath>> }
@@ -130,6 +130,11 @@ export function storedOffer(s: ForestState): number | null {
   const answered = s.content.kind === 'forest' ? s.content.response.max_hops : s.maxHops
   const distance = (h: number) => Math.abs(h - s.maxHops)
   return storedHops(s).filter(h => h !== answered).sort((a, b) => distance(a) - distance(b) || a - b)[0] ?? null
+}
+
+/** The request in flight only reads a saved forest: nothing is being forged. */
+export function readingStored(s: ForestState): boolean {
+  return s.request.kind === 'loading' && s.request.stored === true
 }
 
 export function sameTarget(a: ForestTarget | null, b: ForestTarget | null): boolean {

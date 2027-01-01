@@ -102,7 +102,7 @@ export async function autocompleteWord(prefix: string, limit = 10): Promise<Auto
 }
 
 /** The failure kinds the forest UI distinguishes (one recovery action each). */
-export const FOREST_ERROR_KINDS = ['invalid-word', 'unknown-word', 'busy', 'failed', 'not-configured', 'not-stored', 'no-new-forests', 'timeout', 'network'] as const
+export const FOREST_ERROR_KINDS = ['invalid-word', 'unknown-word', 'busy', 'failed', 'not-configured', 'not-stored', 'no-new-forests', 'stored-unavailable', 'timeout', 'network'] as const
 export type ForestErrorKind = typeof FOREST_ERROR_KINDS[number]
 
 /** Another word with a stored forest, which a link can open. */

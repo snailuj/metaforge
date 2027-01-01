@@ -1524,18 +1524,72 @@ describe('mf-app metaphor forest', () => {
       expect(fetchForest).toHaveBeenCalledTimes(1)
     })
 
-    // Rule: showing a stored forest never asks for a new one, whatever is on screen.
-    it('shows the stored forest at its steps without asking for a fresh one', async () => {
-      vi.mocked(fetchForest).mockResolvedValueOnce(forest).mockRejectedValueOnce(await refusal('no-new-forests', [3, 5]))
-      panelEvent({ type: 'forge' })
-      await settle()
-      panelEvent({ type: 'forge' })
-      await settle()
-      vi.mocked(fetchForest).mockResolvedValueOnce({ ...forest, max_hops: 5 })
-      panelEvent({ type: 'show-stored', maxHops: 5 })
-      await settle()
-      expect(vi.mocked(fetchForest).mock.calls.map(c => [c[1], c[3]])).toEqual([[3, false], [3, true], [5, false]])
-      expect(panel().state).toMatchObject({ maxHops: 5, request: { kind: 'idle' }, content: { kind: 'forest', response: { max_hops: 5 } } })
+    // Rule: showing a stored forest only reads the saved ones. The forge route
+    // could make a new one if the stored row had gone or the ceiling had lifted.
+    describe('showing the stored forest', () => {
+      const five = { ...forest, max_hops: 5, id: 12 }
+      const offer = async (over: 'nothing' | 'a forest') => {
+        if (over === 'a forest') {
+          vi.mocked(fetchForest).mockResolvedValueOnce(forest)
+          panelEvent({ type: 'forge' })
+          await settle()
+        }
+        vi.mocked(fetchForest).mockRejectedValueOnce(await refusal(over === 'nothing' ? 'not-stored' : 'no-new-forests', [5]))
+        panelEvent({ type: 'forge' })
+        await settle()
+        expect(panel().state.request.kind).toBe('failed')
+        vi.mocked(streamForest).mockClear()
+        vi.mocked(fetchForest).mockClear()
+        vi.mocked(fetchSavedForests).mockClear()
+      }
+      afterEach(() => {
+        expect(streamForest).not.toHaveBeenCalled()
+        expect(fetchForest).not.toHaveBeenCalled()
+      })
+
+      it.each(['nothing', 'a forest'] as const)('over %s, reads the newest saved one and shows it', async over => {
+        await offer(over)
+        vi.mocked(fetchSavedForests).mockResolvedValue([five, { ...five, id: 11 }])
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await settle()
+        expect(vi.mocked(fetchSavedForests).mock.calls[0]).toEqual(['patience', 5, expect.any(AbortSignal)])
+        expect(panel().state).toMatchObject({
+          maxHops: 5, request: { kind: 'idle' }, content: { kind: 'forest', response: { id: 12 } }, savedIndex: 0,
+        })
+      })
+
+      it('says so when it has gone, and Forge works again', async () => {
+        await offer('nothing')
+        vi.mocked(fetchSavedForests).mockResolvedValue([])
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await settle()
+        expect(panel().state).toMatchObject({ request: { kind: 'failed', error: 'stored-unavailable' }, content: { kind: 'none' } })
+        const primary = panel().shadowRoot!.querySelector('[data-testid="forest-primary"]')!
+        expect(primary.getAttribute('aria-disabled')).toBe('false')
+      })
+
+      it.each([
+        ['network', 'network'],
+        ['busy', 'busy'],
+        ['failed', 'stored-unavailable'], // "couldn't grow a forest" would be wrong: nothing was being grown
+      ] as const)('a %s failure of that read shows as %s, and keeps a shown forest', async (kind, shownAs) => {
+        const { ForestError } = await import('@/api/client')
+        await offer('a forest')
+        vi.mocked(fetchSavedForests).mockRejectedValue(new ForestError(kind, 0, null))
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await settle()
+        expect(panel().state).toMatchObject({ request: { kind: 'failed', error: shownAs }, content: { kind: 'forest', response: forest } })
+      })
+
+      it('is dropped and aborted when another word is looked up', async () => {
+        await offer('nothing')
+        let signal: AbortSignal | undefined
+        vi.mocked(fetchSavedForests).mockImplementation((_w, _h, s) => { signal = s; return new Promise(() => {}) })
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await lookUp(otherLookup)
+        expect(signal!.aborted).toBe(true)
+        expect(panel().state).toMatchObject({ word: 'bureaucracy', request: { kind: 'idle' }, content: { kind: 'none' } })
+      })
     })
   })
 

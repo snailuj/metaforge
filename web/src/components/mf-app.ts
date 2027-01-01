@@ -1,12 +1,12 @@
 import { LitElement, html, css, nothing, svg, type PropertyValues } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
-import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError } from '@/api/client'
+import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError, type ForestErrorKind } from '@/api/client'
 import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, MAX_WORDS_PER_GLIMPSE, addedNodes, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
 import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
 } from '@/graph/forest'
-import { initialForestState, inFlight, reduceForestApp, litTarget, sameTarget, type AppForestEvent, type ForestState, type StreamPath } from '@/forest/state'
+import { initialForestState, inFlight, readingStored, reduceForestApp, litTarget, sameTarget, type AppForestEvent, type ForestState, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
 import { holdGraphEnabled, reachSetting, storeReach, type Reach } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
@@ -1290,7 +1290,7 @@ export class MfApp extends LitElement {
       this.forestAbort.abort()
       this.forestAbort = null
     }
-    if (next.request.kind === 'loading' && next.seq !== prev.seq) void this.runForest(next)
+    if (next.request.kind === 'loading' && next.seq !== prev.seq) void this.startForest(next)
     // A request that ends may have added to the pool (even a cancelled one is
     // kept on the server once paid for), so list it again.
     if (inFlight(prev) && !inFlight(next) && next.content.kind === 'forest') {
@@ -1319,11 +1319,40 @@ export class MfApp extends LitElement {
     }
   }
 
+  private startForest(s: ForestState): Promise<void> {
+    return readingStored(s) ? this.readStored(s) : this.runForest(s)
+  }
+
+  /** Show the newest forest saved for the word at the chosen steps. Through the
+   *  read-only route: the forge route would make a new one, and pay for it, if
+   *  the saved one had gone. The activity log is for forging, so it says nothing. */
+  private async readStored({ seq, word, maxHops }: ForestState): Promise<void> {
+    const controller = new AbortController()
+    this.forestAbort = controller
+    const fail = (error: ForestErrorKind, retryAfterSeconds: number | null = null) =>
+      this.dispatchForest({ type: 'failed', seq, error, retryAfterSeconds })
+    try {
+      const forests = await fetchSavedForests(word, maxHops, controller.signal)
+      const response = forests.find(f => f.endpoints.length > 0)
+      console.info('[forest] stored forest read', { word, maxHops, seq, found: !!response })
+      if (response) this.dispatchForest({ type: 'settled', seq, response })
+      else fail('stored-unavailable')
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      console.warn('[forest] stored forest could not be read', { word, maxHops, seq }, err)
+      const known = err instanceof ForestError && (err.kind === 'network' || err.kind === 'busy')
+      if (known) fail(err.kind, err.retryAfterSeconds)
+      else fail('stored-unavailable')
+    } finally {
+      if (this.forestAbort === controller) this.forestAbort = null
+    }
+  }
+
   private async runForest(s: ForestState): Promise<void> {
     const { seq, word, maxHops } = s
     // A forest already on show means New forest: ask for one the server has
-    // not served before rather than a cached one. Show the stored one does not.
-    const fresh = s.content.kind === 'forest' && !(s.request.kind === 'loading' && s.request.stored)
+    // not served before rather than a cached one.
+    const fresh = s.content.kind === 'forest'
     const controller = new AbortController()
     this.forestAbort = controller
     const started = performance.now()

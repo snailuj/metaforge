@@ -6,7 +6,7 @@ import type { ForestEndpoint, ForestResponse } from '@/types/api'
 import type { ForestSuggestion } from '@/api/client'
 import { LIVE_SCORE, pathKey, pathTarget, type ForestTarget } from '@/graph/forest'
 import { DEFAULT_HIDDEN_RELATIONS, buildLink } from '@/graph/deep-link'
-import { MAX_HOPS, MIN_HOPS, canBrowse, forgeBlocked, inFlight, initialForestState, sameTarget, storedOffer, type AppForestEvent, type ForestState } from '@/forest/state'
+import { MAX_HOPS, MIN_HOPS, canBrowse, forgeBlocked, inFlight, initialForestState, readingStored, sameTarget, storedOffer, type AppForestEvent, type ForestState } from '@/forest/state'
 import { displayLine } from '@/forest/line'
 import { clampSheetHeight, releaseVelocity, snapSheet, type DragSample, type SheetHeights, type SheetState } from '@/forest/sheet'
 
@@ -779,7 +779,7 @@ export class MfForestPanel extends LitElement {
     const { request, content, notice, word } = this.state
     const kept = content.kind === 'forest'
     if (request.kind === 'streaming') return getString('forest-streaming', { n: request.snapshot?.endpoints.length ?? 0 })
-    if (request.kind === 'loading') return kept ? getString('forest-loading-kept', { word }) : getString('forest-loading', { word })
+    if (request.kind === 'loading') return this.loadingText()
     if (notice === 'found' && kept) {
       const endpoints = content.response.endpoints
       return getString('forest-found', { n: endpoints.length, live: endpoints.filter(e => e.score >= LIVE_SCORE).length, word })
@@ -795,6 +795,12 @@ export class MfForestPanel extends LitElement {
     if (notice === 'cancelled') return kept ? getString('forest-cancelled-kept') : getString('forest-cancelled')
     if (content.kind === 'empty') return getString('forest-empty', { word, generated: content.response.stats.generated })
     return ''
+  }
+
+  private loadingText(): string {
+    const { content, word } = this.state
+    if (readingStored(this.state)) return getString('forest-loading-stored')
+    return content.kind === 'forest' ? getString('forest-loading-kept', { word }) : getString('forest-loading', { word })
   }
 
   private alertText(): string {
@@ -860,7 +866,7 @@ export class MfForestPanel extends LitElement {
       aria-disabled=${loadingNow || blocked ? 'true' : 'false'}
       aria-describedby=${blocked ? 'forest-alert-text' : nothing}
       @click=${this.onPrimary}
-    >${loadingNow ? getString('forest-forging') : label}</button>`
+    >${loadingNow && !readingStored(this.state) ? getString('forest-forging') : label}</button>`
   }
 
   private onBrowse(step: 1 | -1): void {

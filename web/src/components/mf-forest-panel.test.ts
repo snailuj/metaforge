@@ -15,7 +15,7 @@ const run = (s: ForestState, ...events: ForestEvent[]) => events.reduce(reduceFo
 const start = () => initialForestState('patience')
 const loading = () => run(start(), { type: 'forge' })
 const shown = () => { const s = loading(); return reduceForest(s, { type: 'settled', seq: s.seq, response: forest }) }
-const failed = (s: ForestState, error: 'busy' | 'timeout' | 'not-configured' | 'invalid-word' | 'unknown-word' | 'failed' | 'network', retryAfterSeconds: number | null = null) =>
+const failed = (s: ForestState, error: 'busy' | 'timeout' | 'not-configured' | 'invalid-word' | 'unknown-word' | 'failed' | 'network' | 'stored-unavailable', retryAfterSeconds: number | null = null) =>
   reduceForest(s, { type: 'failed', seq: s.seq, error, retryAfterSeconds })
 // Fluent wraps placeables in bidi isolation marks; compare text without them.
 const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/[⁨⁩]/g, '').replace(/\s+/g, ' ').trim()
@@ -154,6 +154,7 @@ describe('MfForestPanel', () => {
       ['failed', null, 'couldn’t grow a forest', 'Try again'],
       ['not-configured', null, 'isn’t turned on for this server', 'Ask the site owner'],
       ['timeout', null, 'took too long', 'choose fewer steps'],
+      ['stored-unavailable', null, 'That forest isn’t available right now.', 'Try another word'],
       ['network', null, 'Couldn’t reach the server.', 'Check your connection'],
     ] as const)('renders the %s failure in the alert region with its recovery', async (kind, seconds, what, next) => {
       await render(failed(loading(), kind, seconds))
@@ -333,6 +334,13 @@ describe('MfForestPanel', () => {
       expect(links()).toEqual([])
       showStored()!.click()
       expect(events).toEqual([{ type: 'show-stored', maxHops: 3 }])
+    })
+
+    it('says it is getting the saved forest, not forging one', async () => {
+      await render(reduceForestApp(refused(asked(5), 'not-stored', [3]), { type: 'show-stored', maxHops: 3 }))
+      expect(text($('[role="status"]'))).toBe('Getting the saved forest…')
+      expect(text(primary())).toBe('Forge')
+      expect(primary().getAttribute('aria-disabled')).toBe('true')
     })
 
     it('restates the message for another step count that is not stored', async () => {
