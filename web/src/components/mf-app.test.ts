@@ -25,7 +25,7 @@ vi.mock('@/api/client', async () => {
       }
     },
     ForestError: class ForestError extends Error {
-      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) {
+      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null, public alternatives: unknown = null) {
         super(kind)
         this.name = 'ForestError'
       }
@@ -1501,8 +1501,42 @@ describe('mf-app metaphor forest', () => {
     await settle()
     panelEvent({ type: 'forge' })
     await settle()
-    expect(panel().state.request).toEqual({ kind: 'failed', error: 'busy', retryAfterSeconds: 12 })
+    expect(panel().state.request).toEqual({ kind: 'failed', error: 'busy', retryAfterSeconds: 12, alternatives: null })
     expect(metaphorLinks()).toHaveLength(forest.edges.length)
+  })
+
+  describe('when no new forest can be made', () => {
+    const refusal = async (kind: string, storedHops: number[]) => {
+      const { ForestError } = await import('@/api/client')
+      const alternatives = { storedHops, suggestions: [{ word: 'anchor', forestId: 8 }] }
+      return new (ForestError as any)(kind, 503, null, alternatives)
+    }
+
+    it('hands the panel what can be opened instead, and a second press asks for nothing', async () => {
+      vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', []))
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(panel().state.request).toMatchObject({
+        kind: 'failed', error: 'not-stored', alternatives: { storedHops: [], suggestions: [{ word: 'anchor', forestId: 8 }] },
+      })
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(fetchForest).toHaveBeenCalledTimes(1)
+    })
+
+    // Rule: showing a stored forest never asks for a new one, whatever is on screen.
+    it('shows the stored forest at its steps without asking for a fresh one', async () => {
+      vi.mocked(fetchForest).mockResolvedValueOnce(forest).mockRejectedValueOnce(await refusal('no-new-forests', [3, 5]))
+      panelEvent({ type: 'forge' })
+      await settle()
+      panelEvent({ type: 'forge' })
+      await settle()
+      vi.mocked(fetchForest).mockResolvedValueOnce({ ...forest, max_hops: 5 })
+      panelEvent({ type: 'show-stored', maxHops: 5 })
+      await settle()
+      expect(vi.mocked(fetchForest).mock.calls.map(c => [c[1], c[3]])).toEqual([[3, false], [3, true], [5, false]])
+      expect(panel().state).toMatchObject({ maxHops: 5, request: { kind: 'idle' }, content: { kind: 'forest', response: { max_hops: 5 } } })
+    })
   })
 
   it('hides the forest from the graph without re-feeding the graph data', async () => {
