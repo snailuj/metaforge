@@ -196,6 +196,87 @@ describe('fetchForest', () => {
     },
   )
 
+  // Rule: a 503 or 429 whose body gives a known reason says what the visitor can
+  // open instead; the body is untrusted, so only well-formed parts get through.
+  describe('no new forest can be made', () => {
+    const refuse = (body: unknown, status = 503, headers: Record<string, string> = {}) =>
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers })))
+    const failure = async (): Promise<ForestError> => {
+      const err = await fetchForest('zither', 5).catch(e => e)
+      expect(err).toBeInstanceOf(ForestError)
+      return err
+    }
+    const words = (n: number) => Array.from({ length: n }, (_, i) => ({ word: `w${i}`, forest_id: i + 1, max_hops: 3 }))
+
+    it.each([
+      ['not_stored', 503, 'not-stored'],
+      ['not_stored', 429, 'not-stored'],
+      ['no_new_forests', 503, 'no-new-forests'],
+      ['no_new_forests', 429, 'no-new-forests'],
+    ] as const)('maps %s on a %i to %s with what is stored', async (reason, status, kind) => {
+      refuse({ error: 'server text', reason, stored_hops: [3], try: [{ word: 'anchor', forest_id: 8, max_hops: 3 }] }, status, { 'Retry-After': '3600' })
+      const err = await failure()
+      expect(err.kind).toBe(kind)
+      expect(err.status).toBe(status)
+      expect(err.retryAfterSeconds).toBeNull()
+      expect(err.alternatives).toEqual({ storedHops: [3], suggestions: [{ word: 'anchor', forestId: 8 }] })
+      expect(err.message).not.toContain('server text')
+    })
+
+    it.each([
+      ['no reason', { error: 'x' }],
+      ['an unknown reason', { reason: 'on_holiday', stored_hops: [3], try: words(1) }],
+      ['a reason that names an Object property', { reason: 'constructor' }],
+      ['a body that is not an object', [null]],
+      ['null', null],
+      ['a body that is not JSON', '<html>'],
+    ])('keeps the kinds of today for %s', async (_, body) => {
+      refuse(body)
+      expect(await failure()).toMatchObject({ kind: 'not-configured', alternatives: null })
+      refuse(body, 429, { 'Retry-After': '12' })
+      expect(await failure()).toMatchObject({ kind: 'busy', retryAfterSeconds: 12, alternatives: null })
+    })
+
+    it('ignores a reason on any other status', async () => {
+      refuse({ reason: 'not_stored', stored_hops: [], try: words(1) }, 502)
+      expect(await failure()).toMatchObject({ kind: 'failed', alternatives: null })
+    })
+
+    it('keeps at most 4 suggestions', async () => {
+      refuse({ reason: 'not_stored', stored_hops: [], try: words(9) })
+      expect((await failure()).alternatives!.suggestions.map(s => s.word)).toEqual(['w0', 'w1', 'w2', 'w3'])
+    })
+
+    it('drops malformed suggestions and step counts, keeping the good ones', async () => {
+      refuse({
+        reason: 'not_stored',
+        stored_hops: [3, '4', 2.5, 0, -1, null, 3, 99],
+        try: [null, 'anchor', { word: '', forest_id: 1 }, { word: '  ', forest_id: 1 }, { word: 7, forest_id: 1 }, { word: 'tide' },
+          { word: 'tide', forest_id: '8' }, { word: 'tide', forest_id: 0 }, { word: 'tide', forest_id: 1.5 }, { word: 'river', forest_id: 9 }],
+      })
+      expect((await failure()).alternatives).toEqual({ storedHops: [3], suggestions: [{ word: 'river', forestId: 9 }] })
+    })
+
+    it('reads missing or wrongly typed lists as empty', async () => {
+      refuse({ reason: 'not_stored' })
+      expect((await failure()).alternatives).toEqual({ storedHops: [], suggestions: [] })
+      refuse({ reason: 'not_stored', stored_hops: 3, try: { word: 'anchor', forest_id: 8 } })
+      expect((await failure()).alternatives).toEqual({ storedHops: [], suggestions: [] })
+    })
+
+    it('reaches the caller of a stream too', async () => {
+      refuse({ reason: 'not_stored', stored_hops: [], try: words(1) })
+      const err = await streamForest('zither', 3, () => {}).catch(e => e)
+      expect(err).toMatchObject({ kind: 'not-stored', alternatives: { storedHops: [], suggestions: [{ word: 'w0', forestId: 1 }] } })
+    })
+
+    it('rethrows our own abort while the body is being read', async () => {
+      const abort = new DOMException('The operation was aborted.', 'AbortError')
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503, headers: new Headers(), json: () => Promise.reject(abort) }))
+      expect(await fetchForest('zither', 3).catch(e => e)).toBe(abort)
+    })
+  })
+
   it('maps a fetch rejection (offline, DNS, CORS) to the network kind', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
     const err = await fetchForest('patience', 3).catch(e => e)
