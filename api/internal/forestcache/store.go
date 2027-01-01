@@ -201,6 +201,29 @@ func (s *Store) Full(ctx context.Context, word string, maxHops int) (bool, error
 	return n >= s.poolSize, nil
 }
 
+// StoredHops lists, ascending, the max_hops values at which word has a live
+// forest.
+func (s *Store) StoredHops(ctx context.Context, word string) ([]int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT max_hops FROM forests WHERE word = ? AND retired = 0 ORDER BY max_hops`, word)
+	if err != nil {
+		return nil, fmt.Errorf("list stored depths for %q: %w", word, err)
+	}
+	defer rows.Close()
+	hops := []int{}
+	for rows.Next() {
+		var h int
+		if err := rows.Scan(&h); err != nil {
+			return nil, fmt.Errorf("read stored depth for %q: %w", word, err)
+		}
+		hops = append(hops, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list stored depths for %q: %w", word, err)
+	}
+	return hops, nil
+}
+
 // Add stores f and returns its row id. It retires the live pool's oldest
 // forests beyond poolSize, in one transaction. Any ID f carries is ignored: the row
 // id is the only id.

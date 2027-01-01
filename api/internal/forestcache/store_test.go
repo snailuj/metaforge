@@ -606,3 +606,46 @@ func TestAddReturnsTheRowIDAndIgnoresAnIDInTheForest(t *testing.T) {
 		t.Errorf("List ids = %+v, err %v; want [%d %d]", listed, err, second, first)
 	}
 }
+
+// addAt stores one forest and returns its id.
+func addAt(t *testing.T, s *Store, word string, maxHops int) int64 {
+	t.Helper()
+	id, err := s.Add(context.Background(), word, maxHops, sampleForest("line for "+word))
+	if err != nil {
+		t.Fatalf("Add %s/%d: %v", word, maxHops, err)
+	}
+	return id
+}
+
+func retire(t *testing.T, s *Store, id int64) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE forests SET retired = 1 WHERE id = ?`, id); err != nil {
+		t.Fatalf("retire %d: %v", id, err)
+	}
+}
+
+// Rule: a word's stored depths are those with a live forest, each once,
+// ascending.
+func TestStoredHopsListsLiveDepthsAscending(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
+	for _, hops := range []int{4, 2, 4} {
+		addAt(t, s, "patience", hops)
+	}
+	retire(t, s, addAt(t, s, "patience", 1))
+	addAt(t, s, "anchor", 5)
+
+	for word, want := range map[string][]int{"patience": {2, 4}, "anchor": {5}, "harbour": {}} {
+		got, err := s.StoredHops(context.Background(), word)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("StoredHops(%s) = %#v, %v; want %#v", word, got, err, want)
+		}
+	}
+}
+
+func TestStoredHopsReportsAReadFailure(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
+	_ = s.Close()
+	if got, err := s.StoredHops(context.Background(), "patience"); err == nil {
+		t.Errorf("StoredHops on a closed store = %v, nil; want an error", got)
+	}
+}
