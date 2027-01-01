@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/snailuj/metaforge/internal/forest"
+	"github.com/snailuj/metaforge/internal/forestcache"
 )
 
 type fakeForestCache struct {
@@ -26,6 +27,16 @@ type fakeForestCache struct {
 	byID              map[int64]forest.Forest // forests ByID can open, live or retired
 	byIDErr           error
 	byIDCalls         int
+	hopsErr           error
+	sampleErr         error
+}
+
+func (c *fakeForestCache) StoredHops(context.Context, string) ([]int, error) {
+	return []int{}, c.hopsErr
+}
+
+func (c *fakeForestCache) Sample(context.Context, string, int, int) ([]forestcache.Suggestion, error) {
+	return []forestcache.Suggestion{}, c.sampleErr
 }
 
 func (c *fakeForestCache) ByID(_ context.Context, id int64) (forest.Forest, bool, error) {

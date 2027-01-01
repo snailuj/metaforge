@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/snailuj/metaforge/internal/forest"
+	"github.com/snailuj/metaforge/internal/forestcache"
 	"github.com/snailuj/metaforge/internal/llmlog"
 )
 
@@ -33,6 +34,8 @@ const (
 	defaultForestHops = 3
 	minForestHops     = 1
 	maxForestHops     = 5
+
+	forestUnconfiguredMsg = "metaphor forest is not configured on this server"
 )
 
 // ForestGenerator is the slice of forest.Service the handler needs.
@@ -58,6 +61,9 @@ type ForestCache interface {
 	List(ctx context.Context, word string, maxHops int) ([]forest.Forest, error)
 	// ByID opens one saved forest, live or retired, for a link that names it.
 	ByID(ctx context.Context, id int64) (forest.Forest, bool, error)
+	// StoredHops and Sample tell a refused reader what is stored instead.
+	StoredHops(ctx context.Context, word string) ([]int, error)
+	Sample(ctx context.Context, exclude string, maxHops, n int) ([]forestcache.Suggestion, error)
 }
 
 // ForestLedger keeps every forest request for good (llmlog.Store).
@@ -159,7 +165,7 @@ func (h *ForestHandler) HandleForest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if h.gen == nil {
-		writeForestUnconfigured(w)
+		h.refuseNoNewForest(w, r, word, maxHops, http.StatusServiceUnavailable, forestUnconfiguredMsg)
 		return
 	}
 	if refuseOtherSite(w, r, word) {
@@ -188,7 +194,7 @@ func (h *ForestHandler) HandleForest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(int(ceilingRetryAfter.Seconds())))
-		writeForestError(w, http.StatusTooManyRequests, "new metaphor forests are paused for now; forests already made still load, try again later")
+		h.refuseNoNewForest(w, r, word, maxHops, http.StatusTooManyRequests, "new metaphor forests are paused for now; forests already made still load, try again later")
 		return
 	}
 
@@ -654,7 +660,7 @@ func (h *BudgetHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeForestUnconfigured(w http.ResponseWriter) {
-	writeForestError(w, http.StatusServiceUnavailable, "metaphor forest is not configured on this server")
+	writeForestError(w, http.StatusServiceUnavailable, forestUnconfiguredMsg)
 }
 
 func parseForestHops(r *http.Request) (int, error) {
@@ -673,9 +679,13 @@ func parseForestHops(r *http.Request) (int, error) {
 }
 
 func writeForestError(w http.ResponseWriter, status int, msg string) {
+	writeForestJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeForestJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(map[string]string{"error": msg}); err != nil {
+	if err := json.NewEncoder(w).Encode(body); err != nil {
 		slog.Error("failed to encode forest error response", "status", status, "err", err)
 	}
 }
