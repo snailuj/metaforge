@@ -15,8 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -39,11 +42,21 @@ DROP INDEX IF EXISTS idx_forests_pool;
 CREATE INDEX IF NOT EXISTS idx_forests_word_hops ON forests(word, max_hops, id);
 `
 
+const (
+	// sampleScanCap bounds the rows one Sample reads: no index covers
+	// retired, and the file can hold tens of thousands of forests.
+	sampleScanCap = 200
+	// minSuggestedLetters keeps fragments out of suggestions.
+	minSuggestedLetters = 3
+)
+
 // Store is safe for concurrent use.
 type Store struct {
 	db       *sql.DB
 	version  string
 	poolSize int
+	scanCap  int
+	randN    func(n int64) int64 // in [0, n); replaced by tests
 }
 
 // Open creates the file and schema if needed. version is the pipeline
@@ -68,7 +81,7 @@ func Open(path, version string, poolSize int) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate forest cache %s: %w", path, err)
 	}
-	s := &Store{db: db, version: version, poolSize: poolSize}
+	s := &Store{db: db, version: version, poolSize: poolSize, scanCap: sampleScanCap, randN: rand.Int64N}
 
 	var current, total int
 	if err := db.QueryRow(`SELECT COUNT(*) FILTER (WHERE version = ?), COUNT(*) FROM forests`, version).Scan(&current, &total); err != nil {
@@ -222,6 +235,101 @@ func (s *Store) StoredHops(ctx context.Context, word string) ([]int, error) {
 		return nil, fmt.Errorf("list stored depths for %q: %w", word, err)
 	}
 	return hops, nil
+}
+
+// Suggestion names a live stored forest a reader can be offered.
+type Suggestion struct {
+	Word     string `json:"word"`
+	ForestID int64  `json:"forest_id"`
+	MaxHops  int    `json:"max_hops"`
+}
+
+// Sample offers up to n distinct words, other than exclude, with a live forest
+// at maxHops, or at any depth when it finds none at maxHops. It walks the
+// primary key from a random id, wrapping round, and reads at most scanCap
+// rows: a cheap pick rather than a uniform one, and one that can miss a depth
+// held by very few rows.
+func (s *Store) Sample(ctx context.Context, exclude string, maxHops, n int) ([]Suggestion, error) {
+	var maxID sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM forests`).Scan(&maxID); err != nil {
+		return nil, fmt.Errorf("read highest forest id: %w", err)
+	}
+	p := &picker{exclude: exclude, maxHops: maxHops, n: n, anyDepth: []Suggestion{}}
+	if !maxID.Valid {
+		return p.result(), nil
+	}
+	start := 1 + s.randN(maxID.Int64)
+	read, err := s.walk(ctx, p, `SELECT id, word, max_hops, retired FROM forests WHERE id >= ? ORDER BY id LIMIT ?`,
+		start, s.scanCap)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.walk(ctx, p, `SELECT id, word, max_hops, retired FROM forests WHERE id < ? ORDER BY id LIMIT ?`,
+		start, s.scanCap-read); err != nil {
+		return nil, err
+	}
+	return p.result(), nil
+}
+
+// walk offers p the live rows query returns until p is full, and returns how
+// many rows it read. Retired rows are dropped here, not in SQL, so that limit
+// bounds the rows read.
+func (s *Store) walk(ctx context.Context, p *picker, query string, from int64, limit int) (int, error) {
+	rows, err := s.db.QueryContext(ctx, query, from, limit)
+	if err != nil {
+		return 0, fmt.Errorf("sample cached forests: %w", err)
+	}
+	defer rows.Close()
+	read := 0
+	for !p.full() && rows.Next() {
+		var c Suggestion
+		var retired bool
+		if err := rows.Scan(&c.ForestID, &c.Word, &c.MaxHops, &retired); err != nil {
+			return read, fmt.Errorf("read sampled forest: %w", err)
+		}
+		read++
+		if !retired {
+			p.offer(c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return read, fmt.Errorf("sample cached forests: %w", err)
+	}
+	return read, nil
+}
+
+// picker collects distinct words during a walk, apart for the wanted depth and
+// for any depth.
+type picker struct {
+	exclude           string
+	maxHops, n        int
+	atDepth, anyDepth []Suggestion
+}
+
+func (p *picker) offer(c Suggestion) {
+	if c.Word == p.exclude || utf8.RuneCountInString(c.Word) < minSuggestedLetters {
+		return
+	}
+	if c.MaxHops == p.maxHops {
+		p.atDepth = p.add(p.atDepth, c)
+	}
+	p.anyDepth = p.add(p.anyDepth, c)
+}
+
+func (p *picker) add(list []Suggestion, c Suggestion) []Suggestion {
+	if len(list) >= p.n || slices.ContainsFunc(list, func(s Suggestion) bool { return s.Word == c.Word }) {
+		return list
+	}
+	return append(list, c)
+}
+
+func (p *picker) full() bool { return len(p.atDepth) >= p.n }
+
+func (p *picker) result() []Suggestion {
+	if len(p.atDepth) > 0 {
+		return p.atDepth
+	}
+	return p.anyDepth
 }
 
 // Add stores f and returns its row id. It retires the live pool's oldest
