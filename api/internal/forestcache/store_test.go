@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -651,13 +652,13 @@ func TestStoredHopsReportsAReadFailure(t *testing.T) {
 	}
 }
 
-// startAt pins the random source so the walk begins at row id, and checks the
-// range it was asked for is every id in the file.
-func startAt(t *testing.T, s *Store, id, wantMaxID int64) {
+// startAt pins the random source so every seek draws the id-th id of the
+// range, and checks the size of the range it was asked for.
+func startAt(t *testing.T, s *Store, id, wantSize int64) {
 	t.Helper()
 	s.randN = func(n int64) int64 {
-		if n != wantMaxID {
-			t.Errorf("random range = %d, want the highest id %d", n, wantMaxID)
+		if n != wantSize {
+			t.Errorf("random range = %d, want %d", n, wantSize)
 		}
 		return id - 1
 	}
@@ -682,7 +683,7 @@ func fiveWords(t *testing.T) *Store {
 	return s
 }
 
-func TestSampleWalksFromARandomIDAndWrapsRound(t *testing.T) {
+func TestSampleSeeksFromARandomIDAndWrapsRound(t *testing.T) {
 	s := fiveWords(t)
 	startAt(t, s, 4, 5)
 	want := []Suggestion{{"dagger", 4, 3}, {"ember", 5, 3}, {"anchor", 1, 3}, {"bridge", 2, 3}}
@@ -691,16 +692,17 @@ func TestSampleWalksFromARandomIDAndWrapsRound(t *testing.T) {
 	}
 }
 
-// Rule: a walk reads a bounded number of rows, counted across the wrap, and
+// Rule: a sample reads a bounded number of rows, counted across its seeks, and
 // retired rows count: the bound is on reading, not on what is returned.
 func TestSampleReadsAtMostTheScanCap(t *testing.T) {
 	s := fiveWords(t)
 	s.scanCap = 3
 
 	startAt(t, s, 4, 5)
-	want := []Suggestion{{"dagger", 4, 3}, {"ember", 5, 3}, {"anchor", 1, 3}}
+	// The first seek reads dagger, the second dagger again and then ember.
+	want := []Suggestion{{"dagger", 4, 3}, {"ember", 5, 3}}
 	if got := sampleOf(t, s, "patience", 3, 4); !reflect.DeepEqual(got, want) {
-		t.Errorf("wrapped: Sample = %v, want %v", got, want)
+		t.Errorf("across seeks: Sample = %v, want %v", got, want)
 	}
 
 	retire(t, s, 1)
@@ -781,5 +783,102 @@ func TestSampleReportsAReadFailure(t *testing.T) {
 	_ = s.Close()
 	if got, err := s.Sample(context.Background(), "patience", 3, 4); err == nil {
 		t.Errorf("Sample on a closed store = %v, nil; want an error", got)
+	}
+}
+
+// bulkAdd inserts n live depth-3 forests of distinct words, ids 1 to n, and
+// seeds the random source so a run repeats.
+func bulkAdd(t *testing.T, n int) *Store {
+	t.Helper()
+	s := openTest(t, filepath.Join(t.TempDir(), "c.db"), "v1", 4)
+	if _, err := s.db.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?)
+		INSERT INTO forests (version, word, max_hops, body, created_at)
+		SELECT 'v1', 'word' || i, 3, '{}', '2026-12-01T00:00:00Z' FROM seq`, n); err != nil {
+		t.Fatalf("bulk insert: %v", err)
+	}
+	s.randN = rand.New(rand.NewPCG(7, 11)).Int64N
+	return s
+}
+
+// Rule: each suggestion is found by its own random seek, so a sample is not a
+// run of neighbouring rows.
+func TestSamplePicksAreNotNeighbours(t *testing.T) {
+	s := bulkAdd(t, 2000)
+	neighbours := 0
+	for range 100 {
+		got := sampleOf(t, s, "patience", 3, 4)
+		if len(got) != 4 {
+			t.Fatalf("Sample = %v, want 4", got)
+		}
+		slices.SortFunc(got, func(a, b Suggestion) int { return int(a.ForestID - b.ForestID) })
+		for i := 1; i < len(got); i++ {
+			if got[i].ForestID == got[i-1].ForestID+1 {
+				neighbours++
+			}
+		}
+	}
+	if neighbours > 5 {
+		t.Errorf("%d neighbouring pairs in 100 samples, want hardly any", neighbours)
+	}
+}
+
+// Rule: a hole in the ids, as clear -before leaves, does not send picks to the
+// rows at its edges.
+func TestSampleIsNotDrawnToTheEdgeOfAGap(t *testing.T) {
+	for name, where := range map[string]string{
+		"middle": "id BETWEEN 21 AND 1980",
+		"start":  "id <= 1900",
+	} {
+		s := bulkAdd(t, 2000)
+		if _, err := s.db.Exec("DELETE FROM forests WHERE " + where); err != nil {
+			t.Fatal(err)
+		}
+		first := map[int64]int{}
+		for range 300 {
+			got := sampleOf(t, s, "patience", 3, 4)
+			if len(got) != 4 {
+				t.Fatalf("%s: Sample = %v, want 4", name, got)
+			}
+			first[got[0].ForestID]++
+		}
+		for id, times := range first {
+			if times > 30 {
+				t.Errorf("%s: row %d was the first pick %d times of 300", name, id, times)
+			}
+		}
+		if len(first) < 30 {
+			t.Errorf("%s: only %d different first picks", name, len(first))
+		}
+	}
+}
+
+// Rule: seeks are drawn between the lowest and highest id.
+func TestSampleSeeksFromTheLowestID(t *testing.T) {
+	s := fiveWords(t)
+	if _, err := s.db.Exec(`DELETE FROM forests WHERE id <= 2`); err != nil {
+		t.Fatal(err)
+	}
+	startAt(t, s, 1, 3)
+	want := []Suggestion{{"candle", 3, 3}}
+	if got := sampleOf(t, s, "patience", 3, 1); !reflect.DeepEqual(got, want) {
+		t.Errorf("Sample = %v, want %v", got, want)
+	}
+}
+
+// Rule: one seek walks only a short way for its row.
+func TestSampleSeekIsShort(t *testing.T) {
+	s := fiveWords(t)
+	retire(t, s, 1)
+	retire(t, s, 2)
+	startAt(t, s, 1, 5)
+
+	s.seekRows = 2
+	if got := sampleOf(t, s, "patience", 3, 4); len(got) != 0 {
+		t.Errorf("two rows a seek: Sample = %v, want none", got)
+	}
+	s.seekRows = 3
+	want := []Suggestion{{"candle", 3, 3}}
+	if got := sampleOf(t, s, "patience", 3, 1); !reflect.DeepEqual(got, want) {
+		t.Errorf("three rows a seek: Sample = %v, want %v", got, want)
 	}
 }
