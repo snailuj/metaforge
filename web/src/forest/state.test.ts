@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { ForestResponse } from '@/types/api'
 import patience from '@/fixtures/forest-patience.json'
-import { initialForestState, reduceForest, reduceForestApp, litTarget, type ForestEvent, type ForestState } from './state'
+import { forgeBlocked, initialForestState, reduceForest, reduceForestApp, litTarget, storedOffer, type AppForestEvent, type ForestEvent, type ForestState } from './state'
 
 const forest = patience as ForestResponse
 const emptyForest: ForestResponse = { ...forest, nodes: [forest.nodes[0]], edges: [], endpoints: [], stats: { generated: 12, kept: 0, rejected: { low_score: 12 } } }
@@ -499,5 +499,91 @@ describe('forest state: a saved forest opened by a link', () => {
     const opened = reduceForestApp(start(), { type: 'opened', response: saved })
     const list = [{ ...forest, id: 8, max_hops: 4 }, { ...saved }]
     expect(reduceForest(opened, { type: 'saved-loaded', word: 'patience', maxHops: 4, forests: list }).savedIndex).toBe(1)
+  })
+})
+
+describe('forest state: no new forest can be made', () => {
+  const app = (s: ForestState, ...events: AppForestEvent[]) => events.reduce(reduceForestApp, s)
+  const refuse = (s: ForestState, error: 'not-stored' | 'no-new-forests', storedHops: number[] = []): ForestState =>
+    app(s, { type: 'failed', seq: s.seq, error, retryAfterSeconds: null, alternatives: { storedHops, suggestions: [{ word: 'anchor', forestId: 8 }] } })
+  const asked = (maxHops: number) => app(start(), { type: 'set-max-hops', maxHops }, { type: 'forge' })
+  const withForest = (maxHops: number) => settle(loading(), { ...forest, max_hops: maxHops })
+
+  it('keeps what the server offered with the failure', () => {
+    expect(refuse(loading(), 'not-stored', [5]).request).toEqual({
+      kind: 'failed', error: 'not-stored', retryAfterSeconds: null,
+      alternatives: { storedHops: [5], suggestions: [{ word: 'anchor', forestId: 8 }] },
+    })
+  })
+
+  // Rule: Forge does nothing while the panel says it cannot work, and only then.
+  it('Forge starts nothing after either refusal, and still retries every other failure', () => {
+    for (const s of [refuse(loading(), 'not-stored'), refuse(app(withForest(3), { type: 'forge' }), 'no-new-forests', [3])]) {
+      expect(forgeBlocked(s)).toBe(true)
+      expect(app(s, { type: 'forge' })).toBe(s)
+    }
+    const timedOut = fail(loading())
+    expect(forgeBlocked(timedOut)).toBe(false)
+    expect(app(timedOut, { type: 'forge' }).request.kind).toBe('loading')
+    expect(forgeBlocked(start())).toBe(false)
+  })
+
+  it('another word lifts the refusal', () => {
+    const s = app(refuse(loading(), 'not-stored'), { type: 'word-committed', word: 'anchor' })
+    expect(s.request.kind).toBe('idle')
+    expect(forgeBlocked(s)).toBe(false)
+  })
+
+  it('choosing a stored step count lifts it when nothing is shown; any other count leaves it', () => {
+    const s = refuse(asked(5), 'not-stored', [3])
+    const four = app(s, { type: 'set-max-hops', maxHops: 4 })
+    expect(four).toMatchObject({ maxHops: 4, request: { kind: 'failed', error: 'not-stored' } })
+    const three = app(four, { type: 'set-max-hops', maxHops: 3 })
+    expect(three).toMatchObject({ maxHops: 3, request: { kind: 'idle' } })
+    expect(app(three, { type: 'forge' }).request.kind).toBe('loading')
+  })
+
+  it('over a shown forest no step count lifts it: New forest always asks for a new one', () => {
+    const s = refuse(app(withForest(3), { type: 'forge' }), 'no-new-forests', [3, 5])
+    expect(forgeBlocked(app(s, { type: 'set-max-hops', maxHops: 5 }))).toBe(true)
+  })
+
+  it('browsing the saved forests puts the message away', () => {
+    const shownForest = { ...forest, max_hops: 3, id: 1 }
+    const listed = app(settle(loading(), shownForest), { type: 'saved-loaded', word: 'patience', maxHops: 3, forests: [shownForest, { ...shownForest, id: 2 }] })
+    const s = app(refuse(app(listed, { type: 'forge' }), 'no-new-forests', [3]), { type: 'browse', step: 1 })
+    expect(s.notice).toBe('browsed')
+    expect(forgeBlocked(s)).toBe(false)
+  })
+
+  // Rule: the offer is the stored step count nearest the chosen one that the visitor is not already looking at.
+  it.each([
+    [5, [3], 3],
+    [5, [1, 4, 3], 4],
+    [4, [5, 3], 3], // a tie goes to fewer steps
+    [1, [2, 5], 2],
+    [3, [], null],
+    [3, [3], null], // just asked for and refused, so a server that lists it is wrong
+  ] as const)('asked for %i steps with %j stored, offers %s', (maxHops, storedHops, offer) => {
+    expect(storedOffer(refuse(asked(maxHops), 'not-stored', [...storedHops]))).toBe(offer)
+  })
+
+  it('over a shown forest it offers only other step counts', () => {
+    const refused = (storedHops: number[]) => refuse(app(withForest(3), { type: 'forge' }), 'no-new-forests', storedHops)
+    expect(storedOffer(refused([3]))).toBeNull()
+    expect(storedOffer(refused([3, 5]))).toBe(5)
+  })
+
+  it('offers nothing without a refusal', () => {
+    expect(storedOffer(start())).toBeNull()
+    expect(storedOffer(fail(loading()))).toBeNull()
+  })
+
+  it('showing the stored forest asks at its steps, marked as not a new one', () => {
+    const before = refuse(asked(5), 'not-stored', [3])
+    const s = app(before, { type: 'show-stored', maxHops: 3 })
+    expect(s).toMatchObject({ maxHops: 3, seq: before.seq + 1, request: { kind: 'loading', stored: true } })
+    expect(app(s, { type: 'show-stored', maxHops: 3 })).toBe(s) // single flight
+    expect(loading().request).toEqual({ kind: 'loading' }) // Forge is not so marked
   })
 })
