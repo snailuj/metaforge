@@ -3,8 +3,10 @@ import { customElement, property, state } from 'lit/decorators.js'
 import { getString } from '@/lib/strings'
 import { StringsController } from '@/lib/strings-controller'
 import type { ForestEndpoint, ForestResponse } from '@/types/api'
+import type { ForestSuggestion } from '@/api/client'
 import { LIVE_SCORE, pathKey, pathTarget, type ForestTarget } from '@/graph/forest'
-import { MAX_HOPS, MIN_HOPS, canBrowse, inFlight, initialForestState, sameTarget, type ForestEvent, type ForestState } from '@/forest/state'
+import { DEFAULT_HIDDEN_RELATIONS, buildLink } from '@/graph/deep-link'
+import { MAX_HOPS, MIN_HOPS, canBrowse, forgeBlocked, inFlight, initialForestState, sameTarget, storedOffer, type AppForestEvent, type ForestState } from '@/forest/state'
 import { displayLine } from '@/forest/line'
 import { clampSheetHeight, releaseVelocity, snapSheet, type DragSample, type SheetHeights, type SheetState } from '@/forest/sheet'
 
@@ -21,6 +23,18 @@ const TAP_SLOP_PX = 6
 const MAX_DRAG_SAMPLES = 32
 // The released sheet's slide to its height; the transition in the styles matches.
 const SLIDE_MS = 200
+
+/** The address that opens a suggested word with its stored forest. Following it
+ *  reads that forest by id and never starts a new one (mf-app, openLink). */
+function suggestionHref({ word, forestId }: ForestSuggestion): string {
+  return buildLink({ home: word, from: word, open: [], hiddenRelations: DEFAULT_HIDDEN_RELATIONS, hiddenRarities: new Set(), forestId }).hash
+}
+
+/** Whether `control`, which has focus, is about to go as the request moves on. */
+function controlGoes(control: Element, prev: ForestState, next: ForestState): boolean {
+  if (control.matches('[data-testid="forest-cancel"]')) return inFlight(prev) && !inFlight(next)
+  return control.matches('.alert *') && forgeBlocked(prev) && !forgeBlocked(next)
+}
 
 interface SheetDrag {
   pointerId: number
@@ -143,6 +157,13 @@ export class MfForestPanel extends LitElement {
       color: var(--colour-accent-gold);
     }
 
+    /* No new forest can be made: the message below says why. */
+    .primary.blocked {
+      cursor: not-allowed;
+      color: var(--colour-text-secondary);
+      border-color: var(--colour-forest-branch-dim);
+    }
+
     .secondary {
       padding-inline: var(--space-md, 1rem);
       background: transparent;
@@ -211,6 +232,48 @@ export class MfForestPanel extends LitElement {
       background: var(--colour-alert-bg);
       color: var(--colour-alert-text);
     }
+
+    /* Nothing broke, so this message is calm rather than red. */
+    .alert.calm {
+      padding-block: 0.75rem;
+      border-inline-start-color: var(--colour-forest-branch);
+      background: var(--colour-forest-branch-faint);
+      color: var(--colour-text-primary);
+    }
+
+    .suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-sm, 0.5rem);
+      list-style: none;
+      margin: var(--space-sm, 0.5rem) 0 0;
+      padding: 0;
+    }
+
+    .suggestions a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
+      padding: var(--space-xs, 0.25rem) var(--space-md, 1rem);
+      border: 1px solid var(--colour-forest-hop);
+      border-radius: var(--hud-radius, 4px);
+      color: var(--colour-forest-endpoint);
+      font-family: var(--font-heading);
+      font-size: 1.05rem;
+      text-decoration: none;
+      overflow-wrap: anywhere;
+    }
+
+    .suggestions a:hover {
+      border-color: var(--colour-forest-branch);
+      text-decoration: underline;
+      text-underline-offset: 0.2em;
+    }
+
+    .show-stored { margin-block-start: var(--space-sm, 0.5rem); }
 
     .ring {
       flex: none;
@@ -546,9 +609,7 @@ export class MfForestPanel extends LitElement {
     // The control that had focus is about to disappear.
     const active = this.shadowRoot?.activeElement
     if (prev && prev.word !== this.state.word && active) this.focusHeadingAfterUpdate = true
-    else if (prev && inFlight(prev) && !inFlight(this.state) && active?.matches('[data-testid="forest-cancel"]')) {
-      this.focusPrimaryAfterUpdate = true
-    }
+    else if (prev && active && controlGoes(active, prev, this.state)) this.focusPrimaryAfterUpdate = true
   }
 
   protected updated(changed: PropertyValues): void {
@@ -567,12 +628,12 @@ export class MfForestPanel extends LitElement {
     return s.content.kind === 'forest' ? s.content.response : null
   }
 
-  private emit(event: ForestEvent): void {
+  private emit(event: AppForestEvent): void {
     this.dispatchEvent(new CustomEvent('mf-forest-event', { detail: event, bubbles: true, composed: true }))
   }
 
   private onPrimary(): void {
-    if (inFlight(this.state)) return
+    if (inFlight(this.state) || forgeBlocked(this.state)) return
     this.emit({ type: 'forge' })
   }
 
@@ -723,12 +784,67 @@ export class MfForestPanel extends LitElement {
   private alertText(): string {
     const { request, content, word } = this.state
     if (request.kind !== 'failed') return ''
+    if (forgeBlocked(this.state)) return this.refusalText()
     const message = request.error === 'busy'
       ? request.retryAfterSeconds
         ? getString('forest-error-busy', { seconds: request.retryAfterSeconds })
         : getString('forest-error-busy-soon')
       : getString(`forest-error-${request.error}`, { word })
     return content.kind === 'forest' ? `${message} ${getString('forest-error-kept')}` : message
+  }
+
+  /** Why no new forest can be made, leading into the offer or the words below it. */
+  private refusalText(): string {
+    const { content, word, maxHops, saved } = this.state
+    const stored = storedOffer(this.state)
+    const suggestions = this.suggestions().length
+    // New forest was pressed: whatever the reason, the answer is that none can be made.
+    if (content.kind === 'forest') return getString('forest-error-no-new-forests', { saved: saved.length, suggestions })
+    if (stored !== null) return getString('forest-not-stored-steps', { n: maxHops, word, stored })
+    return getString('forest-error-not-stored', { word, suggestions })
+  }
+
+  /** The words to offer: none while the word itself has a forest to offer. */
+  private suggestions(): readonly ForestSuggestion[] {
+    const { request } = this.state
+    return (request.kind === 'failed' && storedOffer(this.state) === null && request.alternatives?.suggestions) || []
+  }
+
+  /** The failure and, after a refusal, what to open instead. All of it is in the
+   *  alert, so a screen reader hears the words along with the message. */
+  private renderAlert() {
+    const message = this.alertText()
+    if (!message) return nothing
+    const stored = storedOffer(this.state)
+    const suggestions = this.suggestions()
+    return html`<div id="forest-alert-text">${message}</div>
+      ${stored === null
+        ? nothing
+        : html`<button
+            class="primary show-stored"
+            data-testid="forest-show-stored"
+            @click=${() => this.emit({ type: 'show-stored', maxHops: stored })}
+          >${getString('forest-show-stored', { n: stored })}</button>`}
+      ${suggestions.length === 0
+        ? nothing
+        : html`<ul class="suggestions" role="list" aria-labelledby="forest-alert-text" data-testid="forest-suggestions">
+            ${suggestions.map(s => html`<li><a href=${suggestionHref(s)}>${s.word}</a></li>`)}
+          </ul>`}`
+  }
+
+  /** Forge, or New forest over a shown one. Held still in flight and while no
+   *  new forest can be made: aria-disabled, not disabled, so it keeps focus. */
+  private renderPrimary() {
+    const loadingNow = inFlight(this.state)
+    const blocked = forgeBlocked(this.state)
+    const label = this.state.content.kind === 'forest' ? getString('forest-forge-new') : getString('forest-forge')
+    return html`<button
+      class=${blocked ? 'primary blocked' : 'primary'}
+      data-testid="forest-primary"
+      aria-disabled=${loadingNow || blocked ? 'true' : 'false'}
+      aria-describedby=${blocked ? 'forest-alert-text' : nothing}
+      @click=${this.onPrimary}
+    >${loadingNow ? getString('forest-forging') : label}</button>`
   }
 
   private onBrowse(step: 1 | -1): void {
@@ -865,12 +981,7 @@ export class MfForestPanel extends LitElement {
               ${HOP_OPTIONS.map(n => html`<option value=${n}>${getString('forest-steps-option', { n })}</option>`)}
             </select>
           </div>
-          <button
-            class="primary"
-            data-testid="forest-primary"
-            aria-disabled=${loadingNow ? 'true' : 'false'}
-            @click=${this.onPrimary}
-          >${loadingNow ? getString('forest-forging') : content.kind === 'forest' ? getString('forest-forge-new') : getString('forest-forge')}</button>
+          ${this.renderPrimary()}
           ${loadingNow
             ? html`<button class="secondary" data-testid="forest-cancel" @click=${this.onCancel}>${getString('forest-cancel')}</button>`
             : nothing}
@@ -892,7 +1003,7 @@ export class MfForestPanel extends LitElement {
         <div class="status" role="status" aria-live="polite" aria-atomic="true">${status
           ? html`${loadingNow ? html`<span class="ring" aria-hidden="true"></span>` : nothing}<span>${status}</span>`
           : nothing}</div>
-        <div class="alert" role="alert">${this.alertText()}</div>
+        <div class=${forgeBlocked(this.state) ? 'alert calm' : 'alert'} role="alert">${this.renderAlert()}</div>
       </div>
 
       <div
