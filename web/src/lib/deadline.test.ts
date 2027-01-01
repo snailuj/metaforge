@@ -62,10 +62,15 @@ describe('Deadline', () => {
     expect(onDue).toHaveBeenCalledTimes(1)
   })
 
-  it('waits out a time longer than one timer can hold, rather than running at once', () => {
+  // setTimeout fires at once when asked for more than 24.8 days.
+  it('waits out a time longer than one timer can hold, without checking over and over', () => {
     const fortyDays = 40 * 24 * 3_600_000
+    let reads = 0
+    deadline = new Deadline(onDue, () => { reads++; return Date.now() })
     deadline.set(fortyDays)
+    const atStart = reads
     pass(1000)
+    expect(reads).toBe(atStart)
     expect(onDue).not.toHaveBeenCalled()
     pass(fortyDays - 1001)
     expect(onDue).not.toHaveBeenCalled()
