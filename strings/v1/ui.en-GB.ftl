@@ -134,6 +134,23 @@ forest-error-busy = The forge is busy right now. Try again in { $seconds ->
 forest-error-busy-soon = The forge is busy right now. Try again in a moment.
 forest-error-failed = The forge couldn’t grow a forest this time. Try again; each try can give different metaphors.
 forest-error-not-configured = The metaphor forest isn’t turned on for this server. The thesaurus still works. Ask the site owner to turn the forest on.
+forest-error-not-stored = There’s no forest for “{ $word }” yet. { $suggestions ->
+    [0] Try another word.
+    [one] Try this one:
+   *[other] Try one of these:
+  }
+forest-error-no-new-forests = We can’t make new forests right now. { $saved ->
+    [0] This one is still here.
+    [one] This one is still here.
+   *[other] You can still look through the saved ones.
+  }{ $suggestions ->
+    [0] { "" }
+   *[other] { " " }Or try another word:
+  }
+forest-not-stored-steps = There’s no { $n }-step forest for “{ $word }” yet, but there is a { $stored }-step one.
+forest-show-stored = Show the { $n }-step forest
+forest-loading-stored = Getting the saved forest…
+forest-error-stored-unavailable = That forest isn’t available right now. Try another word.
 forest-error-timeout = The forge took too long and stopped. Try again, or choose fewer steps.
 forest-error-network = Couldn’t reach the server. Check your connection, then try again.
 forest-error-kept = Your last forest is still shown.

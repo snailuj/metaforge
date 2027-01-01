@@ -3,7 +3,7 @@ import ftl from '../../../strings/v1/ui.en-GB.ftl?raw'
 import type { ForestResponse } from '@/types/api'
 import patience from '@/fixtures/forest-patience.json'
 import { initStrings } from '@/lib/strings'
-import { initialForestState, reduceForest, reduceForestApp, type ForestEvent, type ForestState } from '@/forest/state'
+import { initialForestState, reduceForest, reduceForestApp, type AppForestEvent, type ForestEvent, type ForestState } from '@/forest/state'
 import { MfForestPanel } from './mf-forest-panel'
 import { pathKey, pathTarget } from '@/graph/forest'
 const key = (id: string) => pathKey(forest.endpoints.find(e => e.id === id)!)
@@ -15,7 +15,7 @@ const run = (s: ForestState, ...events: ForestEvent[]) => events.reduce(reduceFo
 const start = () => initialForestState('patience')
 const loading = () => run(start(), { type: 'forge' })
 const shown = () => { const s = loading(); return reduceForest(s, { type: 'settled', seq: s.seq, response: forest }) }
-const failed = (s: ForestState, error: 'busy' | 'timeout' | 'not-configured' | 'invalid-word' | 'unknown-word' | 'failed' | 'network', retryAfterSeconds: number | null = null) =>
+const failed = (s: ForestState, error: 'busy' | 'timeout' | 'not-configured' | 'invalid-word' | 'unknown-word' | 'failed' | 'network' | 'stored-unavailable', retryAfterSeconds: number | null = null) =>
   reduceForest(s, { type: 'failed', seq: s.seq, error, retryAfterSeconds })
 // Fluent wraps placeables in bidi isolation marks; compare text without them.
 const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/[⁨⁩]/g, '').replace(/\s+/g, ' ').trim()
@@ -28,7 +28,7 @@ beforeAll(async () => {
 
 describe('MfForestPanel', () => {
   let el: MfForestPanel
-  let events: ForestEvent[]
+  let events: AppForestEvent[]
   let lookups: string[]
 
   async function render(state: ForestState, lit: ReadonlySet<string> | null = null) {
@@ -45,7 +45,7 @@ describe('MfForestPanel', () => {
     events = []
     lookups = []
     el = new MfForestPanel()
-    el.addEventListener('mf-forest-event', e => events.push((e as CustomEvent<ForestEvent>).detail))
+    el.addEventListener('mf-forest-event', e => events.push((e as CustomEvent<AppForestEvent>).detail))
     el.addEventListener('mf-forest-lookup', e => lookups.push((e as CustomEvent<{ word: string }>).detail.word))
     document.body.appendChild(el)
     await render(start())
@@ -154,6 +154,7 @@ describe('MfForestPanel', () => {
       ['failed', null, 'couldn’t grow a forest', 'Try again'],
       ['not-configured', null, 'isn’t turned on for this server', 'Ask the site owner'],
       ['timeout', null, 'took too long', 'choose fewer steps'],
+      ['stored-unavailable', null, 'That forest isn’t available right now.', 'Try another word'],
       ['network', null, 'Couldn’t reach the server.', 'Check your connection'],
     ] as const)('renders the %s failure in the alert region with its recovery', async (kind, seconds, what, next) => {
       await render(failed(loading(), kind, seconds))
@@ -295,11 +296,151 @@ describe('MfForestPanel', () => {
     expect(region.contains($('[data-testid="forest-primary"]'))).toBe(true)
   })
 
-  // Floor 2: every interactive element is a semantic control with a name.
-  it('uses only named buttons, selects and inputs as controls', async () => {
-    for (const s of [start(), loading(), shown()]) {
+  describe('when no new forest can be made', () => {
+    const four = ['anchor', 'tide pool', 'river', 'clock'].map((word, i) => ({ word, forestId: i + 8 }))
+    const refused = (s: ForestState, error: 'not-stored' | 'no-new-forests', storedHops: number[], suggestions = four): ForestState =>
+      reduceForestApp(s, { type: 'failed', seq: s.seq, error, retryAfterSeconds: null, alternatives: { storedHops, suggestions } })
+    const asked = (maxHops: number) => run(start(), { type: 'set-max-hops', maxHops }, { type: 'forge' })
+    const opened = () => reduceForestApp(start(), { type: 'opened', response: { ...forest, max_hops: 3 } })
+    const reroll = (saved: ForestResponse[] = []) =>
+      run(opened(), { type: 'saved-loaded', word: 'patience', maxHops: 3, forests: saved }, { type: 'forge' })
+    const alert = () => $('[role="alert"]')!
+    const message = () => text($('#forest-alert-text'))
+    const links = () => [...alert().querySelectorAll('a')]
+    const showStored = () => $<HTMLButtonElement>('[data-testid="forest-show-stored"]')
+
+    it('not stored at all: says so, and links the suggested words to their stored forests', async () => {
+      await render(refused(loading(), 'not-stored', []))
+      expect(message()).toBe('There’s no forest for “patience” yet. Try one of these:')
+      expect(links().map(a => [text(a), a.getAttribute('href')])).toEqual([
+        ['anchor', '#/word/anchor?forest=8'], ['tide pool', '#/word/tide%20pool?forest=9'],
+        ['river', '#/word/river?forest=10'], ['clock', '#/word/clock?forest=11'],
+      ])
+      expect(showStored()).toBeNull()
+    })
+
+    it('reads well with one suggestion and with none', async () => {
+      await render(refused(loading(), 'not-stored', [], four.slice(0, 1)))
+      expect(message()).toBe('There’s no forest for “patience” yet. Try this one:')
+      await render(refused(loading(), 'not-stored', [], []))
+      expect(text(alert())).toBe('There’s no forest for “patience” yet. Try another word.')
+      expect(alert().querySelector('ul')).toBeNull()
+    })
+
+    it('stored at other steps: names both counts and offers the nearest, and only that', async () => {
+      await render(refused(asked(5), 'not-stored', [1, 3]))
+      expect(message()).toBe('There’s no 5-step forest for “patience” yet, but there is a 3-step one.')
+      expect(text(showStored())).toBe('Show the 3-step forest')
+      expect(links()).toEqual([])
+      showStored()!.click()
+      expect(events).toEqual([{ type: 'show-stored', maxHops: 3 }])
+    })
+
+    it('says it is getting the saved forest, not forging one', async () => {
+      await render(reduceForestApp(refused(asked(5), 'not-stored', [3]), { type: 'show-stored', maxHops: 3 }))
+      expect(text($('[role="status"]'))).toBe('Getting the saved forest…')
+      expect(text(primary())).toBe('Forge')
+      expect(primary().getAttribute('aria-disabled')).toBe('true')
+    })
+
+    it('puts the message away and frees Forge when the step count changes', async () => {
+      await render(reduceForestApp(refused(asked(5), 'not-stored', [3]), { type: 'set-max-hops', maxHops: 4 }))
+      expect(text(alert())).toBe('')
+      expect(primary().getAttribute('aria-disabled')).toBe('false')
+      primary().click()
+      expect(events).toEqual([{ type: 'forge' }])
+    })
+
+    it('moves focus from a word to the primary when the ceiling lifts', async () => {
+      const s = refused(loading(), 'not-stored', [])
       await render(s)
-      for (const c of $$('button, select, input')) {
+      links()[0].focus()
+      await render(reduceForestApp(s, { type: 'ceiling-lifted', seq: s.seq }))
+      expect(el.shadowRoot!.activeElement).toBe(primary())
+    })
+
+    it.each([
+      ['no-new-forests', [3]],
+      ['not-stored', [3]], // New forest at a step count with none stored: no new one either way
+    ] as const)('over a shown forest (%s): no new ones, and the shown one stays with its list', async (error, storedHops) => {
+      await render(refused(reroll(), error, [...storedHops]))
+      expect(message()).toBe('We can’t make new forests right now. This one is still here. Or try another word:')
+      expect(links()).toHaveLength(4)
+      expect(items()).toHaveLength(9)
+    })
+
+    it('over several saved forests: points to them, and they can still be browsed', async () => {
+      const saved = [1, 2, 3].map(id => ({ ...forest, max_hops: 3, id }))
+      await render(refused(reroll(saved), 'no-new-forests', [3], []))
+      expect(text(alert())).toBe('We can’t make new forests right now. You can still look through the saved ones.')
+      const next = $<HTMLButtonElement>('[data-testid="forest-saved-next"]')!
+      expect(next.getAttribute('aria-disabled')).toBe('false')
+      next.click()
+      expect(events).toEqual([{ type: 'browse', step: 1 }])
+    })
+
+    it('over a shown forest with another step count stored: offers that one', async () => {
+      await render(refused(reroll(), 'no-new-forests', [3, 5]))
+      expect(text(showStored())).toBe('Show the 5-step forest')
+      expect(links()).toEqual([])
+    })
+
+    // Rule: while the message shows, the primary is inert, still focusable, and says why.
+    it('holds the primary still and ties it to the message', async () => {
+      for (const s of [refused(loading(), 'not-stored', []), refused(reroll(), 'no-new-forests', [3])]) {
+        await render(s)
+        expect(primary().getAttribute('aria-disabled')).toBe('true')
+        expect(primary().hasAttribute('disabled')).toBe(false)
+        expect(primary().getAttribute('aria-describedby')).toBe('forest-alert-text')
+        expect(message()).not.toBe('')
+        primary().click()
+      }
+      expect(events).toEqual([])
+      // Every other failure leaves it live and undescribed.
+      await render(failed(loading(), 'timeout'))
+      expect(primary().getAttribute('aria-disabled')).toBe('false')
+      expect(primary().hasAttribute('aria-describedby')).toBe(false)
+    })
+
+    // Floor 3: focus is never dropped when the control that had it goes.
+    it('moves focus from Cancel, and from the offer once pressed, to the primary', async () => {
+      await render(asked(5))
+      $<HTMLButtonElement>('[data-testid="forest-cancel"]')!.focus()
+      const s = refused(asked(5), 'not-stored', [3])
+      await render(s)
+      expect(el.shadowRoot!.activeElement).toBe(primary())
+      showStored()!.focus()
+      await render(reduceForestApp(s, { type: 'show-stored', maxHops: 3 }))
+      expect(showStored()).toBeNull()
+      expect(el.shadowRoot!.activeElement).toBe(primary())
+    })
+
+    it('moves focus from a followed link to the heading of the new word', async () => {
+      const s = refused(loading(), 'not-stored', [])
+      await render(s)
+      links()[0].focus()
+      await render(reduceForestApp(s, { type: 'word-committed', word: 'anchor' }))
+      expect(el.shadowRoot!.activeElement).toBe($('h2'))
+    })
+
+    // The suggestions must be seen on a phone: they sit with the message, never in the part a closed sheet hides.
+    it('keeps the links out of everything a closed or minimised phone sheet hides', async () => {
+      await render(refused(loading(), 'not-stored', []))
+      expect(el.hasAttribute('sheet-open')).toBe(false)
+      expect(links()).toHaveLength(4)
+      for (const a of links()) expect(a.closest('.body, .controls, .saved, .on-graph, .sheet-toggle')).toBeNull()
+    })
+  })
+
+  // Floor 2: every interactive element is a semantic control with a name.
+  it('uses only named buttons, links, selects and inputs as controls', async () => {
+    const refused = reduceForestApp(loading(), {
+      type: 'failed', seq: loading().seq, error: 'not-stored', retryAfterSeconds: null,
+      alternatives: { storedHops: [], suggestions: [{ word: 'anchor', forestId: 8 }] },
+    })
+    for (const s of [start(), loading(), shown(), refused]) {
+      await render(s)
+      for (const c of $$('button, select, input, a')) {
         const name = c.getAttribute('aria-label') ?? (c.id ? text($(`label[for="${c.id}"]`)) : '') ?? ''
         expect((name || text(c)).length, c.outerHTML).toBeGreaterThan(0)
       }

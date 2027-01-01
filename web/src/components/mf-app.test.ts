@@ -25,7 +25,7 @@ vi.mock('@/api/client', async () => {
       }
     },
     ForestError: class ForestError extends Error {
-      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) {
+      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null, public alternatives: unknown = null) {
         super(kind)
         this.name = 'ForestError'
       }
@@ -1501,8 +1501,163 @@ describe('mf-app metaphor forest', () => {
     await settle()
     panelEvent({ type: 'forge' })
     await settle()
-    expect(panel().state.request).toEqual({ kind: 'failed', error: 'busy', retryAfterSeconds: 12 })
+    expect(panel().state.request).toEqual({ kind: 'failed', error: 'busy', retryAfterSeconds: 12, alternatives: null })
     expect(metaphorLinks()).toHaveLength(forest.edges.length)
+  })
+
+  describe('when no new forest can be made', () => {
+    const refusal = async (kind: string, storedHops: number[], retryAfterSeconds: number | null = null) => {
+      const { ForestError } = await import('@/api/client')
+      const alternatives = { storedHops, suggestions: [{ word: 'anchor', forestId: 8 }] }
+      return new (ForestError as any)(kind, retryAfterSeconds === null ? 503 : 429, retryAfterSeconds, alternatives)
+    }
+    const primaryHeld = () => panel().shadowRoot!.querySelector('[data-testid="forest-primary"]')!.getAttribute('aria-disabled') === 'true'
+
+    it('a repeat search for the same word frees Forge', async () => {
+      vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', []))
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(primaryHeld()).toBe(true)
+      await lookUp(patienceLookup)
+      expect(primaryHeld()).toBe(false)
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(fetchForest).toHaveBeenCalledTimes(2)
+    })
+
+    // Rule: a ceiling holds Forge for the time the server gave, no longer; a
+    // server with no key gives no time, so nothing is set to run.
+    describe('while the clock runs', () => {
+      const turn = async () => { await vi.advanceTimersByTimeAsync(0); await el.updateComplete; await panel()?.updateComplete }
+      const refuseWith = async (seconds: number | null) => {
+        vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', [], seconds))
+        // Not the animation frames: an hour of them would take minutes to step through.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        panelEvent({ type: 'forge' })
+        await turn()
+        expect(primaryHeld()).toBe(true)
+      }
+      afterEach(() => { vi.useRealTimers() })
+
+      it('frees Forge when the ceiling lifts, and not before', async () => {
+        await refuseWith(3600)
+        await vi.advanceTimersByTimeAsync(3_599_000)
+        expect(primaryHeld()).toBe(true)
+        await vi.advanceTimersByTimeAsync(1000)
+        await turn()
+        expect(primaryHeld()).toBe(false)
+        expect(panel().state.request).toEqual({ kind: 'idle' })
+        expect(fetchForest).toHaveBeenCalledTimes(1) // freed, not retried for them
+      })
+
+      it('goes by its own clock when the page was asleep', async () => {
+        let now = 5_000
+        ;(el as any).now = () => now
+        await refuseWith(3600)
+        now += 3_600_000
+        document.dispatchEvent(new Event('visibilitychange'))
+        await turn()
+        expect(primaryHeld()).toBe(false)
+      })
+
+      it('keeps holding when the server gave no time', async () => {
+        await refuseWith(null)
+        await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+        expect(primaryHeld()).toBe(true)
+      })
+
+      it.each([
+        ['the page goes', () => el.remove()],
+        ['another step count is chosen', () => panelEvent({ type: 'set-max-hops', maxHops: 4 })],
+      ])('leaves no timer behind once %s', async (_, leave) => {
+        await refuseWith(3600)
+        const held = vi.getTimerCount()
+        expect(held).toBeGreaterThan(0)
+        leave()
+        await turn()
+        expect(vi.getTimerCount()).toBe(held - 1)
+      })
+    })
+
+    it('hands the panel what can be opened instead, and a second press asks for nothing', async () => {
+      vi.mocked(fetchForest).mockRejectedValue(await refusal('not-stored', []))
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(panel().state.request).toMatchObject({
+        kind: 'failed', error: 'not-stored', alternatives: { storedHops: [], suggestions: [{ word: 'anchor', forestId: 8 }] },
+      })
+      panelEvent({ type: 'forge' })
+      await settle()
+      expect(fetchForest).toHaveBeenCalledTimes(1)
+    })
+
+    // Rule: showing a stored forest only reads the saved ones. The forge route
+    // could make a new one if the stored row had gone or the ceiling had lifted.
+    describe('showing the stored forest', () => {
+      const five = { ...forest, max_hops: 5, id: 12 }
+      const offer = async (over: 'nothing' | 'a forest') => {
+        if (over === 'a forest') {
+          vi.mocked(fetchForest).mockResolvedValueOnce(forest)
+          panelEvent({ type: 'forge' })
+          await settle()
+        }
+        vi.mocked(fetchForest).mockRejectedValueOnce(await refusal(over === 'nothing' ? 'not-stored' : 'no-new-forests', [5]))
+        panelEvent({ type: 'forge' })
+        await settle()
+        expect(panel().state.request.kind).toBe('failed')
+        vi.mocked(streamForest).mockClear()
+        vi.mocked(fetchForest).mockClear()
+        vi.mocked(fetchSavedForests).mockClear()
+      }
+      afterEach(() => {
+        expect(streamForest).not.toHaveBeenCalled()
+        expect(fetchForest).not.toHaveBeenCalled()
+      })
+
+      it.each(['nothing', 'a forest'] as const)('over %s, reads the newest saved one and shows it', async over => {
+        await offer(over)
+        vi.mocked(fetchSavedForests).mockResolvedValue([five, { ...five, id: 11 }])
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await settle()
+        expect(vi.mocked(fetchSavedForests).mock.calls[0]).toEqual(['patience', 5, expect.any(AbortSignal)])
+        expect(panel().state).toMatchObject({
+          maxHops: 5, request: { kind: 'idle' }, content: { kind: 'forest', response: { id: 12 } }, savedIndex: 0,
+        })
+      })
+
+      it('says so when it has gone, and Forge works again', async () => {
+        await offer('nothing')
+        vi.mocked(fetchSavedForests).mockResolvedValue([])
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await settle()
+        expect(panel().state).toMatchObject({ request: { kind: 'failed', error: 'stored-unavailable' }, content: { kind: 'none' } })
+        const primary = panel().shadowRoot!.querySelector('[data-testid="forest-primary"]')!
+        expect(primary.getAttribute('aria-disabled')).toBe('false')
+      })
+
+      it.each([
+        ['network', 'network'],
+        ['busy', 'busy'],
+        ['failed', 'stored-unavailable'], // "couldn't grow a forest" would be wrong: nothing was being grown
+      ] as const)('a %s failure of that read shows as %s, and keeps a shown forest', async (kind, shownAs) => {
+        const { ForestError } = await import('@/api/client')
+        await offer('a forest')
+        vi.mocked(fetchSavedForests).mockRejectedValue(new ForestError(kind, 0, null))
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await settle()
+        expect(panel().state).toMatchObject({ request: { kind: 'failed', error: shownAs }, content: { kind: 'forest', response: forest } })
+      })
+
+      it('is dropped and aborted when another word is looked up', async () => {
+        await offer('nothing')
+        let signal: AbortSignal | undefined
+        vi.mocked(fetchSavedForests).mockImplementation((_w, _h, s) => { signal = s; return new Promise(() => {}) })
+        panelEvent({ type: 'show-stored', maxHops: 5 })
+        await lookUp(otherLookup)
+        expect(signal!.aborted).toBe(true)
+        expect(panel().state).toMatchObject({ word: 'bureaucracy', request: { kind: 'idle' }, content: { kind: 'none' } })
+      })
+    })
   })
 
   it('hides the forest from the graph without re-feeding the graph data', async () => {

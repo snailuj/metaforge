@@ -1,12 +1,12 @@
 import { LitElement, html, css, nothing, svg, type PropertyValues } from 'lit'
 import { customElement, state } from 'lit/decorators.js'
-import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError } from '@/api/client'
+import { lookupWord, lookupWords, MAX_LOOKUP_WORDS, ApiError, fetchSavedForest, fetchSavedForests, streamForest, ForestError, type ForestErrorKind } from '@/api/client'
 import { transformLookupToGraph, mergeExpansion, recentreGraph, mergeGlimpse, MAX_WORDS_PER_GLIMPSE, addedNodes, solidify, relationReach, resolveEndpoint } from '@/graph/transform'
 import {
   composeForest, fadeMarks, forestToGraph, litPaths, nextFadeEnd, normaliseWord, streamMarks, FOREST_FADE_MS,
   type ForestGraph, type ForestNodePool, type ForestOverlay, type ForestTarget, type StreamMarks,
 } from '@/graph/forest'
-import { initialForestState, inFlight, reduceForestApp, litTarget, sameTarget, type ForestEvent, type ForestState, type OpenedEvent, type StreamPath } from '@/forest/state'
+import { initialForestState, inFlight, readingStored, reduceForestApp, refusalSeconds, litTarget, sameTarget, type AppForestEvent, type ForestState, type StreamPath } from '@/forest/state'
 import { initialProgress, isBusy, nearbyProgress, reduceProgress, type ProgressEvent, type ProgressState } from '@/progress/model'
 import { holdGraphEnabled, reachSetting, storeReach, type Reach } from '@/lib/settings'
 import { startTimer } from '@/lib/timing'
@@ -15,6 +15,7 @@ import { computeCrossLinks } from '@/graph/cross-links'
 import { DEFAULT_HIDDEN_RELATIONS, HOME_HASH, MAX_LINK_WORDS, buildLink, isHomeHash, isPlainLink, parseLink, sameLink, type LinkState, type ParsedLink } from '@/graph/deep-link'
 import { arrivalBatch, ARRIVAL_WINDOW_MS } from '@/graph/batch'
 import { initStrings, getString } from '@/lib/strings'
+import { Deadline } from '@/lib/deadline'
 import { StringsController } from '@/lib/strings-controller'
 import type { ForestResponse, LookupResult } from '@/types/api'
 import type { GraphData, GraphNode, Rarity, RelationType } from '@/graph/types'
@@ -86,7 +87,7 @@ type ReplayStep = 'done' | 'missed' | 'stopped'
 /** A replay in progress: the graph it builds on and its own token. */
 interface ReplayRun { gen: number; token: number }
 // Forest events that are the visitor's own move; hover, focus and select only look.
-const FOREST_MOVES: ReadonlySet<string> = new Set(['forge', 'cancel', 'set-max-hops', 'browse'])
+const FOREST_MOVES: ReadonlySet<string> = new Set(['forge', 'show-stored', 'cancel', 'set-max-hops', 'browse'])
 // The phone layout (forest bottom sheet) applies at this width and below.
 const PHONE_MAX_WIDTH = 768
 const SOURCE_URL = 'https://github.com/snailuj/metaforge'
@@ -411,6 +412,13 @@ export class MfApp extends LitElement {
   @state() private forestLit: ReadonlySet<string> | null = null
   private forestGraph: ForestGraph | null = null
   private forestAbort: AbortController | null = null
+  /** Wall clock for the ceiling's wait; a field, so a test can move it. */
+  private now: () => number = () => Date.now()
+  // Frees Forge once the spending ceiling the server named has lifted.
+  private readonly ceiling = new Deadline(() => {
+    console.info('[forest] the ceiling has lifted, Forge works again')
+    this.dispatchForest({ type: 'ceiling-lifted', seq: this.forestState.seq })
+  }, () => this.now())
   private savedAbort: AbortController | null = null
   private forestLitTarget: ForestTarget | null = null
   // Streaming: the marks drawn beyond the latest snapshot (pending, kept or
@@ -591,6 +599,7 @@ export class MfApp extends LitElement {
     window.removeEventListener('resize', this.handleResize)
     if (this.forestFadeTimer) clearTimeout(this.forestFadeTimer)
     this.forestFadeTimer = null
+    this.ceiling.clear()
     this.glimpseBatch.cancel()
   }
 
@@ -1277,11 +1286,12 @@ export class MfApp extends LitElement {
   /** Feed one event to the forest state machine, then run what the change
    *  implies: abort a superseded request, start a new one, recompose the graph
    *  when the forest changes, and recompute the lit paths. */
-  private dispatchForest(event: ForestEvent | OpenedEvent): void {
+  private dispatchForest(event: AppForestEvent): void {
     const prev = this.forestState
     const next = reduceForestApp(prev, event)
     if (next === prev) return
     this.forestState = next
+    this.watchCeiling(prev, next)
 
     // Any seq move ends the request in flight: Cancel, or a new word.
     if (next.seq !== prev.seq && inFlight(prev)) this.reportProgress({ type: 'forest-ended', outcome: 'cancelled' })
@@ -1290,7 +1300,7 @@ export class MfApp extends LitElement {
       this.forestAbort.abort()
       this.forestAbort = null
     }
-    if (next.request.kind === 'loading' && next.seq !== prev.seq) void this.runForest(next)
+    if (next.request.kind === 'loading' && next.seq !== prev.seq) void this.startForest(next)
     // A request that ends may have added to the pool (even a cancelled one is
     // kept on the server once paid for), so list it again.
     if (inFlight(prev) && !inFlight(next) && next.content.kind === 'forest') {
@@ -1316,6 +1326,43 @@ export class MfApp extends LitElement {
       this.forestLitTarget = target
       const lit = this.forestGraph ? litPaths(this.forestGraph, target) : null
       this.forestLit = lit && lit.size > 0 ? lit : null
+    }
+  }
+
+  /** Time a refusal's wait for as long as that refusal shows. */
+  private watchCeiling(prev: ForestState, next: ForestState): void {
+    if (next.request === prev.request) return
+    const seconds = refusalSeconds(next)
+    if (seconds === null) this.ceiling.clear()
+    else this.ceiling.set(seconds * 1000)
+  }
+
+  private startForest(s: ForestState): Promise<void> {
+    return readingStored(s) ? this.readStored(s) : this.runForest(s)
+  }
+
+  /** Show the newest forest saved for the word at the chosen steps. Through the
+   *  read-only route: the forge route would make a new one, and pay for it, if
+   *  the saved one had gone. The activity log is for forging, so it says nothing. */
+  private async readStored({ seq, word, maxHops }: ForestState): Promise<void> {
+    const controller = new AbortController()
+    this.forestAbort = controller
+    const fail = (error: ForestErrorKind, retryAfterSeconds: number | null = null) =>
+      this.dispatchForest({ type: 'failed', seq, error, retryAfterSeconds })
+    try {
+      const forests = await fetchSavedForests(word, maxHops, controller.signal)
+      const response = forests.find(f => f.endpoints.length > 0)
+      console.info('[forest] stored forest read', { word, maxHops, seq, found: !!response })
+      if (response) this.dispatchForest({ type: 'settled', seq, response })
+      else fail('stored-unavailable')
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      console.warn('[forest] stored forest could not be read', { word, maxHops, seq }, err)
+      const known = err instanceof ForestError && (err.kind === 'network' || err.kind === 'busy')
+      if (known) fail(err.kind, err.retryAfterSeconds)
+      else fail('stored-unavailable')
+    } finally {
+      if (this.forestAbort === controller) this.forestAbort = null
     }
   }
 
@@ -1348,7 +1395,7 @@ export class MfApp extends LitElement {
       } else if (err instanceof ForestError) {
         console.warn('[forest] request failed', { word, seq, kind: err.kind, status: err.status })
         if (seq === this.forestState.seq) this.reportProgress({ type: 'forest-ended', outcome: 'failed' })
-        this.dispatchForest({ type: 'failed', seq, error: err.kind, retryAfterSeconds: err.retryAfterSeconds })
+        this.dispatchForest({ type: 'failed', seq, error: err.kind, retryAfterSeconds: err.retryAfterSeconds, alternatives: err.alternatives })
       } else {
         console.error('[forest] unexpected failure', { word, seq }, err)
         if (seq === this.forestState.seq) this.reportProgress({ type: 'forest-ended', outcome: 'failed' })
@@ -1414,7 +1461,7 @@ export class MfApp extends LitElement {
     return s.kind === 'node' ? s.id : s.kind === 'path' ? s.endpointId : s.target
   }
 
-  private handleForestEvent(e: CustomEvent<ForestEvent>): void {
+  private handleForestEvent(e: CustomEvent<AppForestEvent>): void {
     if (FOREST_MOVES.has(e.detail.type)) this.stopReplay(`forest ${e.detail.type}`)
     this.dispatchForest(e.detail)
   }

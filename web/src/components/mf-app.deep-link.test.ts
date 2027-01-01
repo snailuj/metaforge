@@ -21,7 +21,7 @@ vi.mock('@/api/client', async () => {
       constructor(message: string, public status: number) { super(message) }
     },
     ForestError: class ForestError extends Error {
-      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null) { super(kind) }
+      constructor(public kind: string, public status: number, public retryAfterSeconds: number | null = null, public alternatives: unknown = null) { super(kind) }
     },
   }
 })
@@ -50,7 +50,7 @@ vi.mock('@/lib/strings', () => ({
 }))
 
 import { MfApp } from './mf-app'
-import { lookupWord, fetchForest, fetchSavedForests, fetchSavedForest, streamForest } from '@/api/client'
+import { lookupWord, fetchForest, fetchSavedForests, fetchSavedForest, streamForest, ForestError } from '@/api/client'
 import { isBusy } from '@/progress/model'
 import patienceFixture from '@/fixtures/forest-patience.json'
 
@@ -249,6 +249,27 @@ describe('mf-app deep links: opening a link', () => {
     expect(forest.savedIndex).toBe(1) // Previous and Next start from the right place
     expect(location.hash).toBe('#/word/fire?open=blaze&forest=7')
     expect(toastText(el)).toBe('')
+  })
+
+  // The words offered when no new forest can be made are links of this kind.
+  it('opens a suggested word with its stored forest, asking for no new one', async () => {
+    const el = await open('#/word/fire')
+    vi.mocked(streamForest).mockRejectedValue(new ForestError('not-stored', 503, null, { storedHops: [], suggestions: [{ word: 'water', forestId: 9 }] }))
+    const panel = () => el.shadowRoot!.querySelector('mf-forest-panel')!.shadowRoot!
+    panel().querySelector<HTMLButtonElement>('[data-testid="forest-primary"]')!.click()
+    await flush(el)
+    const link = panel().querySelector<HTMLAnchorElement>('[data-testid="forest-suggestions"] a')!
+    expect(link.textContent).toBe('water')
+    expect(streamForest).toHaveBeenCalledTimes(1)
+
+    vi.mocked(fetchSavedForest).mockResolvedValue({ ...savedForest(9), source: 'water' })
+    location.hash = link.getAttribute('href')!
+    await flush(el)
+    expect(central(el)).toBe('water')
+    expect((el as any).forestState).toMatchObject({ word: 'water', request: { kind: 'idle' }, content: { kind: 'forest', response: { id: 9 } } })
+    expect(vi.mocked(fetchSavedForest).mock.calls.map(c => c[0])).toEqual([9])
+    expect(streamForest).toHaveBeenCalledTimes(1) // only the press that was refused
+    expect(fetchForest).not.toHaveBeenCalled()
   })
 
   it('never starts a forest for a link without one', async () => {

@@ -140,9 +140,12 @@ Every message says what happened and the next action, blames no one, and goes in
 | Kind | Cause | Message | Recovery |
 |---|---|---|---|
 | invalid-word | 400 | ""{word}" can't be forged. The forge takes words and short phrases made of letters, spaces, hyphens and apostrophes, up to 40 characters. Look up a different word to try again." | Look up another word. |
-| busy | 429 | "The forge is busy right now. Try again in {n} seconds." ("1 second"; "in a moment" when `Retry-After` is missing, not whole seconds, or under 1.) | Wait, then press the primary. |
+| busy | 429 with no known `reason` | "The forge is busy right now. Try again in {n} seconds." ("1 second"; "in a moment" when `Retry-After` is missing, not whole seconds, or under 1.) | Wait, then press the primary. |
 | failed | 502, any unlisted status, or a contract-breaking 200 (logged with the real status) | "The forge couldn't grow a forest this time. Try again; each try can give different metaphors." | The primary. |
-| not-configured | 503 | "The metaphor forest isn't turned on for this server. The thesaurus still works. Ask the site owner to turn the forest on." | Names who can act. The primary stays enabled; a repeat costs no model call. |
+| not-configured | 503 with no known `reason` | "The metaphor forest isn't turned on for this server. The thesaurus still works. Ask the site owner to turn the forest on." | Names who can act. The primary stays enabled; a repeat costs no model call. |
+| not-stored | 503 or 429 with `reason` `not_stored` | Section 5.7. | The words, the offer, another word, or other steps. |
+| no-new-forests | 503 or 429 with `reason` `no_new_forests` | Section 5.7. | The saved forests, the words, or the offer. |
+| stored-unavailable | the offered forest's read finds none, or fails other than by network or busy | "That forest isn't available right now. Try another word." | Look up another word. The primary works. |
 | timeout | 504 | "The forge took too long and stopped. Try again, or choose fewer steps." | The primary, or Max steps. |
 | network | fetch rejects (not our abort) | "Couldn't reach the server. Check your connection, then try again." | The primary. |
 
@@ -166,6 +169,38 @@ Forge and New forest read the forest as a server-sent event stream (`docs/plans/
 - During a re-roll the old forest stays on graph and list until the first snapshot with endpoints; pending hops draw over it. Only that first snapshot clears highlights and turns Show on graph back on, so a hover survives later snapshots.
 - The status line shows the loading text until the first event, then "Forging... N metaphors so far" from the latest snapshot of this stream.
 - A pending or fading node or link stays while any pending or kept path uses it, then fades for 600 ms (removed at once under reduced motion). One rule covers rejection, `done`, cancel and errors.
+
+### 5.7 No new forest can be made (added 2027-01-01)
+
+A server with no model key, or one at its spending ceiling, can serve only the forests it has stored. Its refusal names a reason and carries `stored_hops` (the step counts stored for this word) and up to 4 other words with a stored forest. The request becomes `failed(not-stored)` or `failed(no-new-forests)`: a refusal. For those two kinds the table below replaces the `failed(kind)` column of 5.3.
+
+The offer is the stored step count nearest Max steps (fewer on a tie), leaving out the one on screen or, with none, the one just refused. Reading is `loading` with `stored: true`.
+
+| State | Primary | Alert region | Graph and list |
+|---|---|---|---|
+| refused, nothing shown, no offer | Forge, held | "There's no forest for "{word}" yet. Try one of these:" and the words as links ("Try this one:" for one; "Try another word." for none) | Thesaurus only, no list |
+| refused, nothing shown, offer | Forge, held | "There's no 5-step forest for "{word}" yet, but there is a 3-step one." and the gold button "Show the 3-step forest" | Thesaurus only, no list |
+| refused, forest shown | New forest, held | "We can't make new forests right now. This one is still here." ("You can still look through the saved ones." for 2 or more), then the offer, or "Or try another word:" and the links | The shown forest and its list |
+| reading | The label it had, held; Cancel | empty; the status region says "Getting the saved forest…" | Unchanged |
+
+Held is `aria-disabled` with the alert's text as its description. It is focusable and drawn without the gold fill. The links and the offer sit inside the alert, which a closed or minimised phone sheet keeps on screen.
+
+| Event | refused, nothing shown | refused, forest shown | reading |
+|---|---|---|---|
+| press Forge or New forest | No-op: the same answer would come back. | No-op, same reason. | No-op: single flight. |
+| follow a word | The link `#/word/<word>?forest=<id>` opens it: -> idle, forest, for that word. Reads by id, never forges. Focus to the heading. | Same. | No-op: not rendered. |
+| press the offer | -> reading, `seq` + 1, Max steps set to the offer. Reads `/forge/forest/saved`, never the forge route. Focus to the primary. | Same; the shown forest stays until the read lands. | No-op: not rendered. |
+| the read finds a forest | Stale: dropped. | Stale: dropped. | -> idle, forest (the newest saved), notice `found`. |
+| the read finds none, or fails | Stale: dropped. | Stale: dropped. | -> failed(stored-unavailable), or network or busy. Content unchanged. The primary works. |
+| ceiling lifts (the 429's `Retry-After` has passed) | -> idle. Message gone, the primary works. Nothing is requested. | Same; the forest stays. | No-op: nothing is refused. |
+| Max steps changed | -> idle. The refusal was for the old count. | Same; the forest stays. | `maxHops` set; the read keeps its count. |
+| Max steps to the same value | No-op. | No-op. | No-op. |
+| the same word searched again | -> idle. The visitor asked again. | Same; the forest stays. | No-op: the read keeps running. |
+| another word searched | -> idle, content none. | Same. | Same, and the read is aborted. |
+| Next or Previous saved | No-op: not rendered. | -> idle, the chosen forest, notice `browsed`. | No-op: inert in flight. |
+| Cancel | No-op: not rendered. | No-op: not rendered. | -> idle, notice `cancelled`; focus to the primary. |
+
+The wait is timed by the wall clock and checked again when the page is shown, because a timer stands still while a laptop sleeps. It stops when the refusal goes or the app disconnects. A 503 gives no wait, so there only a search, a step change, browsing or the offer puts the message away. When the alert goes while focus is inside it, focus moves to the primary.
 
 ## 6. Region B: highlight
 
@@ -259,6 +294,9 @@ Mode switch to grade: the panel and browse graph unmount; hover and focus are cl
 | Forge or New forest while in flight | No request. | Idempotent (single flight, floor 12). |
 | Forge with no forest shown; New forest with one | Forge requests without `fresh`, so the server may answer instantly from its pool for the word; New forest sends `fresh=1` and always gets a newly generated forest. | Cache semantics: the plan's Caching row. |
 | Forge or New forest after it settles | A new request, usually a different forest. | Counter; the shown forest stays until the new one lands. |
+| Forge or New forest while a refusal shows (5.7) | Nothing. | Held until an event in 5.7 puts the message away. |
+| Show the stored forest | The button is gone; one read. | Idempotent (single flight). |
+| A suggested word | The newer link wins. | Supersede. |
 | Cancel | The control is gone. | Idempotent. |
 | Max steps to the same value | No `change` event; the reducer returns the same state. | Idempotent. |
 | Show on graph | Flips back. | Toggle. |
@@ -306,6 +344,8 @@ Mode switch to grade: the panel and browse graph unmount; hover and focus are cl
 | Show-On-Graph-Not-Clear | A reversible visibility toggle replaces Clear and its confirmation. | Nothing is lost, so no confirmation; no re-feed, so no layout jump. |
 | Cancel-In-Flight | A Cancel button while a request runs. | The deadline is 75 s; a wait with no way out is a dead end. |
 | No-Client-Cooldown | A 429 leaves the primary enabled. | The message says when; an early retry is a cheap 429. |
+| Refusal-Holds-Forge | A refusal (5.7) holds the primary while its message shows; No-Client-Cooldown still covers `busy`. | The same press brings the same answer, and the message offers what does work. |
+| Offer-Only-Reads | The offer and the suggested words use the read-only saved route. | The forge route could make and pay for a new forest if the stored one had gone. |
 | Own-Error-Channel | Forest failures live in the panel, not `errorMessage`. | Shared string, cleared by every lookup. |
 | Forge-Uses-Committed-Word | Requests send `result.word`. | The search box changes before a lookup succeeds. |
 | Forest-Follows-Committed-Word | Same word keeps the forest, another word clears it, a lookup start or failure changes nothing. | A typo or a repeat search must not destroy a forest. |
@@ -367,6 +407,8 @@ Mode switch to grade: the panel and browse graph unmount; hover and focus are cl
 | Unticking every rarity does not hide forest nodes. | `mf-force-graph.test.ts` "keeps forest nodes visible when their rarity is filtered out…" |
 | A selection always looks different from a hover. | `mf-force-graph.test.ts` "rings the selected forest node label, whatever else is lit" |
 | Model text never renders as markup. | `label-layer.test.ts` "renders model text…", "a ground label shows each ground…"; `mf-forest-panel.test.ts` "renders model text as text, never as markup"; `mf-force-graph.test.ts` hostile word and ground cases |
+| Showing a stored forest or following a suggested word never asks for a new one. | `mf-app.test.ts` "showing the stored forest" block; `mf-app.deep-link.test.ts` "opens a suggested word with its stored forest, asking for no new one" |
+| A refusal holds Forge no longer than the server's wait, and a repeat search or a new step count ends it. | `mf-app.test.ts` "while the clock runs" block, "a repeat search for the same word frees Forge"; `state.test.ts` "lifts" block; `deadline.test.ts` |
 | A server error string never reaches the UI. | `client.test.ts` "maps HTTP %i to the %s kind" |
 | A contract-breaking 200 is a failure, never data. | `client.test.ts` "treats a 200 with %s as a failed forest, never as data" |
 

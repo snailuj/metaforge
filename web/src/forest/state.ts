@@ -5,7 +5,7 @@
 // callers can skip work with an identity check.
 
 import type { ForestResponse } from '@/types/api'
-import type { ForestErrorKind, ForestStreamEvent } from '@/api/client'
+import type { ForestAlternatives, ForestErrorKind, ForestStreamEvent } from '@/api/client'
 import { normaliseWord, type ForestTarget } from '@/graph/forest'
 
 export const DEFAULT_MAX_HOPS = 3
@@ -28,10 +28,11 @@ export interface StreamPath {
 
 export type ForestRequest =
   | { kind: 'idle' }
-  | { kind: 'loading' }
+  // `stored`: reads a saved forest (/forge/forest/saved), so it can never make one.
+  | { kind: 'loading'; stored?: true }
   // `snapshot` is the latest judged forest of this stream (null until the first).
   | { kind: 'streaming'; snapshot: ForestResponse | null; paths: Readonly<Record<string, StreamPath>> }
-  | { kind: 'failed'; error: ForestErrorKind; retryAfterSeconds: number | null }
+  | { kind: 'failed'; error: ForestErrorKind; retryAfterSeconds: number | null; alternatives?: ForestAlternatives | null }
 
 export type ForestContent =
   | { kind: 'none' }
@@ -62,7 +63,7 @@ export type ForestEvent =
   | { type: 'forge' }
   | { type: 'settled'; seq: number; response: ForestResponse }
   | { type: 'stream'; seq: number; event: ForestStreamEvent }
-  | { type: 'failed'; seq: number; error: ForestErrorKind; retryAfterSeconds: number | null }
+  | { type: 'failed'; seq: number; error: ForestErrorKind; retryAfterSeconds: number | null; alternatives?: ForestAlternatives | null }
   | { type: 'cancel' }
   | { type: 'word-committed'; word: string }
   | { type: 'set-max-hops'; maxHops: number }
@@ -102,11 +103,40 @@ export function canBrowse(s: ForestState): boolean {
   return !(s.saved.length === 1 && s.savedIndex === 0)
 }
 
+function clampHops(n: number): number {
+  return Math.min(MAX_HOPS, Math.max(MIN_HOPS, Math.round(n)))
+}
+
 const NO_HIGHLIGHT = { hover: null, focus: null, selection: null } as const
 
 /** A request is in flight: waiting for the first event, or streaming. */
 export function inFlight(s: ForestState): boolean {
   return s.request.kind === 'loading' || s.request.kind === 'streaming'
+}
+
+/** The panel is saying that no new forest can be made. Forge would only bring
+ *  the same answer back, so it does nothing for as long as that message shows. */
+export function forgeBlocked(s: ForestState): boolean {
+  return s.request.kind === 'failed' && (s.request.error === 'not-stored' || s.request.error === 'no-new-forests')
+}
+
+/** How long a refusal holds Forge, or null when none shows or none was given. */
+export function refusalSeconds(s: ForestState): number | null {
+  return forgeBlocked(s) && s.request.kind === 'failed' ? s.request.retryAfterSeconds : null
+}
+
+/** After a refusal, the stored step count nearest the chosen one (fewer steps
+ *  on a tie), leaving out the one on screen or, with none, the one refused. */
+export function storedOffer(s: ForestState): number | null {
+  const answered = s.content.kind === 'forest' ? s.content.response.max_hops : s.maxHops
+  const storedHops = (s.request.kind === 'failed' && s.request.alternatives?.storedHops) || []
+  const distance = (h: number) => Math.abs(h - s.maxHops)
+  return storedHops.filter(h => h !== answered).sort((a, b) => distance(a) - distance(b) || a - b)[0] ?? null
+}
+
+/** The request in flight only reads a saved forest: nothing is being forged. */
+export function readingStored(s: ForestState): boolean {
+  return s.request.kind === 'loading' && s.request.stored === true
 }
 
 export function sameTarget(a: ForestTarget | null, b: ForestTarget | null): boolean {
@@ -143,7 +173,7 @@ export function reduceForest(s: ForestState, e: ForestEvent): ForestState {
 
     case 'failed':
       if (!isCurrent(s, e.seq)) return s
-      return { ...s, request: { kind: 'failed', error: e.error, retryAfterSeconds: e.retryAfterSeconds }, notice: null }
+      return { ...s, request: { kind: 'failed', error: e.error, retryAfterSeconds: e.retryAfterSeconds, alternatives: e.alternatives }, notice: null }
 
     case 'cancel':
       if (!inFlight(s)) return s
@@ -154,7 +184,7 @@ export function reduceForest(s: ForestState, e: ForestEvent): ForestState {
       return { ...initialForestState(e.word, s.maxHops), seq: s.seq + 1 }
 
     case 'set-max-hops': {
-      const maxHops = Math.min(MAX_HOPS, Math.max(MIN_HOPS, Math.round(e.maxHops)))
+      const maxHops = clampHops(e.maxHops)
       return maxHops === s.maxHops ? s : { ...s, maxHops }
     }
 
@@ -200,17 +230,46 @@ export function reduceForest(s: ForestState, e: ForestEvent): ForestState {
 
 /** A saved forest laid over the graph by a link: no forge, so no request and no new seq. */
 export interface OpenedEvent { type: 'opened'; response: ForestResponse }
+/** The panel's offer after a refusal: fetch the forest stored at these steps. */
+export interface ShowStoredEvent { type: 'show-stored'; maxHops: number }
+/** The wait the server gave with a refusal is over. */
+export interface CeilingLiftedEvent { type: 'ceiling-lifted'; seq: number }
+export type AppForestEvent = ForestEvent | OpenedEvent | ShowStoredEvent | CeilingLiftedEvent
 
-/** reduceForest plus the events the app raises itself. A separate function so the
+/** reduceForest plus opened forests and refusals. A separate function so the
  *  panel's reducer, already past the complexity limit, does not grow. */
-export function reduceForestApp(s: ForestState, e: ForestEvent | OpenedEvent): ForestState {
-  if (e.type !== 'opened') return reduceForest(s, e)
-  if (inFlight(s) || e.response.endpoints.length === 0) return s
-  const maxHops = Math.min(MAX_HOPS, Math.max(MIN_HOPS, Math.round(e.response.max_hops)))
+export function reduceForestApp(s: ForestState, e: AppForestEvent): ForestState {
+  if (e.type === 'opened') return openForest(s, e.response)
+  if (e.type === 'show-stored') return showStored(s, e.maxHops)
+  if (forgeBlocked(s)) return reduceRefused(s, e)
+  return e.type === 'ceiling-lifted' ? s : reduceForest(s, e)
+}
+
+/** While a refusal shows, Forge is held. The refusal was for one word at one
+ *  step count until the ceiling lifts, so a search (even for the same word), a
+ *  new step count or the end of the wait puts it away and frees Forge. */
+function reduceRefused(s: ForestState, e: ForestEvent | CeilingLiftedEvent): ForestState {
+  if (e.type === 'forge') return s
+  if (e.type === 'ceiling-lifted') return e.seq === s.seq ? lifted(s) : s
+  const next = reduceForest(s, e)
+  return e.type === 'word-committed' || next.maxHops !== s.maxHops ? lifted(next) : next
+}
+
+function lifted(s: ForestState): ForestState {
+  return { ...s, request: { kind: 'idle' } }
+}
+
+function showStored(s: ForestState, maxHops: number): ForestState {
+  if (inFlight(s)) return s
+  return { ...reduceForest({ ...s, maxHops: clampHops(maxHops) }, { type: 'forge' }), request: { kind: 'loading', stored: true } }
+}
+
+function openForest(s: ForestState, response: ForestResponse): ForestState {
+  if (inFlight(s) || response.endpoints.length === 0) return s
   return {
-    ...s, ...NO_HIGHLIGHT, maxHops, onGraph: true, notice: null,
+    ...s, ...NO_HIGHLIGHT, maxHops: clampHops(response.max_hops), onGraph: true, notice: null,
     request: { kind: 'idle' },
-    content: { kind: 'forest', response: e.response },
+    content: { kind: 'forest', response },
     saved: [], savedIndex: null, // the list follows (loadSaved) and places this forest
   }
 }

@@ -1,4 +1,5 @@
 import type { ForestResponse, LookupResult } from '@/types/api'
+import { MAX_HOPS, MIN_HOPS } from '@/forest/state'
 
 export interface AutocompleteSuggestion {
   word: string
@@ -101,14 +102,25 @@ export async function autocompleteWord(prefix: string, limit = 10): Promise<Auto
 }
 
 /** The failure kinds the forest UI distinguishes (one recovery action each). */
-export const FOREST_ERROR_KINDS = ['invalid-word', 'unknown-word', 'busy', 'failed', 'not-configured', 'timeout', 'network'] as const
+export const FOREST_ERROR_KINDS = ['invalid-word', 'unknown-word', 'busy', 'failed', 'not-configured', 'not-stored', 'no-new-forests', 'stored-unavailable', 'timeout', 'network'] as const
 export type ForestErrorKind = typeof FOREST_ERROR_KINDS[number]
+
+/** Another word with a stored forest, which a link can open. */
+export interface ForestSuggestion { word: string; forestId: number }
+
+/** What a visitor can open when no new forest can be made. */
+export interface ForestAlternatives {
+  /** The step counts at which the word asked for has a stored forest. */
+  storedHops: number[]
+  suggestions: ForestSuggestion[]
+}
 
 export class ForestError extends Error {
   constructor(
     public kind: ForestErrorKind,
     public status: number,
     public retryAfterSeconds: number | null = null,
+    public alternatives: ForestAlternatives | null = null,
   ) {
     super(`forest request failed: ${kind} (HTTP ${status})`)
     this.name = 'ForestError'
@@ -148,7 +160,7 @@ export async function fetchForest(word: string, maxHops: number, signal?: AbortS
     console.warn('[forest] request did not reach the server', { word, maxHops }, err)
     throw new ForestError('network', 0)
   }
-  if (!response.ok) throw statusError(response, word)
+  if (!response.ok) throw await statusError(response, word)
   const data: unknown = await response.json().catch(() => null)
   return checkedForest(data, word, response.status)
 }
@@ -169,7 +181,7 @@ export async function fetchSavedForests(word: string, maxHops: number, signal?: 
     console.warn('[forest] saved forests did not reach the server', { word, maxHops }, err)
     throw new ForestError('network', 0)
   }
-  if (!response.ok) throw statusError(response, word)
+  if (!response.ok) throw await statusError(response, word)
   const data: unknown = await response.json().catch(() => null)
   const forests = (data as { forests?: unknown } | null)?.forests
   if (!Array.isArray(forests)) {
@@ -219,7 +231,7 @@ export async function streamForest(
     console.warn('[forest] stream did not reach the server', { word, maxHops }, err)
     throw new ForestError('network', 0)
   }
-  if (!response.ok) throw statusError(response, word)
+  if (!response.ok) throw await statusError(response, word)
 
   if (!(response.headers.get('Content-Type') ?? '').includes('text/event-stream')) {
     const data: unknown = await response.json().catch(() => null)
@@ -280,7 +292,7 @@ export async function fetchSavedForest(id: number, signal?: AbortSignal): Promis
     throw new ForestError('network', 0)
   }
   if (response.status === 404) return null
-  if (!response.ok) throw statusError(response, `forest ${id}`)
+  if (!response.ok) throw await statusError(response, `forest ${id}`)
   const data: unknown = await response.json().catch(() => null)
   const forests = (data as { forests?: unknown } | null)?.forests
   if (!Array.isArray(forests) || forests.length !== 1) {
@@ -294,7 +306,46 @@ function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-function statusError(response: Response, word: string): ForestError {
+/** The server's reasons for refusing when only a new forest would do. A Map, so
+ *  a reason such as "constructor" finds nothing. */
+const REFUSAL_KINDS = new Map<unknown, ForestErrorKind>([
+  ['not_stored', 'not-stored'],
+  ['no_new_forests', 'no-new-forests'],
+])
+const MAX_SUGGESTIONS = 4
+
+const asArray = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const isStepCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= MIN_HOPS && (v as number) <= MAX_HOPS
+
+function toSuggestion(v: unknown): ForestSuggestion | null {
+  const { word, forest_id: forestId } = (v ?? {}) as { word?: unknown; forest_id?: unknown }
+  if (!isString(word) || word.trim() === '') return null
+  return Number.isSafeInteger(forestId) && (forestId as number) > 0 ? { word, forestId: forestId as number } : null
+}
+
+/** The refusal in a 503 or 429 body, or null when it gives no reason we know.
+ *  The body is untrusted: malformed parts are dropped, never shown. */
+async function readRefusal(response: Response, word: string): Promise<ForestError | null> {
+  if (response.status !== 503 && response.status !== 429) return null
+  const body: unknown = await response.json().catch((err: unknown) => {
+    if (isAbort(err)) throw err
+    console.debug('[forest] refusal body is not JSON', { word, status: response.status })
+    return null
+  })
+  const { reason, stored_hops, try: offered } = (body ?? {}) as { reason?: unknown; stored_hops?: unknown; try?: unknown }
+  const kind = REFUSAL_KINDS.get(reason)
+  if (!kind) return null
+  const suggestions = asArray(offered).map(toSuggestion).filter(s => s !== null)
+  const alternatives = { storedHops: [...new Set(asArray(stored_hops).filter(isStepCount))], suggestions: suggestions.slice(0, MAX_SUGGESTIONS) }
+  console.info('[forest] no new forest can be made', { word, kind, storedHops: alternatives.storedHops, suggestions: alternatives.suggestions.length })
+  return new ForestError(kind, response.status, parseRetryAfter(response.headers.get('Retry-After')), alternatives)
+}
+
+async function statusError(response: Response, word: string): Promise<ForestError> {
+  return (await readRefusal(response, word)) ?? plainStatusError(response, word)
+}
+
+function plainStatusError(response: Response, word: string): ForestError {
   let kind = FOREST_STATUS_KINDS[response.status] ?? 'failed'
   // The server's own "busy, back in a moment" 503 carries Retry-After; the
   // 503 for a forest that is not turned on does not.
